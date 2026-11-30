@@ -22,6 +22,7 @@ from modules.reachability import (MARGIN_SCALAR_NAMES, MARGIN_TOKEN_DIM, MARGIN_
                                   yaw_matrix)
 from utils.config import ee_delta_limits, validate_margin_config
 from utils.episode_statistics import RecentEpisodeStatistics
+from utils.hits import HITSEvaluator
 from utils.margin_curriculum import (choose_frontier, initial_margins, margin_delta,
                                      prior_success_rates)
 
@@ -137,6 +138,12 @@ class InterceptionMarginMixin:
         if self.margin_curriculum != "disabled":
             self._refresh_margin_prior(recompute=True)
 
+        # HITS-lite: the same T, queried on the recorded object track after a success.
+        self.hits_mode = settings["hits"]
+        self.hits_bonus_scale = float(settings["hitsBonusScale"])
+        self.hits = (HITSEvaluator(num, self.max_episode_length, state_dim, device, settings)
+                     if self.hits_mode != "off" else None)
+
     def _margin_query_model(self):
         learner = getattr(self, "margin_learner", None)
         return self.margin_model if learner is None else learner.target
@@ -233,6 +240,38 @@ class InterceptionMarginMixin:
                 self.margin_ekf[sub] = result["margin"]
                 self.margin_obs_buf[sub] = self._margin_token_block(
                     result, goals, ekf_quat[part], yaw[part], ekf_valid[part], sub)
+        if getattr(self, "hits", None) is not None:
+            self._hits_record(ids, state, origin, yaw)
+
+    def _hits_record(self, ids, state, origin, yaw):
+        """Append the post-step sample (or, at a reset, the initial state) to the HITS track."""
+        obj, table = self._cube_root_states[ids], self._table_root_states[ids]
+        collision = getattr(self, "table_chassis_collision", None)
+        collision = (torch.zeros(len(ids), dtype=torch.bool, device=self.device) if collision is None
+                     else collision[ids].bool())
+        self.hits.record(ids, state, origin, yaw, self.ee_pos[ids], obj[:, :3], obj[:, 3:7],
+                         table[:, :3], table[:, 3:7], self.margin_episode_time[ids],
+                         self.margin_priv_intercept[ids], self.lifted_object[ids].bool(), collision)
+
+    def _hits_pick_up_efficiency(self):
+        """eta [N] for episodes that succeed at this step (0 elsewhere); logs HITS statistics.
+
+        Called from _reward_pick_up, after check_termination set pick_success and
+        before the reset, so each track still holds the whole episode.
+        """
+        eta = torch.zeros(self.num_envs, device=self.device)
+        hits = getattr(self, "hits", None)
+        if hits is None:
+            return eta
+        ids = self.pick_success.bool().nonzero(as_tuple=False).flatten()
+        if ids.numel():
+            values, stats = hits.evaluate(ids, self._margin_query_model(), self.margin_grasp_in_object,
+                                          self.margin_horizons, self.margin_intercept_max_time,
+                                          chunk=self.margin_chunk)
+            eta[ids] = values
+            if stats:
+                self.extras.setdefault("diagnostics", {}).update(stats)
+        return eta
 
     def _margin_token_block(self, result, goals, obj_quat, yaw, ekf_valid, ids):
         """[n, 2 + H * 12]: M_ekf, best horizon, then per-horizon best-candidate tokens."""
@@ -272,6 +311,8 @@ class InterceptionMarginMixin:
         if self.margin_world_predictor is not None:
             self.margin_world_predictor.reset(env_ids)
             self.margin_world_predictor.push(self._cube_root_states[env_ids, :7], self._margin_sim_time(), env_ids)
+        if getattr(self, "hits", None) is not None:
+            self.hits.reset(env_ids)  # _update_margins then records the initial state
         self._update_margins(env_ids)
         self.margin_phi_prev[env_ids] = self._margin_potential(env_ids)
 

@@ -90,6 +90,14 @@ env:
     window: 48 # hindsight window, environment steps
     maxPairSteps: 32 # longest hindsight pair, environment steps
     expectile: 0.1 # low expectile: lower envelope of the observed reach times
+    # HITS-lite (doc/HITS_后见截获时间自模仿_构思方案.md); --hits log|bonus overrides hits
+    hits: "off" # off | log (record eta) | bonus (pick_up x (1 + hitsBonusScale * eta))
+    hitsEngageThreshold: 3.0 # seconds; engagement = first step with tau*_hind at most this
+    hitsContactTolerance: 0.04 # m; EE-to-candidate distance counted as the interception
+    hitsSlipTolerance: 0.015 # m; object drift on the table that ends the exogenous track
+    hitsPostQuantile: 0.1 # quantile of the post-interception duration (c_hat)
+    hitsPostWindow: 4096 # recent successes in that quantile
+    hitsBonusScale: 1.0
   posePrediction:
     enabled: False # Enable with --future_pose_obs; original checkpoints keep their original observation size
     gfmFuturePoses: True # Feed forecast poses (excluding validity) into Actor/Critic GFM Query; absent in legacy configs means False

@@ -497,7 +497,16 @@ MARGIN_DEFAULTS = {
     "window": 48,                # hindsight window, environment steps
     "maxPairSteps": 32,          # longest hindsight pair, environment steps
     "expectile": 0.1,
+    # HITS-lite (doc/HITS_后见截获时间自模仿_构思方案.md): eta from T on the recorded object track.
+    "hits": "off",               # off | log (record eta only) | bonus (success reward x (1 + scale * eta))
+    "hitsEngageThreshold": 3.0,  # seconds; engagement = first step with tau*_hind at most this
+    "hitsContactTolerance": 0.04,  # m; EE-to-candidate distance that counts as the interception
+    "hitsSlipTolerance": 0.015,  # m; object drift on the table that ends the exogenous track
+    "hitsPostQuantile": 0.1,     # quantile of the post-interception duration (c_hat)
+    "hitsPostWindow": 4096,      # recent successes in that quantile
+    "hitsBonusScale": 1.0,       # bonus: pick_up x (1 + scale * eta)
 }
+HITS_MODES = ("off", "log", "bonus")
 # Phi changes by about 0.15 s / 8 s = 0.02 per step of optimal progress, the size
 # of the approaching reward. Weight 10 (ours_s44) dominated the return and the critic collapsed.
 MARGIN_REWARD_SCALE_DEFAULT = 1.0
@@ -547,10 +556,25 @@ def validate_margin_config(env_cfg, reward_cfg=None):
         raise ValueError("env.margin.expectile must be in (0, 1) and onlineEmaDecay in [0, 1)")
     if settings["frontierMaxSpeedScale"] < 1:
         raise ValueError("env.margin.frontierMaxSpeedScale must be at least 1")
+    if settings["hits"] is False:
+        settings["hits"] = "off"  # an unquoted YAML `off` loads as False
+    if settings["hits"] not in HITS_MODES:
+        raise ValueError(f"env.margin.hits must be one of {HITS_MODES}")
+    for name in ("hitsEngageThreshold", "hitsContactTolerance", "hitsSlipTolerance", "hitsBonusScale"):
+        value = settings[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"env.margin.{name} must be positive and finite")
+    quantile = settings["hitsPostQuantile"]
+    if isinstance(quantile, bool) or not isinstance(quantile, (int, float)) or not 0 < quantile < 1:
+        raise ValueError("env.margin.hitsPostQuantile must be in (0, 1)")
+    if type(settings["hitsPostWindow"]) is not int or settings["hitsPostWindow"] < 1:
+        raise ValueError("env.margin.hitsPostWindow must be a positive integer")
     enabled = bool(model)
     uses = [name for name in ("reward", "tokens", "online") if settings[name]]
     if settings["curriculum"] != "disabled":
         uses.append("curriculum")
+    if settings["hits"] != "off":
+        uses.append("hits")
     if uses and not enabled:
         raise ValueError("env.margin." + "/".join(uses) + " requires env.margin.reachModel")
     if model.startswith("new:"):
@@ -587,7 +611,8 @@ def apply_margin_config(cfg, args):
         settings["reachModel"] = model
     for key, argument in (("tokens", "margin_tokens"), ("online", "reach_online"),
                           ("curriculum", "margin_curriculum"), ("keepTracking", "margin_keep_tracking"),
-                          ("potential", "margin_potential")):
+                          ("potential", "margin_potential"), ("hits", "hits"),
+                          ("hitsBonusScale", "hits_bonus_scale")):
         value = getattr(args, argument, None)
         if value is not None:
             settings[key] = value
@@ -722,6 +747,12 @@ def get_parser():
                         help="Refine T during training from hindsight pairs (EMA target, frozen later).")
     parser.add_argument("--no_reach_online", dest="reach_online", action="store_false")
     parser.set_defaults(reach_online=None)
+    parser.add_argument("--hits", choices=HITS_MODES, default=None,
+                        help="HITS-lite: log records the hindsight efficiency eta from T on the recorded "
+                             "object track; bonus also multiplies the success reward by (1 + scale * eta). "
+                             "Requires --reach_model.")
+    parser.add_argument("--hits_bonus_scale", type=float, default=None,
+                        help="env.margin.hitsBonusScale for --hits bonus (default 1.0).")
     parser.add_argument("--action_scaling", choices=ACTION_SCALING_MODES, default=None,
                         help="legacy: clip raw policy outputs at the physical limits. "
                              "normalized: clip outputs to [-1, 1], then scale to the limits "

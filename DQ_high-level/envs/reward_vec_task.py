@@ -43,6 +43,12 @@ class RewardVecTask(VecTask):
             # success label and receive a multiplier in [1, 2].
             reward = reward * (1.0 + (self.tsil_episode_D /
                                       self.tsil_elapsed.clamp_min(1e-8)).clamp(max=1.0))
+        if getattr(self, "hits_mode", "off") != "off":
+            # HITS-lite: eta from T on the recorded object track (utils/hits.py).
+            # log mode only records it, so the reward stays unchanged.
+            eta = self._hits_pick_up_efficiency()
+            if self.hits_mode == "bonus":
+                reward = reward * (1.0 + self.hits_bonus_scale * eta)
         return reward, reward
     
     def _reward_acc_penalty(self):
