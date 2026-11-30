@@ -158,6 +158,35 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 config_utils.validate_margin_config(cfg["env"], cfg["reward"])
 
+    def test_replay_flags(self):
+        argv = ["--reach_model", "analytic", "--hits", "replay", "--hits_rank", "time",
+                "--hits_step_weight", "trajectory", "--hits_replay_coef", "0"]
+        settings = config_utils.apply_margin_config(repository_config(), config_utils.get_params(argv))
+        self.assertEqual((settings["hits"], settings["hitsBonus"], settings["hitsRank"],
+                          settings["hitsStepWeight"], settings["hitsReplayCoef"]),
+                         ("replay", "none", "time", "trajectory", 0.))
+        argv = ["--reach_model", "analytic", "--hits", "replay", "--hits_bonus", "centered"]
+        settings = config_utils.apply_margin_config(repository_config(), config_utils.get_params(argv))
+        self.assertEqual(settings["hitsBonus"], "centered")
+
+    def test_replay_settings_are_validated(self):
+        for argv in (["--reach_model", "analytic", "--hits", "log", "--hits_bonus", "ratio"],
+                     ["--reach_model", "analytic", "--hits", "bonus", "--hits_bonus", "none"],
+                     ["--reach_model", "analytic", "--hits", "replay", "--hits_replay_coef", "-1"]):
+            with self.subTest(argv=argv), self.assertRaises(ValueError):
+                config_utils.apply_margin_config(repository_config(), config_utils.get_params(argv))
+        for key, value in (("hitsCells", [2, 4, 3]), ("hitsTopK", 0), ("hitsCenteredScale", .5),
+                           ("hitsRank", "return")):
+            cfg = repository_config()
+            cfg["env"]["margin"].update({"reachModel": "analytic", "hits": "replay", key: value})
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                config_utils.validate_margin_config(cfg["env"], cfg["reward"])
+        cfg = repository_config()
+        cfg["env"]["margin"].update({"reachModel": "analytic", "hits": "replay"})
+        cfg["reward"]["only_positive_rewards"] = True
+        with self.assertRaisesRegex(ValueError, "only_positive_rewards"):
+            config_utils.validate_margin_config(cfg["env"], cfg["reward"])
+
     def test_unquoted_yaml_off_means_off(self):
         cfg = repository_config()
         cfg["env"]["margin"]["hits"] = False

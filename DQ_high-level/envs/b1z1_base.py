@@ -1683,16 +1683,23 @@ class B1Z1Base(RewardVecTask):
         if tsil_enabled:
             self.tsil_reward_fixed.zero_()
             self.tsil_reward_command_raw.zero_()
+        # HITS replay rebuilds returns from these components (utils/hits_replay.py).
+        hits_replay = getattr(self, "hits_mode", "off") == "replay"
+        if hits_replay:
+            self.hits_reward_fixed.zero_()
+            self.hits_reward_command_raw.zero_()
         reward_components = dict.fromkeys(
             self.reward_component_names, self.rew_buf.new_zeros(()))
-        
+
         for i in range(len(self.reward_functions)):
             name = self.reward_names[i]
-            rew, metric = self.reward_functions[i]()    
-            rew *= self.reward_scales[name]    
+            rew, metric = self.reward_functions[i]()
+            rew *= self.reward_scales[name]
             self.rew_buf += rew
             if tsil_enabled and name not in ("pick_up", "command_reward"):
                 self.tsil_reward_fixed += rew
+            if hits_replay and name not in ("pick_up", "command_reward", "margin_shaping"):
+                self.hits_reward_fixed += rew
             self.episode_sums[name] += rew
             self.episode_metric_sums[name] += metric
             reward_components[name] = torch.as_tensor(
@@ -1710,7 +1717,9 @@ class B1Z1Base(RewardVecTask):
             self.rew_buf += rew
             if tsil_enabled:
                 self.tsil_reward_fixed += rew
-            self.episode_sums["termination"] += rew   
+            if hits_replay:
+                self.hits_reward_fixed += rew
+            self.episode_sums["termination"] += rew
             self.episode_metric_sums["termination"] += metric
             reward_components["termination"] = torch.as_tensor(
                 rew, device=self.rew_buf.device, dtype=self.rew_buf.dtype).detach().mean()

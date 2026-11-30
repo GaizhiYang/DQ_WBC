@@ -557,6 +557,11 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     if cfg["env"]["tsil"]["enabled"]:
         from utils.tsil_ppo import TSILPPO
         agent_class, agent_kwargs = TSILPPO, {"tsil_env": env._env}
+    elif margin_settings["hits"] == "replay":
+        # Full HITS: the baseline PPO plus regret-ranked self-imitation (utils/hits_ppo.py).
+        # The actor and its checkpoint keys are unchanged, so evaluation can use plain PPO.
+        from utils.hits_ppo import HITSPPO
+        agent_class, agent_kwargs = HITSPPO, {"hits_env": env._env}
     agent = agent_class(models=models_ppo,
             memory=memory,
             cfg=cfg_ppo,

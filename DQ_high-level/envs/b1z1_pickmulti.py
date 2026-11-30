@@ -1065,6 +1065,8 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         res = super().step(actions)
         if getattr(self, "tsil_enabled", False):
             self._record_tsil_transition()
+        if getattr(self, "hits_mode", "off") == "replay":
+            self._record_hits_transition()
         if getattr(self, "sgs_enabled", False):
             self._sgs_pending_done.copy_(self.reset_buf.bool())
             self._print_sgs_success_rates()

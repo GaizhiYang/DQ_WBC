@@ -138,11 +138,25 @@ class InterceptionMarginMixin:
         if self.margin_curriculum != "disabled":
             self._refresh_margin_prior(recompute=True)
 
-        # HITS-lite: the same T, queried on the recorded object track after a success.
+        # HITS: the same T, queried on the recorded object track after a success.
         self.hits_mode = settings["hits"]
+        self.hits_bonus = settings["hitsBonus"]
         self.hits_bonus_scale = float(settings["hitsBonusScale"])
         self.hits = (HITSEvaluator(num, self.max_episode_length, state_dim, device, settings)
                      if self.hits_mode != "off" else None)
+        self.hits_eta = torch.zeros(num, device=device)
+        self.hits_multiplier = torch.ones(num, device=device)
+        self.hits_packet = None
+        if self.hits_mode == "replay":
+            if self.cfg.get("reward", {}).get("only_positive_rewards", False):
+                raise ValueError("HITS replay requires only_positive_rewards=False")
+            if getattr(self, "near_goal_stop", False):
+                raise ValueError("HITS replay imitates the policy's own actions; near_goal_stop replaces them")
+            # Reward components for replay returns, filled by compute_reward each step:
+            # all terms except pick_up, command_reward and margin_shaping (the replay
+            # adds the success reward, the current command gate and -Phi_cur itself).
+            self.hits_reward_fixed = torch.zeros(num, device=device)
+            self.hits_reward_command_raw = torch.zeros(num, device=device)
 
     def _margin_query_model(self):
         learner = getattr(self, "margin_learner", None)
@@ -249,29 +263,67 @@ class InterceptionMarginMixin:
         collision = getattr(self, "table_chassis_collision", None)
         collision = (torch.zeros(len(ids), dtype=torch.bool, device=self.device) if collision is None
                      else collision[ids].bool())
+        velocity, yaw_rate = self._margin_table_twist(ids)
         self.hits.record(ids, state, origin, yaw, self.ee_pos[ids], obj[:, :3], obj[:, 3:7],
                          table[:, :3], table[:, 3:7], self.margin_episode_time[ids],
-                         self.margin_priv_intercept[ids], self.lifted_object[ids].bool(), collision)
+                         self.margin_priv_intercept[ids], self.lifted_object[ids].bool(), collision,
+                         twist=torch.cat((velocity, yaw_rate[:, None]), dim=-1))
 
     def _hits_pick_up_efficiency(self):
         """eta [N] for episodes that succeed at this step (0 elsewhere); logs HITS statistics.
 
         Called from _reward_pick_up, after check_termination set pick_success and
-        before the reset, so each track still holds the whole episode.
+        before the reset, so each track still holds the whole episode. Also sets
+        hits_multiplier (centered bonus) and, in replay mode, hits_packet.
         """
-        eta = torch.zeros(self.num_envs, device=self.device)
+        self.hits_eta = torch.zeros(self.num_envs, device=self.device)
+        self.hits_multiplier = torch.ones(self.num_envs, device=self.device)
+        self.hits_packet = None
         hits = getattr(self, "hits", None)
         if hits is None:
-            return eta
+            return self.hits_eta
         ids = self.pick_success.bool().nonzero(as_tuple=False).flatten()
         if ids.numel():
-            values, stats = hits.evaluate(ids, self._margin_query_model(), self.margin_grasp_in_object,
+            result, stats = hits.evaluate(ids, self._margin_query_model(), self.margin_grasp_in_object,
                                           self.margin_horizons, self.margin_intercept_max_time,
-                                          chunk=self.margin_chunk)
-            eta[ids] = values
+                                          chunk=self.margin_chunk, episode_ids=self.margin_episode_id)
+            self.hits_eta[ids] = result["eta"]
+            self.hits_multiplier[ids] = result["multiplier"]
+            self.hits_packet = result["packet"]
             if stats:
                 self.extras.setdefault("diagnostics", {}).update(stats)
-        return eta
+        return self.hits_eta
+
+    def _hits_reward_multiplier(self, eta):
+        """Success-reward multiplier of env.margin.hitsBonus, or None (reward unchanged)."""
+        if self.hits_bonus == "ratio":
+            return 1.0 + self.hits_bonus_scale * eta
+        if self.hits_bonus == "centered":
+            return self.hits_multiplier
+        return None
+
+    def _record_hits_transition(self):
+        """Publish owned per-step replay metadata for HITSPPO (env.margin.hits = replay).
+
+        Called at the end of step(), before the trainer resets finished episodes.
+        row is the transition index of this step: the row of the state the action
+        was taken from (row 0 = after the reset), matching HITSEvaluator's rows.
+        """
+        if getattr(self, "hits_mode", "off") != "replay":
+            return
+        hits = self.hits
+        row = hits.length - 2
+        factor = getattr(self, "_command_reward_factor", None)
+        self.extras["hits"] = {
+            "row": row.clone(),
+            "valid": hits.valid & (row >= 0),
+            "episode_id": self.margin_episode_id.clone(),
+            "reward_fixed": self.hits_reward_fixed.clone(),
+            "reward_command_raw": self.hits_reward_command_raw.clone(),
+            "command_factor": float(factor()) if factor is not None else 0.0,
+            "packet": self.hits_packet,
+        }
+        self.hits_packet = None
 
     def _margin_token_block(self, result, goals, obj_quat, yaw, ekf_valid, ids):
         """[n, 2 + H * 12]: M_ekf, best horizon, then per-horizon best-candidate tokens."""

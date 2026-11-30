@@ -44,11 +44,12 @@ class RewardVecTask(VecTask):
             reward = reward * (1.0 + (self.tsil_episode_D /
                                       self.tsil_elapsed.clamp_min(1e-8)).clamp(max=1.0))
         if getattr(self, "hits_mode", "off") != "off":
-            # HITS-lite: eta from T on the recorded object track (utils/hits.py).
-            # log mode only records it, so the reward stays unchanged.
+            # HITS: scores from T on the recorded object track (utils/hits.py).
+            # hitsBonus none (log, and replay by default) leaves the reward unchanged.
             eta = self._hits_pick_up_efficiency()
-            if self.hits_mode == "bonus":
-                reward = reward * (1.0 + self.hits_bonus_scale * eta)
+            factor = self._hits_reward_multiplier(eta)
+            if factor is not None:
+                reward = reward * factor
         return reward, reward
     
     def _reward_acc_penalty(self):
@@ -69,7 +70,11 @@ class RewardVecTask(VecTask):
             # reward functions a second time during recording or replay.
             self.tsil_reward_command_raw.copy_(
                 reward * self.reward_scales.get("command_reward", 0.0))
-        
+        if getattr(self, "hits_mode", "off") == "replay":
+            # Ungated for HITS replay returns, which apply the current gate.
+            self.hits_reward_command_raw.copy_(
+                reward * self.reward_scales.get("command_reward", 0.0))
+
         reward = reward * self._command_reward_factor()
 
         return reward, reward

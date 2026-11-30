@@ -497,16 +497,35 @@ MARGIN_DEFAULTS = {
     "window": 48,                # hindsight window, environment steps
     "maxPairSteps": 32,          # longest hindsight pair, environment steps
     "expectile": 0.1,
-    # HITS-lite (doc/HITS_后见截获时间自模仿_构思方案.md): eta from T on the recorded object track.
-    "hits": "off",               # off | log (record eta only) | bonus (success reward x (1 + scale * eta))
+    # HITS (doc/HITS_后见截获时间自模仿_构思方案.md): T queried on the recorded object track.
+    "hits": "off",               # off | log (statistics only) | bonus (HITS-lite reward) | replay (full HITS)
     "hitsEngageThreshold": 3.0,  # seconds; engagement = first step with tau*_hind at most this
     "hitsContactTolerance": 0.04,  # m; EE-to-candidate distance that counts as the interception
     "hitsSlipTolerance": 0.015,  # m; object drift on the table that ends the exogenous track
     "hitsPostQuantile": 0.1,     # quantile of the post-interception duration (c_hat)
-    "hitsPostWindow": 4096,      # recent successes in that quantile
-    "hitsBonusScale": 1.0,       # bonus: pick_up x (1 + scale * eta)
+    "hitsPostWindow": 4096,      # recent successes in that quantile (and in the centered bonus)
+    "hitsBonus": "auto",         # auto (ratio for bonus, none otherwise) | none | ratio | centered
+    "hitsBonusScale": 1.0,       # ratio: pick_up x (1 + scale * eta)
+    "hitsCenteredScale": 0.25,   # centered: pick_up x (1 + scale * clip(z(-regret), -2, 2))
+    "hitsReplayCoef": 0.05,      # replay: self-imitation actor coefficient (0: bitwise PPO)
+    "hitsReplayValueCoef": 0.05, # replay: critic coefficient, relative to hitsReplayCoef
+    "hitsRank": "regret",        # regret (HITS) | time (cell-TSIL ablation: fastest = luckiest)
+    "hitsStepWeight": "progress",  # progress (per transition) | trajectory (cell-TSIL efficiency)
+    "hitsProgressWindow": 3,     # steps; window of the per-step regret
+    "hitsCells": [2, 4, 3, 2],   # archive bins of d0, bearing, radial and tangential table speed
+    "hitsTopK": 16,              # archived episodes per cell
+    "hitsRescoreInterval": 10,   # PPO updates between rescoring the archive with the current T
+    "hitsSamplesPerTrajectory": 32,
+    "hitsReplayWarmup": 256,     # archived episodes before the replay loss starts
+    "hitsBinEstimate": 4096,     # eligible successes that fix the cell quantiles
+    "hitsNegativeRegretTolerance": 0.3,  # s; faster than T allows by more -> T error, not archived
+    "hitsLuckHorizon": 1.0,      # s; forecast horizon of the exogenous luck L_exo
+    "hitsCellHorizon": 1.0,      # s; table-velocity window of the cell key
 }
-HITS_MODES = ("off", "log", "bonus")
+HITS_MODES = ("off", "log", "bonus", "replay")
+HITS_BONUS_FORMS = ("auto", "none", "ratio", "centered")
+HITS_RANKS = ("regret", "time")
+HITS_STEP_WEIGHTS = ("progress", "trajectory")
 # Phi changes by about 0.15 s / 8 s = 0.02 per step of optimal progress, the size
 # of the approaching reward. Weight 10 (ours_s44) dominated the return and the critic collapsed.
 MARGIN_REWARD_SCALE_DEFAULT = 1.0
@@ -560,15 +579,49 @@ def validate_margin_config(env_cfg, reward_cfg=None):
         settings["hits"] = "off"  # an unquoted YAML `off` loads as False
     if settings["hits"] not in HITS_MODES:
         raise ValueError(f"env.margin.hits must be one of {HITS_MODES}")
-    for name in ("hitsEngageThreshold", "hitsContactTolerance", "hitsSlipTolerance", "hitsBonusScale"):
+    for name in ("hitsEngageThreshold", "hitsContactTolerance", "hitsSlipTolerance", "hitsBonusScale",
+                 "hitsLuckHorizon", "hitsCellHorizon"):
         value = settings[name]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
             raise ValueError(f"env.margin.{name} must be positive and finite")
+    for name in ("hitsReplayCoef", "hitsReplayValueCoef", "hitsNegativeRegretTolerance"):
+        value = settings[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"env.margin.{name} must be nonnegative and finite")
+    centered = settings["hitsCenteredScale"]
+    if isinstance(centered, bool) or not isinstance(centered, (int, float)) or not 0 < centered < 0.5:
+        raise ValueError("env.margin.hitsCenteredScale must be in (0, 0.5) so the multiplier stays positive")
     quantile = settings["hitsPostQuantile"]
     if isinstance(quantile, bool) or not isinstance(quantile, (int, float)) or not 0 < quantile < 1:
         raise ValueError("env.margin.hitsPostQuantile must be in (0, 1)")
-    if type(settings["hitsPostWindow"]) is not int or settings["hitsPostWindow"] < 1:
-        raise ValueError("env.margin.hitsPostWindow must be a positive integer")
+    for name in ("hitsPostWindow", "hitsProgressWindow", "hitsTopK", "hitsRescoreInterval",
+                 "hitsSamplesPerTrajectory", "hitsReplayWarmup", "hitsBinEstimate"):
+        if type(settings[name]) is not int or settings[name] < 1:
+            raise ValueError(f"env.margin.{name} must be a positive integer")
+    cells = settings["hitsCells"]
+    if (not isinstance(cells, (list, tuple)) or len(cells) != 4
+            or any(type(count) is not int or count < 1 for count in cells)):
+        raise ValueError("env.margin.hitsCells must be four positive integers (d0, bearing, radial, tangential)")
+    settings["hitsCells"] = list(cells)
+    if settings["hitsRank"] not in HITS_RANKS:
+        raise ValueError(f"env.margin.hitsRank must be one of {HITS_RANKS}")
+    if settings["hitsStepWeight"] not in HITS_STEP_WEIGHTS:
+        raise ValueError(f"env.margin.hitsStepWeight must be one of {HITS_STEP_WEIGHTS}")
+    bonus = settings["hitsBonus"]
+    if bonus not in HITS_BONUS_FORMS:
+        raise ValueError(f"env.margin.hitsBonus must be one of {HITS_BONUS_FORMS}")
+    if bonus == "auto":
+        bonus = settings["hitsBonus"] = "ratio" if settings["hits"] == "bonus" else "none"
+    if settings["hits"] in ("off", "log") and bonus != "none":
+        raise ValueError("env.margin.hitsBonus changes the reward; use hits = bonus or replay")
+    if settings["hits"] == "bonus" and bonus == "none":
+        raise ValueError("env.margin.hits = bonus needs hitsBonus = ratio or centered")
+    if settings["hits"] == "replay":
+        if (reward_cfg or {}).get("only_positive_rewards", False):
+            raise ValueError("HITS replay rebuilds returns from reward components; "
+                             "it requires only_positive_rewards=False")
+        if settings["reward"] and settings["potential"] != "intercept":
+            raise ValueError("HITS replay corrects the intercept potential only (env.margin.potential)")
     enabled = bool(model)
     uses = [name for name in ("reward", "tokens", "online") if settings[name]]
     if settings["curriculum"] != "disabled":
@@ -612,10 +665,14 @@ def apply_margin_config(cfg, args):
     for key, argument in (("tokens", "margin_tokens"), ("online", "reach_online"),
                           ("curriculum", "margin_curriculum"), ("keepTracking", "margin_keep_tracking"),
                           ("potential", "margin_potential"), ("hits", "hits"),
-                          ("hitsBonusScale", "hits_bonus_scale")):
+                          ("hitsBonusScale", "hits_bonus_scale"), ("hitsBonus", "hits_bonus"),
+                          ("hitsReplayCoef", "hits_replay_coef"), ("hitsRank", "hits_rank"),
+                          ("hitsStepWeight", "hits_step_weight")):
         value = getattr(args, argument, None)
         if value is not None:
             settings[key] = value
+    if getattr(args, "hits", None) is not None and getattr(args, "hits_bonus", None) is None:
+        settings["hitsBonus"] = "auto"  # a saved YAML's resolved form follows the new mode
     if getattr(args, "margin_reward", None) is not None:
         settings["reward"] = args.margin_reward
         if args.margin_reward:
@@ -631,7 +688,9 @@ def apply_margin_config(cfg, args):
         scales["approaching"] = 0.0
         scales["base_approaching"] = 0.0
     cfg["env"]["margin"] = settings
-    validate_margin_config(cfg["env"], cfg["reward"])
+    # Store the normalized settings (e.g. hitsBonus auto -> its form) in the run's YAML.
+    settings = validate_margin_config(cfg["env"], cfg["reward"])
+    cfg["env"]["margin"] = settings
     return settings
 
 
@@ -748,11 +807,20 @@ def get_parser():
     parser.add_argument("--no_reach_online", dest="reach_online", action="store_false")
     parser.set_defaults(reach_online=None)
     parser.add_argument("--hits", choices=HITS_MODES, default=None,
-                        help="HITS-lite: log records the hindsight efficiency eta from T on the recorded "
-                             "object track; bonus also multiplies the success reward by (1 + scale * eta). "
-                             "Requires --reach_model.")
+                        help="HITS: log records hindsight scores from T on the recorded object track; "
+                             "bonus (HITS-lite) multiplies the success reward; replay (full HITS) adds "
+                             "regret-ranked self-imitation with the reward unchanged. Requires --reach_model.")
+    parser.add_argument("--hits_bonus", choices=HITS_BONUS_FORMS, default=None,
+                        help="Success multiplier: ratio = 1 + scale * eta (HITS-lite), centered = "
+                             "mean-preserving regret bonus, none. Default: ratio for bonus, none otherwise.")
     parser.add_argument("--hits_bonus_scale", type=float, default=None,
-                        help="env.margin.hitsBonusScale for --hits bonus (default 1.0).")
+                        help="env.margin.hitsBonusScale for the ratio bonus (default 1.0).")
+    parser.add_argument("--hits_replay_coef", type=float, default=None,
+                        help="env.margin.hitsReplayCoef (default 0.05); 0 trains exactly like PPO.")
+    parser.add_argument("--hits_rank", choices=HITS_RANKS, default=None,
+                        help="Archive ranking: regret (HITS) or time (cell-TSIL ablation).")
+    parser.add_argument("--hits_step_weight", choices=HITS_STEP_WEIGHTS, default=None,
+                        help="Replay efficiency: progress (per transition) or trajectory (cell-TSIL).")
     parser.add_argument("--action_scaling", choices=ACTION_SCALING_MODES, default=None,
                         help="legacy: clip raw policy outputs at the physical limits. "
                              "normalized: clip outputs to [-1, 1], then scale to the limits "
