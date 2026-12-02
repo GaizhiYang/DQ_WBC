@@ -57,7 +57,7 @@ class TeacherConfigurationTests(unittest.TestCase):
                 self.assertEqual(args.ekf_r_scale, .0001)
                 if expected == "Level03":
                     self.assertEqual(cfg["env"]["level03Motion"]["translationAxes"], "xy")
-                    self.assertEqual(cfg["env"]["level03Motion"]["minSpeed"], .25)
+                    self.assertEqual(cfg["env"]["level03Motion"]["minSpeed"], .15)
                     self.assertEqual(cfg["env"]["level03Motion"]["maxSpeed"], .45)
                     self.assertEqual(cfg["env"]["level03Motion"]["maxYawRate"], .4)
                     self.assertEqual(cfg["env"]["level03Motion"]["stopProbability"], 0.)

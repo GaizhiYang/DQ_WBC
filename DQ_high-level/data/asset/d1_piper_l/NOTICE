@@ -1,0 +1,16 @@
+D1-Piper assets and IK utilities copied from the loco-mani project.
+Source package: LeggedManip_Lab/assets/d1_piper_l and assets/local_plane_terrain.py.
+Original copyright/license headers are retained; see LICENSE for Apache-2.0.
+
+Adaptations: asset paths now resolve to this repository's source/ddt_lab/data/robots/d1_piper_l; articulation root remains free.
+The five generated USD layers contain their geometry and use Isaac Sim's built-in OmniPBR material.
+The URDF is retained for arm kinematics and empty-helper-frame validation only; raw visual/collision mesh sources are not needed at runtime and are not duplicated.
+Scene-only helper-frame mass/inertia correction is applied by spawn_d1_piper_ik, without changing the source USD layers.
+
+Copied USD correction: removed only the invalid internal visual references on /d1_piper_l/end_effector/visuals and /d1_piper_l/gripper_link/visuals in generated_usd/configuration/d1_piper_l_base.usd. Their targets /visuals/end_effector and /visuals/gripper_link do not exist, and both helper visuals contain no properties or geometry. All 44 composed mesh paths, 37 rigid-body paths, and 36 joint paths remain unchanged; other USD layers and the source repository assets are unmodified.
+
+DQ_WBC Isaac Gym adaptation (2026-12-01): raw URDF mesh dependencies were copied from the existing DQ_low-level D1/Piper resource tree; no USD layers were copied. See ASSET_MANIFEST.json for asset hashes, source run, and helper/mimic/fixed-joint changes.
+
+Piper visual compatibility repair: the Gym runtime now references baked single STL visuals with explicit URDF colors, replacing the multi-part DAE scenes. No collision, inertia or joint settings were changed by this visual-only repair. Original visual DAE hashes and source locations remain in ASSET_MANIFEST.json.
+
+Single-drive gripper adaptation: the virtual gripper helper is now fixed. The generated MJCF runtime asset adds a native fixed tendon coupling gripper_joint1 + gripper_joint2 = 0. One aperture-coordinate motor drives the two fingers; the original source URDF is unchanged. Full source inertia tensors are restored after import because Gym Preview ignores MJCF inertial-frame orientation. See README.md and ASSET_MANIFEST.json for validation and regeneration.

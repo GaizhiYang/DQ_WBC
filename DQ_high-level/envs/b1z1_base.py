@@ -8,7 +8,8 @@ from collections import defaultdict
 from termcolor import cprint
 
 from .reward_vec_task import RewardVecTask
-from utils.config import validate_action_scaling, ee_delta_limits, level03_motion_config
+from utils.config import (validate_action_scaling, ee_delta_limits, level03_motion_config,
+                          level03_reset_config)
 from utils.low_level_model import ActorCritic
 from utils.table_motion import RemoteCarMotion
 
@@ -104,6 +105,7 @@ class B1Z1Base(RewardVecTask):
         self.table_level = "Level01"
         self.table_level = self.cfg["env"]["D1_bench_task_level"]
         self.level03_motion_cfg = level03_motion_config(self.cfg["env"])
+        self.level03_reset_cfg = level03_reset_config(self.cfg["env"])
         self.level03_linear_acceleration = self.level03_motion_cfg["linearAcceleration"]
         self.level03_yaw_acceleration = self.level03_motion_cfg["yawAcceleration"]
         cprint(f"[ DQ_Bench ] Task_Level : {self.table_level} !", "red")
@@ -353,13 +355,13 @@ class B1Z1Base(RewardVecTask):
         self._rigid_body_ang_vel = rigid_body_state_reshaped[..., 10:13]
 
         self.jacobian_whole = gymtorch.wrap_tensor(self._jacobian_tensor)
-        self.gripper_idx = self.gym.find_actor_rigid_body_index(self.envs[0], self.robot_handles[0], "ee_gripper_link", gymapi.DOMAIN_ENV)
+        self.gripper_idx = self.gym.find_actor_rigid_body_index(self.envs[0], self.robot_handles[0], getattr(self, "ee_body_name", "ee_gripper_link"), gymapi.DOMAIN_ENV)
         self.ee_j_eef = self.jacobian_whole[:, self.gripper_idx, :6, -(6 + self.num_gripper_dof):-self.num_gripper_dof]
         self.ee_pos = rigid_body_state_reshaped[:, self.gripper_idx, 0:3]
         self.ee_orn = rigid_body_state_reshaped[:, self.gripper_idx, 3:7]
         
-        self.wrist_idx = self.gym.find_actor_rigid_body_index(self.envs[0], self.robot_handles[0], "link06", gymapi.DOMAIN_ENV)
-        self.flange_idx = self.gym.find_actor_rigid_body_index(self.envs[0], self.robot_handles[0], "link05", gymapi.DOMAIN_ENV)
+        self.wrist_idx = self.gym.find_actor_rigid_body_index(self.envs[0], self.robot_handles[0], getattr(self, "wrist_body_name", "link06"), gymapi.DOMAIN_ENV)
+        self.flange_idx = self.gym.find_actor_rigid_body_index(self.envs[0], self.robot_handles[0], getattr(self, "flange_body_name", "link05"), gymapi.DOMAIN_ENV)
 
         self.gripper_dof_pos = torch.zeros(self.num_envs, self.num_gripper_dof, device=self.device)
         self.gripper_dof_vel = torch.zeros(self.num_envs, self.num_gripper_dof, device=self.device)
@@ -382,7 +384,7 @@ class B1Z1Base(RewardVecTask):
         self._terminate_buf = torch.ones(self.num_envs, device=self.device, dtype=torch.long)
         self.reset_buf = self._terminate_buf.clone()
         
-        self.last_low_actions = torch.zeros(self.num_envs, 18, device=self.device, dtype=torch.float32)
+        self.last_low_actions = torch.zeros(self.num_envs, getattr(self, "low_action_dim", 18), device=self.device, dtype=torch.float32)
         
         self.commands = torch.zeros(self.num_envs, 3, dtype=torch.float, device=self.device, requires_grad=False)
         
@@ -732,6 +734,16 @@ class B1Z1Base(RewardVecTask):
     #     axes_geom = gymutil.AxesGeometry(scale=0.2)
     #     gymutil.draw_lines(axes_geom, self.gym, self.viewer, self.envs[i], self._rigid_body_state[:, self.wrist_idx, :3])
         
+    def _configure_robot_dof_properties(self, properties):
+        """Robot-specific actuator settings after the legacy defaults."""
+        pass
+
+    def _load_robot_asset(self, asset_root, asset_file, asset_options):
+        return self.gym.load_asset(self.sim, asset_root, asset_file, asset_options)
+
+    def _infer_low_level_actions(self):
+        return reindex_all(self.low_level_policy(self.low_obs_buf.detach(), hist_encoding=True))
+
     def _set_default_joint_angles_dict(self):
         if self.floating_base:
             default_joint_angles = { # = target angles [rad] when action = 0.0
@@ -817,8 +829,9 @@ class B1Z1Base(RewardVecTask):
         
         asset_options = gymapi.AssetOptions()
         asset_options.default_dof_drive_mode = 3
-        asset_options.collapse_fixed_joints = True
-        asset_options.replace_cylinder_with_capsule = True
+        asset_options.collapse_fixed_joints = getattr(self, "collapse_fixed_joints", True)
+        asset_options.replace_cylinder_with_capsule = getattr(self, "replace_cylinder_with_capsule", True)
+        asset_options.slices_per_cylinder = getattr(self, "slices_per_cylinder", asset_options.slices_per_cylinder)
         asset_options.flip_visual_attachments = False
         asset_options.fix_base_link = False
         asset_options.density = 1000.0
@@ -833,7 +846,7 @@ class B1Z1Base(RewardVecTask):
         # asset_options.vhacd_enabled = True
         # asset_options.mesh_normal_mode = gymapi.COMPUTE_PER_VERTEX
         
-        robot_asset = self.gym.load_asset(self.sim, asset_root, asset_file_robot, asset_options)
+        robot_asset = self._load_robot_asset(asset_root, asset_file_robot, asset_options)
         self.num_dofs_robot = self.gym.get_asset_dof_count(robot_asset)  ## my change ##
         self.num_dofs = self.num_dofs_robot 
         self.num_bodies = self.gym.get_asset_rigid_body_count(robot_asset)
@@ -885,7 +898,7 @@ class B1Z1Base(RewardVecTask):
         self.fix_camera_handles = []
         self.envs = []
         
-        friction_range = [0.5, 3.0] 
+        friction_range = self.cfg["env"].get("robotFrictionRange", [0.5, 3.0])
         num_buckets = 128
         friction_buckets = torch_rand_float(friction_range[0], friction_range[1], (num_buckets,1), device='cpu')
         
@@ -930,9 +943,10 @@ class B1Z1Base(RewardVecTask):
             start_distance = 2.0
             if self.robot_start_distance_range is not None:
                 start_distance = np.random.uniform(*self.robot_start_distance_range)
-            robot_start_pose.p = gymapi.Vec3(-start_distance, 2.0, 0.66)
+            robot_start_pose.p = gymapi.Vec3(-start_distance, 2.0, self.cfg["env"].get("robotStartHeight", 0.66))
             robot_start_pose.r = gymapi.Quat(0, 0, 0, 1)
-            robot_handle = self.gym.create_actor(env_ptr, robot_asset, robot_start_pose, "robot", col_group, col_filter, 0)
+            robot_handle = self.gym.create_actor(env_ptr, robot_asset, robot_start_pose, "robot", col_group,
+                                                 getattr(self, "robot_collision_filter", col_filter), 0)
             self.robot_handles.append(robot_handle)
 
             # self.initial_roll_x, self.initial_pitch_y, self.initial_yaw_z = euler_from_quat(robot_start_pose.r)
@@ -945,7 +959,9 @@ class B1Z1Base(RewardVecTask):
             
             body_props = self.gym.get_actor_rigid_body_properties(env_ptr, robot_handle)
             body_props = self._process_rigid_body_props(body_props, i)
-            self.gym.set_actor_rigid_body_properties(env_ptr, robot_handle, body_props, recomputeInertia=True)
+            self.gym.set_actor_rigid_body_properties(env_ptr, robot_handle, body_props,
+                                                     recomputeInertia=getattr(self, "recompute_robot_inertia", True))
+            self._configure_robot_dof_properties(dof_props_asset)
             self.gym.set_actor_dof_properties(env_ptr, robot_handle, dof_props_asset)
             self.gym.set_actor_dof_states(env_ptr, robot_handle, initial_dof_state, gymapi.STATE_ALL)
 
@@ -1032,16 +1048,18 @@ class B1Z1Base(RewardVecTask):
         return
     
     def _reset_actors(self, env_ids):
+        visible_start = (getattr(self, "level03_reset_cfg", None)
+                         if self.table_level == "Level03" else None)
         self._robot_root_states[env_ids] = self._initial_robot_root_states[env_ids]
         # self._robot_root_states[env_ids, :2] += torch_rand_float(-0.2, 0.2, (len(env_ids), 2), device=self.device) # small randomization
         self._robot_root_states[env_ids, :2] += torch_rand_float(-0., 0., (len(env_ids), 2), device=self.device) # small randomization
-        if self.robot_start_distance_range is not None:
+        if self.robot_start_distance_range is not None and visible_start is None:
             min_distance, max_distance = self.robot_start_distance_range
             start_distance = torch_rand_float(min_distance, max_distance, (len(env_ids), 1), device=self.device).squeeze(1)
             # Objects are reset before the robot; align y and sample the base-to-object distance.
             self._robot_root_states[env_ids, 0] = self._cube_root_states[env_ids, 0] - start_distance
             self._robot_root_states[env_ids, 1] = self._cube_root_states[env_ids, 1]
-        self._robot_root_states[env_ids, 2] = 0.60
+        self._robot_root_states[env_ids, 2] = self.cfg["env"].get("robotStartHeight", 0.60)
         # print("self._robot_root_states[env_ids, :2] is",self._robot_root_states[env_ids, :2])
         # self._robot_root_states[env_ids, 0] += torch_rand_float(-0.2, 0.2, (len(env_ids), 1), device=self.device) # small randomization ############ my change ##########
         # self._robot_root_states[env_ids, 1] += torch_rand_float(-3.0, 0.0, (len(env_ids), 1), device=self.device) # small randomization ############ my change ##########
@@ -1053,12 +1071,25 @@ class B1Z1Base(RewardVecTask):
         zero = torch.zeros_like(rand_yaw_robot)
         self._robot_root_states[env_ids, 3:7] = quat_from_euler_xyz(zero, zero, rand_yaw_robot)
 
+        if visible_start is not None:
+            # Table/object reset runs first. Sample their bearing relative to
+            # the final robot heading, not world X, and use radial XY distance.
+            distance = torch_rand_float(*visible_start["distanceRange"],
+                                        (len(env_ids), 1), device=self.device).squeeze(1)
+            half_fov = visible_start["horizontalFovDeg"] * np.pi / 360.
+            bearing = torch_rand_float(-half_fov, half_fov,
+                                       (len(env_ids), 1), device=self.device).squeeze(1)
+            angle = rand_yaw_robot + bearing
+            offset = distance[:, None] * torch.stack((torch.cos(angle), torch.sin(angle)), -1)
+            self._robot_root_states[env_ids, :2] = self._table_root_states[env_ids, :2] - offset
+
         # self._dof_pos[env_ids] = self._initial_dof_pos[env_ids] * torch_rand_float(0.8, 1.2, (len(env_ids), 1), device=self.device)
         self._dof_pos[env_ids] = self._initial_dof_pos[env_ids]
         self._dof_vel[env_ids] = self._initial_dof_vel[env_ids]
         
         # Randomize arm joint
-        self.dof_pos_gripper[env_ids] += torch_rand_float(-0.5, 0.5, (len(env_ids), self.num_gripper_joints), device=self.device) # small randomization
+        if getattr(self, 'randomize_gripper_reset', True):
+            self.dof_pos_gripper[env_ids] += torch_rand_float(-0.5, 0.5, (len(env_ids), self.num_gripper_joints), device=self.device)
 
         # Get current ee pos local
         self.update_roboinfo()
@@ -2015,8 +2046,7 @@ class B1Z1Base(RewardVecTask):
             if not self.floating_base:
                 self._compute_low_level_observations()
                 with torch.no_grad():
-                    low_actions = self.low_level_policy(self.low_obs_buf.detach(), hist_encoding=True)
-                low_actions = reindex_all(low_actions)
+                    low_actions = self._infer_low_level_actions()
             
                 self.last_low_actions[:] = low_actions[:]
             
@@ -2031,8 +2061,8 @@ class B1Z1Base(RewardVecTask):
                     pass
                     # self.floating_base_control()
                 else:
-                    env_torques = self.get_torques() # This is the chassis of the robotic dog, excluding the torque of the robotic arm (all degrees of freedom are set to 0), which is the final output given to the robot.
                     all_pos_targets = self.get_all_pos_targets(ee_goal_cart, ee_goal_orn_quat) # Obtain the target motors (degrees of freedom) on the robotic arm, excluding the chassis robot dog.
+                    env_torques = self.get_torques()
                     ## DQ add ##
                     self.floating_table_control()
                     self.table_heights = self.table_commands[:,4] + self.table_dimz / 2.0
@@ -2094,7 +2124,8 @@ class B1Z1Base(RewardVecTask):
         if self.action_scaling == "normalized":
             limits = raw_actions.new_ones(len(ACTION_DIMENSION_NAMES))
         else:
-            base_vx = 0.45 if self.commands_curriculum else 0.4
+            base_vx = self.cfg['env'].get('baseCommandVelocityLimit',
+                                           0.45 if self.commands_curriculum else 0.4)
             position, rotation = ee_delta_limits(self.cfg["env"])
             limits = raw_actions.new_tensor([position] * 3 + [rotation] * 3 + [1.0, base_vx, 0.6])
         saturated = (raw_actions.abs() > limits).float().mean(0)
@@ -2146,7 +2177,7 @@ class B1Z1Base(RewardVecTask):
 
         self.curr_ee_goal_cart[:, 0] = torch.clip(self.curr_ee_goal_cart[:, 0], 0., 0.7)
         self.curr_ee_goal_cart[:, 1] = torch.clip(self.curr_ee_goal_cart[:, 1], -0.7, 0.7)
-        self.curr_ee_goal_cart[:, 2] = torch.clip(self.curr_ee_goal_cart[:, 2], -0.6, 0.6)
+        self.curr_ee_goal_cart[:, 2] = torch.clip(self.curr_ee_goal_cart[:, 2], *self.cfg["env"].get("eeGoalZRange", [-0.6, 0.6]))
         ee_goal_cart = quat_apply(self._robot_root_states[:, 3:7], self.curr_ee_goal_cart) + self.arm_base
         self.ee_goal_global_cart = ee_goal_cart.clone()
 
@@ -2218,31 +2249,12 @@ class B1Z1Base(RewardVecTask):
     def clip_commands(self):
         # normalized actions are already clipped to [-1, 1]; scale like the Tanh path.
         normalized = self.cfg["env"].get("actionScaling", "legacy") == "normalized"
-        if not self.commands_curriculum:
-            if self.cfg["env"]["useTanh"] or normalized:
-                self.commands[:, 0] = self.actions[:, 7] * 0.4
-            else:
-                self.commands[:, 0] = torch.clip(self.actions[:, 7], -0.4, 0.4)
-            return
-
+        limit = self.cfg['env'].get('baseCommandVelocityLimit',
+                                    0.45 if self.commands_curriculum else 0.4)
         if self.cfg["env"]["useTanh"] or normalized:
-            if (self.global_step_counter > (self.total_timesteps/5 * 3)) or self.stu_distill:
-                self.commands[:, 0] = self.actions[:, 7] * 0.45 # my change #
-            elif self.global_step_counter > (self.total_timesteps/2):
-                self.commands[:, 0] = self.actions[:, 7] * 0.45 # my change #
-            elif self.global_step_counter > (self.total_timesteps/5):
-                self.commands[:, 0] = self.actions[:, 7] * 0.45 # my change #
-            else:
-                self.commands[:, 0] = self.actions[:, 7] * 0.45 # my change #
+            self.commands[:, 0] = self.actions[:, 7] * limit
         else:
-            if (self.global_step_counter > (self.total_timesteps/5 * 3)) or self.stu_distill:
-                self.commands[:, 0] = torch.clip(self.actions[:, 7], -0.45, 0.45)
-            elif self.global_step_counter > (self.total_timesteps/2):
-                self.commands[:, 0] = torch.clip(self.actions[:, 7], -0.45, 0.45)
-            elif self.global_step_counter > (self.total_timesteps/5):
-                self.commands[:, 0] = torch.clip(self.actions[:, 7], -0.45, 0.45)
-            else:
-                self.commands[:, 0] = torch.clip(self.actions[:, 7], -0.45, 0.45)
+            self.commands[:, 0] = torch.clip(self.actions[:, 7], -limit, limit)
     
     def _compute_states_buf(self): # if enabled_camera is true, then this function will be called
         teacher_only_tail = (self.num_actions + 180 + self.num_velocity_obs + self.num_future_pose_obs

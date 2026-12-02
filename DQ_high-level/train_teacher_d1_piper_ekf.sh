@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Run from any directory after activating the dqwbc environment.
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: bash DQ_high-level/train_teacher_d1_piper_ekf.sh [--dry-run] [--no-wandb] [teacher arguments...]
+
+Train the D1 + Piper-L sugar_box pose/EKF teacher with the exported ONNX low policy.
+Defaults: 1024 environments, Level03, 120000 steps, seed 43, CUDA 0, headless.
+The initial port uses ordinary PPO; SGS, TSIL, reach/margin and HITS are disabled.
+
+Environment overrides:
+  PYTHON_BIN       Python from the activated dqwbc environment (default: python)
+  LOW_POLICY_PATH  Alternative D1/Piper exported policy.onnx (default: path in YAML)
+  NUM_ENVS         Parallel environments (default: 1024)
+  TIMESTEPS        Planned training steps (default: 120000)
+  SEED             Random seed (default: 43)
+  RL_DEVICE        Policy device (default: cuda:0)
+  SIM_DEVICE       Simulation device (default: same as RL_DEVICE)
+  EXPERIMENT_DIR   Output directory (default: DQ_teacher/d1-piper-pick-sugar-box-ekf)
+  RUN_NAME         Run directory name (default: timestamped name)
+  WANDB_PROJECT    W&B project (default: isaacgym)
+
+Examples:
+  bash DQ_high-level/train_teacher_d1_piper_ekf.sh --dry-run --no-wandb
+  NUM_ENVS=4 RUN_NAME=d1_smoke bash DQ_high-level/train_teacher_d1_piper_ekf.sh --no-wandb --motion_level Level00 --stop_after 24
+EOF
+}
+
+dry_run=false
+use_wandb=true
+teacher_args=()
+for arg in "$@"; do
+    case "$arg" in
+        --help|-h) usage; exit 0 ;;
+        --dry-run) dry_run=true ;;
+        --no-wandb) use_wandb=false ;;
+        *) teacher_args+=("$arg") ;;
+    esac
+done
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd -- "$script_dir"
+python_bin="${PYTHON_BIN:-python}"
+seed="${SEED:-43}"
+rl_device="${RL_DEVICE:-cuda:0}"
+run_name="${RUN_NAME:-d1_piper_ekf_seed${seed}_$(TZ=Asia/Shanghai date +%Y%m%d_%H%M%S)}"
+
+cmd=(
+    "$python_bin" train_multistate_DQ_teacher.py
+    --cfg_file data/cfg/DQ_teacher_d1_piper.yaml
+    --motion_level Level03 --task B1Z1PickMulti --object_name sugar_box
+    --rl_device "$rl_device" --sim_device "${SIM_DEVICE:-$rl_device}"
+    --num_envs "${NUM_ENVS:-8192}" --timesteps "${TIMESTEPS:-120000}"
+    --roboinfo --small_value_set_zero --rand_control --no_velocity_obs
+    --action_scaling normalized --critic_time_obs --success_mode hold
+    --future_pose_horizons 0.60 0.90
+    --ekf_history 5 --ekf_q_scale 10.0 --ekf_r_scale 0.0001
+    --experiment_dir "${EXPERIMENT_DIR:-DQ_teacher/d1-piper-pick-sugar-box-ekf}"
+    --wandb_project "${WANDB_PROJECT:-isaacgym}" --wandb_name "$run_name"
+    --seed "$seed" --headless
+)
+if [[ -n "${LOW_POLICY_PATH:-}" ]]; then
+    cmd+=(--low_policy_path "$LOW_POLICY_PATH")
+fi
+if "$use_wandb"; then
+    cmd+=(--wandb)
+fi
+cmd+=("${teacher_args[@]}")
+# These define the supported D1 port even with a custom configuration.
+cmd+=(--robot_profile d1_piper_l --sgs_mode disabled --no_tsil --future_pose_obs
+      --reach_model '' --no_reach_online --no_margin_reward --no_margin_tokens
+      --margin_curriculum disabled --hits off)
+
+printf 'Working directory: %s\nCommand: ' "$script_dir"
+printf '%q ' "${cmd[@]}"
+printf '\n'
+if "$dry_run"; then
+    exit 0
+fi
+python_lib_dir="$("$python_bin" -c 'import sys; print(sys.prefix + "/lib")')"
+python_executable="$("$python_bin" -c 'import sys; print(sys.executable)')"
+export PATH="$(dirname -- "$python_executable"):$PATH"
+export LD_LIBRARY_PATH="${python_lib_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+exec "${cmd[@]}"

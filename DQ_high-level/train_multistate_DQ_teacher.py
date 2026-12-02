@@ -24,7 +24,8 @@ from PredictPiontTransform.predictpoint_mul import PredictPoint
 from utils.config import (load_cfg, get_params, copy_cfg, configure_teacher_experiment,
                           teacher_run_end, apply_pose_prediction_config, apply_actor_history_config,
                           apply_action_scaling_config, apply_reward_options, apply_margin_config,
-                          apply_ee_delta_limits, apply_critic_history_config, saved_history_frames)
+                          apply_ee_delta_limits, apply_critic_history_config, saved_history_frames,
+                          teacher_robot_start_pose, validate_teacher_robot_config)
 import utils.wrapper as wrapper
 import time
 from legged_gym.envs.manip_loco.b1z1_config import B1Z1RoughCfg
@@ -81,6 +82,8 @@ def teacher_config_path(args, is_eval=False, strict_eval=False):
             return str(candidate)
     if strict_eval:
         raise ValueError("No saved teacher YAML found beside the checkpoint; specify --cfg_file explicitly")
+    if getattr(args, "robot_profile", None) == "d1_piper_l":
+        return "data/cfg/DQ_teacher_d1_piper.yaml"
     return "data/cfg/DQ_teacher.yaml"
 
 def create_env(cfg, args, camera_6p_tensor, grasp_cv_tensor, cube_init_tensor ):
@@ -98,12 +101,13 @@ def create_env(cfg, args, camera_6p_tensor, grasp_cv_tensor, cube_init_tensor ):
         cfg["record_video"] = True
     if args.control_freq is not None:
         cfg["env"]["controlFrequencyLow"] = int(args.control_freq)
-    robot_start_pose = (-2.00, 0, 0.55)
-    if args.eval:
-        robot_start_pose = (-0.85, 0, 0.55)
-    # _env is actually an instance of an environment class, the name of which is determined by args.task.
-    # _env is the entity of the B1Z1Pickmulti 
-    _env = eval(args.task)(cfg=cfg, rl_device=args.rl_device, sim_device=args.sim_device, 
+    robot_start_pose = teacher_robot_start_pose(cfg["env"], is_eval=args.eval)
+    if cfg["env"].get("robotProfile", "b1z1") == "d1_piper_l":
+        from envs.d1_piper_pickmulti import D1PiperPickMulti
+        task_class = D1PiperPickMulti
+    else:
+        task_class = eval(args.task)
+    _env = task_class(cfg=cfg, rl_device=args.rl_device, sim_device=args.sim_device,
                          graphics_device_id=args.graphics_device_id, headless=args.headless, 
                          use_roboinfo=args.roboinfo, observe_gait_commands=args.observe_gait_commands, no_feature=args.no_feature, mask_arm=args.mask_arm, pitch_control=args.pitch_control,
                          rand_control=args.rand_control, arm_delay=args.arm_delay, robot_start_pose=robot_start_pose,
@@ -438,6 +442,7 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
                 and not Path(spec).is_file() and saved.is_file()):
             cfg["env"]["margin"]["reachModel"] = str(saved)
     margin_settings = apply_margin_config(cfg, args)
+    validate_teacher_robot_config(cfg, args)
     if margin_settings["reachModel"]:
         cprint("Main line A margin: model={reachModel} reward={reward} tokens={tokens} "
                "curriculum={curriculum} online={online}".format(**margin_settings), "yellow")
@@ -605,6 +610,13 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         wandb.save(file_path, policy="now")
         wandb.save("envs/b1z1_" + args.task[4:].lower() + ".py", policy="now")
         wandb.save("train_multistate_DQ_teacher.py", policy="now")
+        if cfg['env'].get('robotProfile') == 'd1_piper_l':
+            for source in ('envs/d1_piper_pickmulti.py', 'utils/d1_piper_policy.py',
+                           'utils/d1_piper_robot.py', 'utils/d1_piper_gripper.py',
+                           'utils/d1_piper_asset.py', 'data/asset/d1_piper_l/d1_piper_l.xml',
+                           'data/asset/d1_piper_l/d1_piper_l.urdf',
+                           'data/asset/d1_piper_l/ASSET_MANIFEST.json'):
+                wandb.save(source, policy='now')
     if not args.eval:
         if not os.path.exists(os.path.join(args.experiment_dir, args.wandb_name, cfg_file)):
             copy_cfg(file_path, os.path.join(args.experiment_dir, args.wandb_name), cfg=experiment_cfg)

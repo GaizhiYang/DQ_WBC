@@ -115,7 +115,7 @@ def _chart(draw, samples, duration, bounds, limit, series, continuous_targets=Fa
 
 
 def compose_frame(wide_rgb, close_rgb, samples, duration, linear_accel, yaw_accel,
-                  scenario="random", overview_follow=False):
+                  scenario="random", overview_follow=False, initial_state=None):
     """Return a ``uint8`` RGB array with shape ``(800, 1280, 3)``.
 
     ``wide_rgb`` must be ``(500, 824, 3)`` and ``close_rgb`` must be
@@ -148,6 +148,11 @@ def compose_frame(wide_rgb, close_rgb, samples, duration, linear_accel, yaw_acce
     subtitle = (_label("上限验证 · 预设油门/转向目标", "Limit check | Preset throttle / steering")
                 if scenario == "yaw-limit" else
                 _label("连续遥控输入 · 平滑变速 / 转弯", "RC inputs | Smooth speed / Turn"))
+    if initial_state is not None and scenario == "random":
+        subtitle = _label("初始：距离 {d:.2f} m · 方位 {b:+.1f}° · 桌面朝向 {y:+.1f}°",
+                          "Start: {d:.2f} m | bearing {b:+.1f} deg | table yaw {y:+.1f} deg").format(
+                              d=initial_state["table_distance_m"],
+                              b=initial_state["table_bearing_deg"], y=initial_state["table_yaw_deg"])
     _text(draw, (379, 23), subtitle,
           size=16, fill=_MUTED)
     elapsed = float(samples[-1]["time"]) if samples else 0.

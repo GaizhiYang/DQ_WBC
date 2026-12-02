@@ -1,0 +1,3 @@
+# Additional dependency for the D1/Piper teacher in the existing dqwbc (Python 3.8) environment.
+# ONNX Runtime is needed only for the optional numerical comparison tests.
+onnx==1.16.2

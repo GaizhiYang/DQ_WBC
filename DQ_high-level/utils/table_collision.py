@@ -18,14 +18,38 @@ def read_chassis_box(urdf_path, link_name="trunk"):
     if len(collisions) != 1 or collisions[0].find("geometry/box") is None:
         raise ValueError("table/chassis reset requires one box collision on URDF link "
                          + link_name)
-    collision = collisions[0]
+    return _read_collision_box(collisions[0])
+
+
+def read_chassis_boxes(urdf_path, link_names):
+    """Read every box on the requested chassis links, in link/local coordinates.
+
+    Return (link_name, half_extents, xyz, xyzw) for each collider. Missing links,
+    empty collision lists and non-box colliders fail instead of silently leaving
+    a chassis part outside the table-contact termination rule.
+    """
+    root = ET.parse(urdf_path).getroot()
+    boxes = []
+    for name in link_names:
+        link = root.find("link[@name='%s']" % name)
+        collisions = [] if link is None else link.findall("collision")
+        if not collisions or any(c.find("geometry/box") is None for c in collisions):
+            raise ValueError("table/chassis reset requires box collisions on URDF link " + name)
+        for collision in collisions:
+            half, xyz, xyzw = _read_collision_box(collision)
+            boxes.append((name, half, xyz, xyzw))
+    return boxes
+
+
+def _read_collision_box(collision):
     size = [float(v) for v in collision.find("geometry/box").get("size").split()]
     origin = collision.find("origin")
     xyz = [float(v) for v in (origin.get("xyz", "0 0 0") if origin is not None
                               else "0 0 0").split()]
     rpy = [float(v) for v in (origin.get("rpy", "0 0 0") if origin is not None
                               else "0 0 0").split()]
-    if len(size) != 3 or len(xyz) != 3 or len(rpy) != 3 or min(size) <= 0:
+    if (len(size) != 3 or len(xyz) != 3 or len(rpy) != 3 or min(size) <= 0
+            or not all(math.isfinite(v) for v in size + xyz + rpy)):
         raise ValueError("invalid chassis box geometry")
     sr, sp, sy = (math.sin(a / 2) for a in rpy)
     cr, cp, cy = (math.cos(a / 2) for a in rpy)

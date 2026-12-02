@@ -815,6 +815,14 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self._table_root_states[env_ids,4] = self.table_start_pose.r.y
         self._table_root_states[env_ids,5] = self.table_start_pose.r.z
         self._table_root_states[env_ids,6] = self.table_start_pose.r.w
+        visible_start = (getattr(self, "level03_reset_cfg", None)
+                         if self.table_level == "Level03" else None)
+        if visible_start is not None:
+            low, high = visible_start["tableYawRangeDeg"]
+            yaw = torch_rand_float(low * np.pi / 180., high * np.pi / 180.,
+                                   (len(env_ids), 1), device=self.device).squeeze(1)
+            zero = torch.zeros_like(yaw)
+            self._table_root_states[env_ids, 3:7] = quat_from_euler_xyz(zero, zero, yaw)
         # if self.table_heights_fix is None:
         #     rand_heights = torch_rand_float(0.5, 0.8, (len(env_ids), 1), device=self.device)
         # else:
@@ -928,6 +936,10 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self.future_object_obs[env_ids] = torch.cat((encoded.flatten(1), valid[:, None].to(encoded.dtype)), dim=-1)
         return self.future_object_obs[env_ids]
 
+    def _grasp_observation_rpy(self, quaternion):
+        # Preserve the orientation feature order used by existing B1 checkpoints.
+        return quat_to_euler_zyx(quaternion)
+
     def _compute_observations(self, env_ids=None):
         if env_ids is None:
             env_ids = to_torch(np.arange(self.num_envs), device=self.device, dtype=torch.long)
@@ -948,7 +960,7 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
                 base_quat_conj = quat_conjugate(base_quat)   # Inverse of base quaternion
                 #  Compute local quaternion: q_local = q_base^(-1) * q_global
                 ee_grasp_local_orn_quat = quat_mul(base_quat_conj, grasp_global_rot)
-                grasp_predict_local_rpy = quat_to_euler_zyx(ee_grasp_local_orn_quat)
+                grasp_predict_local_rpy = self._grasp_observation_rpy(ee_grasp_local_orn_quat)
                 ####### related pose ########
 
                 ####### related orientation ########
@@ -956,7 +968,8 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
                 arm_base = self.arm_base[env_ids].unsqueeze(1).repeat(1, grasp_global_rot.shape[1], 1)
                 relative_pos = grasp_predict_world_pos - arm_base
                 grasp_predict_local_pos = quat_rotate_inverse_batched(base_quat, relative_pos)
-                grasp_predict_local_pos[..., 2] = torch.clip(grasp_predict_local_pos[..., 2], -0.6, 0.6)
+                grasp_predict_local_pos[..., 2] = torch.clip(grasp_predict_local_pos[..., 2],
+                    *self.cfg['env'].get('eeGoalZRange', [-0.6, 0.6]))
                 ####### related orientation ########
 
                 ####### grasp predict #######

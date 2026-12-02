@@ -2,7 +2,7 @@
 """Record Level03 car-like table/object motion using the production simulator.
 
 Run from an activated dqwbc environment. No checkpoint or training is needed.
-The robot starts outside the preview area and receives zero high-level actions.
+The robot uses the configured initial placement and receives zero high-level actions.
 The ordinary low-level policy, table controller and object contacts still run.
 Level03 uses signed local vx and vy; legacy local-Y configurations remain supported.
 
@@ -47,6 +47,8 @@ def main():
                         help="Video duration; default 20 s for random, 25 s for yaw-limit")
     parser.add_argument("--seed", type=int, default=43)
     parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--cfg-file", type=Path, default=ROOT / "data/cfg/DQ_teacher.yaml",
+                        help="Teacher YAML defining the robot, reset distribution and table motion")
     args = parser.parse_args()
     if args.seconds is None:
         args.seconds = 25. if args.scenario == "yaw-limit" else 20.
@@ -67,6 +69,7 @@ def main():
 
     # Isaac Gym must precede torch, including imports through other modules.
     from isaacgym import gymapi
+    from isaacgym.torch_utils import euler_from_quat
     import imageio.v2 as imageio
     import numpy as np
     import torch
@@ -77,22 +80,25 @@ def main():
     from utils.table_motion_video import compose_frame
 
     set_seed(args.seed)
-    teacher_args = get_params([
+    cfg = load_cfg(args.cfg_file.expanduser().resolve())
+    teacher_argv = [
         "--task", "B1Z1PickMulti", "--object_name", "sugar_box", "--num_envs", "1",
         "--motion_level", "Level03", "--sgs_mode", "disabled", "--no_tsil",
         "--rl_device", args.device, "--sim_device", args.device,
         "--graphics_device_id", args.device.split(":")[-1], "--headless",
-        "--roboinfo", "--observe_gait_commands", "--small_value_set_zero",
+        "--roboinfo", "--small_value_set_zero",
         "--no_velocity_obs", "--rand_control", "--seed", str(args.seed),
-    ])
+    ]
+    if cfg["env"].get("robotProfile", "b1z1") == "b1z1":
+        teacher_argv.append("--observe_gait_commands")
+    teacher_args = get_params(teacher_argv)
     teacher_args.eval = True
-    cfg = configure_teacher_experiment(load_cfg(ROOT / "data/cfg/DQ_teacher.yaml"), teacher_args)
+    cfg = configure_teacher_experiment(cfg, teacher_args)
     assets = cfg["env"]["asset"]["asset_multi"]
     cfg["env"]["asset"]["asset_multi"] = {"sugar_box": assets["sugar_box"]}
     cfg["env"].update(numEnvs=1, wandb=False, useTanh=False, obj_move_prob=0.,
                        noVelocityObs=True, totalTimesteps=teacher_args.timesteps,
-                       maxEpisodeLength=100000,
-                       robotStartDistanceRange=[10., 10.])
+                       maxEpisodeLength=100000)
     cfg["sensor"]["enableCamera"] = False
     cfg["enableCameraSensors"] = True
     inputs = get_predict_point(
@@ -117,6 +123,14 @@ def main():
         env.reset()
         start_time = float(raw.gym.get_sim_time(raw.sim))
         initial = raw._table_root_states[0, :3].detach().cpu().numpy().copy()
+        robot_initial = raw._robot_root_states[0, :3].detach().cpu().numpy().copy()
+        robot_yaw = float(euler_from_quat(raw._robot_root_states[:, 3:7])[2][0])
+        bearing = math.atan2(initial[1] - robot_initial[1], initial[0] - robot_initial[0]) - robot_yaw
+        initial_state = dict(
+            table_distance_m=float(np.linalg.norm(initial[:2] - robot_initial[:2])),
+            table_bearing_deg=math.degrees(math.atan2(math.sin(bearing), math.cos(bearing))),
+            table_yaw_deg=math.degrees(float(euler_from_quat(raw._table_root_states[:, 3:7])[2][0])),
+            robot_position=robot_initial.tolist(), table_position=initial.tolist())
         motion = raw.level03_motion
         active_segment = -1
         if args.scenario == "yaw-limit":
@@ -144,11 +158,12 @@ def main():
             if handle < 0:
                 raise RuntimeError("Unable to create the offscreen camera")
             cameras.append(handle)
-        overview_target = initial + np.array([0., 0., 0.05])
+        overview_target = (initial + robot_initial) / 2 if args.scenario == "random" else initial.copy()
+        overview_target[2] = .43
         # Natural driving can keep travelling in one direction. Follow it in
         # the wide shot, with a fixed orientation and visible ground reference.
         overview_follow = not bool(preset_segments)
-        overview_scale = 2.0 if preset_segments else 1.0
+        overview_scale = 2.0 if preset_segments else max(1., initial_state["table_distance_m"] / 2.5)
         overview_offset = np.array([2.0, -2.7, 2.6]) * overview_scale
         overview_eye = overview_target + overview_offset
         last_capture_time = 0.
@@ -222,16 +237,22 @@ def main():
                 "table_yaw_rate": float(table[12]), "object_yaw_rate": float(obj[12]),
                 "table_x": float(table[0]), "table_y": float(table[1]), "table_z": float(table[2]),
                 "object_x": float(obj[0]), "object_y": float(obj[1]), "object_z": float(obj[2]),
+                "episode_terminated": bool(raw._terminate_buf[0]),
+                "table_chassis_collision": bool(raw.table_chassis_collision[0]),
             }
             samples.append(sample)
             close_target = (table[:3] + obj[:3]) / 2
             close_eye = close_target + np.array([.48, -.68, .52])
             raw.gym.fetch_results(raw.sim, True)
             if overview_follow:
+                robot = raw._robot_root_states[0, :3].detach().cpu().numpy()
+                desired_target = (table[:3] + robot) / 2
+                desired_target[2] = .43
+                scale = max(1., float(np.linalg.norm(table[:2] - robot[:2])) / 2.5)
                 weight = -math.expm1(-max(0., elapsed - last_capture_time) / .8)
-                overview_target += weight * (table[:3] + np.array([0., 0., .05]) - overview_target)
+                overview_target += weight * (desired_target - overview_target)
                 raw.gym.set_camera_location(cameras[0], raw.envs[0],
-                                            gymapi.Vec3(*(overview_target + overview_offset)),
+                                            gymapi.Vec3(*(overview_target + np.array([2.0, -2.7, 2.6]) * scale)),
                                             gymapi.Vec3(*overview_target))
             last_capture_time = elapsed
             raw.gym.set_camera_location(cameras[1], raw.envs[0],
@@ -244,7 +265,8 @@ def main():
                 frames.append(np.asarray(rgba).reshape(height, width, 4)[..., :3].copy())
             frame = compose_frame(*frames, samples, args.seconds,
                                   raw.level03_linear_acceleration, raw.level03_yaw_acceleration,
-                                  scenario=args.scenario, overview_follow=overview_follow)
+                                  scenario=args.scenario, overview_follow=overview_follow,
+                                  initial_state=initial_state)
             writer.append_data(frame)
             if len(samples) == 1:
                 imageio.imwrite(output / "preview.png", frame)
@@ -281,12 +303,17 @@ def main():
             "linear_acceleration_local": raw.level03_linear_acceleration,
             "yaw_acceleration": raw.level03_yaw_acceleration,
             "motion_config": raw.level03_motion_cfg,
+            "reset_config": raw.level03_reset_cfg,
+            "initial_state": initial_state,
+            "robot_profile": cfg["env"].get("robotProfile", "b1z1"),
             "speed_time_constant": raw.level03_motion.speed_tau,
             "steering_time_constant": raw.level03_motion.steering_tau,
             "target_switch_times": switches, "validation": stats,
             "measured_table_yaw_range": [min(s["table_yaw_rate"] for s in samples),
                                          max(s["table_yaw_rate"] for s in samples)],
-            "preview_setup": "Production environment; zero high-level actions; robot 10 m away; no episode resets.",
+            "preview_setup": "Production environment and configured initial placement; zero high-level actions and normal low-level control; continuous motion preview without episode resets or teacher training.",
+            "termination_observed": any(s["episode_terminated"] for s in samples),
+            "chassis_collision_observed": any(s["table_chassis_collision"] for s in samples),
         }
         (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         (output / "environment.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))

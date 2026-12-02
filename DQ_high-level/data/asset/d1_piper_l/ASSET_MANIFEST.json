@@ -1,0 +1,106 @@
+{
+  "source_urdf": "/home/hehui/d1_piper_amp_locomani/source/ddt_lab/data/robots/d1_piper_l/d1_piper_l.urdf",
+  "source_urdf_sha256": "1c8cefa980eb0ef70e2263cfee04493f16b52c386e8accc4e8f1b4fd63f19e99",
+  "mesh_source": "DQ_low-level/resources/robots/d1_piper_l (existing robot geometry matching all source URDF references)",
+  "control_source_run": "2026-11-29_21-36-36_fixed_stand_forward/params/env.yaml",
+  "modifications": [
+    "Added mass=0.0001kg and diagonal inertia=1e-8kg*m^2 to empty helper links base_link, imu_link, end_effector, gripper_link to avoid importer fallback payloads.",
+    "Marked all fixed joints dont_collapse=true; asset import also requires collapse_fixed_joints=False to retain named TCP.",
+    "Made virtual gripper joint fixed; 24 physical DOFs remain. Runtime MJCF adds one native fixed tendon q_gripper_joint1 + q_gripper_joint2 = 0. A single aperture-coordinate effort maps to (F,-F), replacing three independent PD controllers. The previous master observation is derived from measured q1-q2.",
+    "Replaced only the 11 Piper visual DAE scene references with existing, fully baked single STL meshes and explicit white-shell/black-joint URDF materials. Original collision, inertial and joint elements were not changed by this visual repair. Removed the copied DAE files that the runtime asset no longer references; upstream source geometry remains untouched.",
+    "Generated d1_piper_l.xml from the adapted URDF for Gym native tendon support; retained geometry, masses, COMs and joint frames. Restored full source inertia tensors per actor before simulation because Gym MJCF import ignores inertial orientation; recomputeInertia=False."
+  ],
+  "meshes": {
+    "d1_description/meshes/base_link.STL": "0b848ef34265999012b8ea3b86b1aa56c7400f24d098f1fe634b18da20611ac5",
+    "d1_description/meshes/face_link.STL": "9ef9437e09a54d06ad4843254d0e54dd72655440b4e7c35873bbe7626b6b8be9",
+    "d1_description/meshes/l_calf.STL": "d9303ef30746cd515ebce1a3e8494c650b149f9f173a25424ca7d696fc1c51e5",
+    "d1_description/meshes/l_foot.STL": "c49675e56a6de5c54635f614a8b3a83e4a4256bb82051cd78751176f7f25dc3b",
+    "d1_description/meshes/l_hip.STL": "5a5ed99b07c3d64953bc4c3c28c02b85e963bcf2bc8d6d05686d5546b29d7d9f",
+    "d1_description/meshes/l_thigh.STL": "cab4d3a8298422490cd21ccd5523974714388d467ff9059e55c99db6b30aa67b",
+    "d1_description/meshes/locking.STL": "bde0eb6d89331987f7bcd890c75020c5eb9b101775064d1940f44367f6d31ffd",
+    "d1_description/meshes/r_calf.STL": "2d5cb945dc30139c0089f5d614ad8072801a098ff0c786b65796a191c20f4b67",
+    "d1_description/meshes/r_foot.STL": "d83aa411ad74797c1c23bac3fbd0cf458930b524032d057bc41fcab1669cdf92",
+    "d1_description/meshes/r_hip.STL": "7efa364fc8546b6a8dbaecc28e15cfd5ac26884b07275b7d7b19cd140b2b7c15",
+    "d1_description/meshes/r_thigh.STL": "6a1de729b14bb10ba8c9bfd6702369b33cfa2cea64c0c641c25f1519d4ed5b26",
+    "piper_l/meshes/base_link.stl": "fd4c7563638901bd4167246a3b6eae33cfceff8c7fc59e585f297a88a5752bac",
+    "piper_l/meshes/flange.stl": "f9ce752f93a6598858a779e3d8755a09e466b588efcffc3a1c3953773753a22b",
+    "piper_l/meshes/gripper_base.stl": "0b839dc0bcb7d94e3422c74f6396b54a0441ba4836448ab5586e7f372d1bdbf3",
+    "piper_l/meshes/gripper_link1.stl": "475a7d8db056524d7659fadf5a2c307d62791047b6214d733dfc7846ed1c613d",
+    "piper_l/meshes/gripper_link2.stl": "3f88d534a85e28a33ef7d2061adacbd1d25214aa9325f9e464aad0f9e4b74606",
+    "piper_l/meshes/link1.stl": "84d753cd2a9dceac19c6870b0d3078a6abf44ea7ca7360fc5a2e8b1fd0b427cf",
+    "piper_l/meshes/link2.stl": "4d15e9870d8a3e9223fba8b304a508842acfc7cf69c4fc74bb3e9c1bf07260c0",
+    "piper_l/meshes/link3.stl": "4581c9901c0aec55f4f02ddd1a4327404344b0a193cd13b383aaa23429dd9ae2",
+    "piper_l/meshes/link4.stl": "c296926ec78349c963ee6f02098cbd7ef460ec14ba6bc5d4a4577c35176c3bbd",
+    "piper_l/meshes/link5.stl": "de4e3c27a806fd4a60232760dfcf584dd20942ac941e0e0705ef23ecef923d2b",
+    "piper_l/meshes/link6.stl": "91c70e84f44eb685c65d96ff13d66dc9a894eb14460f0dfaa02be45bdb100f6d"
+  },
+  "grasp_frame": {
+    "piper_approach_axis": "+Z",
+    "piper_closing_axis": "Y",
+    "candidate_to_piper_rotation_rpy": [
+      0,
+      0,
+      -1.5707963267948966
+    ],
+    "tcp_offset_from_flange_m": [
+      0,
+      0,
+      0.1
+    ]
+  },
+  "license_note": "Copied upstream Apache LICENSE/NOTICE for the loco-mani D1-Piper package; d1_description/package.xml upstream metadata declares TODO for its component license.",
+  "source_visual_dae_sha256": {
+    "piper_l/meshes/dae/base_link.dae": "0e9d7d5533d69c02e7b8a71d457b9a634d1ec15c7d5875f4ddb2ea7a188a3227",
+    "piper_l/meshes/dae/flange.dae": "421c3e20c6109df3c96c5ce18ff0b2609b6604135ff790e4bfc1d9a281b0701a",
+    "piper_l/meshes/dae/gripper_base.dae": "aaea10ec06709d6a3343dd3378553eee3df40b43ee276df10c5b68ac7f61bae2",
+    "piper_l/meshes/dae/gripper_link1.dae": "b4aaf0e024d09eb0454e70e0c5092638edcf7da7c253d1effdeeaec46f76427b",
+    "piper_l/meshes/dae/gripper_link2.dae": "0da1350898b2787b76b84698253aeb1efd2ddb6360b2fa2ae03ecff389883af8",
+    "piper_l/meshes/dae/link1.dae": "4e6f3ab3f63f03616926d67d38e87824850f6fecc60e9ad2d3870ae45d7770ab",
+    "piper_l/meshes/dae/link2.dae": "5c77ff7d570544a1550aef83aa89b5c1b886a258ca0c7ff270b484a32baa7b5a",
+    "piper_l/meshes/dae/link3.dae": "fe20123b83a2e0024280505c66017c69a9bd10f9c39f6b7b8a7bf37ffd2729c3",
+    "piper_l/meshes/dae/link4.dae": "7d07ffd61374ceea1de23a058e04f8725142cc543dda157a448175eb837826e9",
+    "piper_l/meshes/dae/link5.dae": "a019c6ebd61251e9b42c6d4df767181f18e134e880b5f21f5a227338f082ccaf",
+    "piper_l/meshes/dae/link6.dae": "42d54ac2d771ddad379fd1603edd0d86c74f9b602958337b2c408bc89421a868"
+  },
+  "visual_compatibility": {
+    "reason": "Avoid Isaac Gym Collada scene/submesh/material import problems visible as missing shells and detached visual parts.",
+    "verified_source_scene_baked_bbox_max_abs_error_m": 1.1e-07,
+    "detail_note": "Single per-link materials replace original DAE multi-material shading. Link2 and link3 STLs omit some internal/decorative DAE triangles; their baked outer bounds match.",
+    "white_links": [
+      "gripper_base",
+      "link2",
+      "link3",
+      "piper_base_link"
+    ],
+    "black_links": [
+      "flange_link",
+      "gripper_link1",
+      "gripper_link2",
+      "link1",
+      "link4",
+      "link5",
+      "link6"
+    ]
+  },
+  "runtime_asset": "d1_piper_l.xml",
+  "runtime_source": "d1_piper_l.urdf",
+  "runtime_sha256": {
+    "d1_piper_l.urdf": "be0359d873fa47399e079f8a8dbfaab1c50462870c3d146b944c314e3c5c24fc",
+    "d1_piper_l.xml": "f3151061bcf7b0863f7c940a9b3e741060a9aeae7ce70d4103d5a5f2fd49eaa5"
+  },
+  "gripper_control": {
+    "physical_dofs": 2,
+    "independent_commands": 1,
+    "virtual_joint": "fixed; observed aperture derived from q1-q2",
+    "aperture_m": "q1-q2",
+    "motor_force_mapping": [
+      "F",
+      "-F"
+    ],
+    "constraint": "q1+q2=0",
+    "backend": "native PhysX fixed tendon imported through MJCF",
+    "constraint_name": "piper_finger_coupling",
+    "motor_settings_source": "data/cfg/DQ_teacher_d1_piper.yaml: env.gripperControl",
+    "validation": "outputs/d1_gripper_coupled_20261201/summary.json"
+  }
+}

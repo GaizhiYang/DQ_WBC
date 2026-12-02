@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Replay a saved SGS/EKF teacher on full_task and save one MP4 per episode.
+"""Replay a saved teacher and save one MP4 per episode.
 
 From any directory, after conda activate dqwbc:
   bash DQ_high-level/play_teacher_sgs_ekf.sh
   bash DQ_high-level/play_teacher_sgs_ekf.sh --checkpoint best --episodes 3
   bash DQ_high-level/play_teacher_sgs_ekf.sh --checkpoint 85000 --viewer
+  bash DQ_high-level/play_teacher_sgs_ekf.sh --run_dir PATH --task-mode saved
 
 full_task is the original Level02 task: ordinary resets at 2 m, no SGS bank
 sampling, and the training hold-success rule. Saved YAML/teacher_run.json,
 policy, observation scaler and online reach learner are restored together.
+Use --task-mode saved to retain the run's task level and start configuration,
+including D1/Piper Level03 experiments.
 """
 
 import argparse
@@ -52,6 +55,8 @@ def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run_dir", type=Path, default=DEFAULT_RUN, help="Training run containing teacher_run.json and checkpoints/")
     parser.add_argument("--checkpoint", default="latest", help="latest (default), best, step number, filename, or checkpoint path")
+    parser.add_argument("--task-mode", choices=("full_task", "saved"), default="full_task",
+                        help="full_task: legacy Level02 evaluation; saved: retain the run's task configuration")
     parser.add_argument("--episodes", type=int, default=5, help="Number of complete episodes (default: 5)")
     parser.add_argument("--seed", type=int, default=43, help="Each episode uses seed + episode index (default: 43)")
     parser.add_argument("--device", default="cuda:0", help="Policy, simulation and rendering GPU (default: cuda:0)")
@@ -60,7 +65,7 @@ def build_parser():
     parser.add_argument("--width", type=int, default=960)
     parser.add_argument("--height", type=int, default=640)
     parser.add_argument("--camera", choices=("wide", "close"), default="wide", help="Follow robot + object, or focus on the grasp")
-    parser.add_argument("--output_dir", type=Path, help="New output directory; default: RUN/videos/full_task_CHECKPOINT_TIMESTAMP")
+    parser.add_argument("--output_dir", type=Path, help="New output directory; default: RUN/videos/MODE_CHECKPOINT_TIMESTAMP")
     parser.add_argument("--dry-run", action="store_true", help="Print resolved checkpoint/config/output without loading Isaac Gym")
     return parser
 
@@ -111,7 +116,7 @@ class EpisodeVideo:
         rgba = raw.gym.get_camera_image(raw.sim, raw.envs[0], self.camera, api.IMAGE_COLOR)
         rgb = np.asarray(rgba).reshape(self.args.height, self.args.width, 4)[..., :3].copy()
         elapsed = float(raw.gym.get_sim_time(raw.sim)) - self.start_time
-        label = "full_task | episode {} | {:.2f} s".format(self.episode, elapsed)
+        label = "{} | episode {} | {:.2f} s | 1x".format(raw.table_level, self.episode, elapsed)
         if status:
             label += " | " + status
         cv2.rectangle(rgb, (0, 0), (self.args.width, 64), (25, 25, 25), -1)
@@ -160,18 +165,21 @@ def record(args, planned_timesteps):
                     "--graphics_device_id", args.device.split(":")[1]]
     if not args.viewer:
         teacher_argv.append("--headless")
-    trainer = get_trainer(is_eval=True, strict_eval=True, argv=teacher_argv, enable_camera_sensors=True)
+    trainer = get_trainer(is_eval=True, strict_eval=args.task_mode == "full_task",
+                          argv=teacher_argv, enable_camera_sensors=True)
     env, agent = trainer.env, trainer.agents
     raw = env._env
     video = None
-    summary = {"checkpoint": str(args.checkpoint), "task": "full_task", "task_level": raw.table_level,
-               "start_distance": 2.0, "sampler_mode": "disabled", "success_mode": "hold",
+    summary = {"checkpoint": str(args.checkpoint), "task": args.task_mode, "task_level": raw.table_level,
+               "start_distance_range": raw.robot_start_distance_range,
+               "robot_profile": raw.cfg['env'].get('robotProfile', 'b1z1'),
+               "sampler_mode": "disabled", "success_mode": "hold",
                "hold_steps": raw.hold_steps, "deterministic_policy": True,
                "action_scaling": raw.action_scaling, "fps": args.fps,
                "terminal_still_seconds": 1.0, "episodes": []}
     try:
         if raw.sgs_enabled or not raw.eval:
-            raise RuntimeError("Recording requires full-task evaluation with SGS disabled")
+            raise RuntimeError("Recording requires ordinary-reset evaluation with SGS disabled")
         agent.set_mode("eval")
         agent.policy.deterministic = True
         for name in ("_state_preprocessor", "_value_preprocessor", "reward_normalizer"):
@@ -191,11 +199,14 @@ def record(args, planned_timesteps):
                 video.start(path, episode)
                 raw._video_frame_callback = video.capture
                 elapsed, ever_lifted = 0.0, False
+                minimum_ee_distance, maximum_lift = float('inf'), 0.0
                 for step in range(1, raw.max_episode_length + 1):
                     actions = agent.act(states, timestep=step - 1, timesteps=trainer.timesteps)[0]
                     states, _, terminated, truncated, _ = env.step(actions)
                     elapsed += raw.control_freq_low * raw.dt
                     ever_lifted |= bool(raw.lifted_object[0].item())
+                    minimum_ee_distance = min(minimum_ee_distance, float(raw.curr_dist[0]))
+                    maximum_lift = max(maximum_lift, float(raw.curr_height[0]))
                     if bool((terminated | truncated).any().item()):
                         break
                 else:
@@ -206,6 +217,8 @@ def record(args, planned_timesteps):
                 video.finish(status)
                 result = {"episode": episode, "seed": seed, "success": success,
                           "ever_lifted": ever_lifted, "status": status, "control_steps": step,
+                          "minimum_ee_object_distance_m": minimum_ee_distance,
+                          "maximum_object_lift_m": maximum_lift,
                           "simulation_seconds": elapsed, "video": path.name, "video_frames": video.frames}
                 summary["episodes"].append(result)
                 print("Episode {}/{}: {} ({:.2f}s) -> {}".format(episode, args.episodes, status, elapsed, path), flush=True)
@@ -253,10 +266,12 @@ def main(argv=None):
         parser.error(str(exc))
     if args.output_dir is None:
         stamp = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d_%H%M%S_%f")
-        args.output_dir = args.run_dir / "videos" / "full_task_{}_{}".format(args.checkpoint.stem, stamp)
+        args.output_dir = args.run_dir / "videos" / "{}_{}_{}".format(args.task_mode, args.checkpoint.stem, stamp)
     args.output_dir = args.output_dir.expanduser().resolve()
-    print("Checkpoint: {}\nSaved config: {}\nTask: full_task (Level02, 2 m, hold success)\nOutput: {}".format(
-        args.checkpoint, config_path, args.output_dir), flush=True)
+    task_description = ("full_task (Level02, 2 m, hold success)" if args.task_mode == "full_task"
+                        else "saved task level and start configuration")
+    print("Checkpoint: {}\nSaved config: {}\nTask: {}\nOutput: {}".format(
+        args.checkpoint, config_path, task_description, args.output_dir), flush=True)
     if args.dry_run:
         return
     args.output_dir.mkdir(parents=True, exist_ok=False)

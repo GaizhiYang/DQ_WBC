@@ -161,6 +161,109 @@ def level03_motion_limits(env_cfg):
     return settings["linearAcceleration"], settings["yawAcceleration"]
 
 
+def level03_reset_config(env_cfg):
+    """Optional visible-start distribution; absent keys preserve saved-run resets.
+
+    Distances are horizontal base-to-table-center distances. The sector is
+    centered on the robot's yaw, while table yaw is sampled in world coordinates.
+    """
+    if "level03Reset" not in env_cfg:
+        return None
+    supplied = env_cfg["level03Reset"]
+    defaults = {"horizontalFovDeg": 120.0, "distanceRange": [2.0, 3.0],
+                "tableYawRangeDeg": [-180.0, 180.0]}
+    if not isinstance(supplied, dict):
+        raise ValueError("env.level03Reset must be a mapping")
+    unknown = set(supplied) - set(defaults)
+    if unknown:
+        raise ValueError(f"Unknown env.level03Reset settings: {sorted(unknown)}")
+    settings = dict(defaults, **supplied)
+    width = settings["horizontalFovDeg"]
+    if (isinstance(width, bool) or not isinstance(width, (int, float))
+            or not math.isfinite(width) or not 0 < width <= 360):
+        raise ValueError("env.level03Reset.horizontalFovDeg must be in (0, 360]")
+    for name in ("distanceRange", "tableYawRangeDeg"):
+        value = settings[name]
+        if (not isinstance(value, (tuple, list)) or len(value) != 2
+                or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                       or not math.isfinite(v) for v in value)
+                or value[0] > value[1]):
+            raise ValueError(f"env.level03Reset.{name} must be an ordered finite [min, max]")
+        settings[name] = [float(v) for v in value]
+    if settings["distanceRange"][0] <= 0:
+        raise ValueError("env.level03Reset.distanceRange must be positive")
+    if not -180 <= settings["tableYawRangeDeg"][0] <= settings["tableYawRangeDeg"][1] <= 180:
+        raise ValueError("env.level03Reset.tableYawRangeDeg must be within [-180, 180]")
+    settings["horizontalFovDeg"] = float(width)
+    return settings
+
+
+ROBOT_PROFILES = ("b1z1", "d1_piper_l")
+
+
+def apply_teacher_robot_config(cfg, args):
+    """Select a robot without replacing asset or policy paths from its YAML."""
+    env_cfg = cfg["env"]
+    profile = getattr(args, "robot_profile", None)
+    if profile is not None:
+        env_cfg["robotProfile"] = profile
+    profile = env_cfg.get("robotProfile", "b1z1")
+    if profile not in ROBOT_PROFILES:
+        raise ValueError(f"env.robotProfile must be one of {ROBOT_PROFILES}")
+    policy_path = getattr(args, "low_policy_path", None)
+    if policy_path is not None:
+        if not policy_path.strip():
+            raise ValueError("--low_policy_path must not be empty")
+        env_cfg["low_policy_path"] = str(Path(policy_path).expanduser())
+    # Validate a configured start pose before creating a simulator.
+    teacher_robot_start_pose(env_cfg)
+    velocity_limit = env_cfg.get('baseCommandVelocityLimit', .45)
+    if (isinstance(velocity_limit, bool) or not isinstance(velocity_limit, (int, float))
+            or not math.isfinite(velocity_limit) or velocity_limit <= 0):
+        raise ValueError('env.baseCommandVelocityLimit must be a finite positive speed in m/s')
+    return profile
+
+
+def teacher_robot_start_pose(env_cfg, is_eval=False):
+    """Keep the B1 defaults while permitting a robot-specific root height."""
+    height = env_cfg.get("robotStartHeight",
+                         .45 if env_cfg.get("robotProfile") == "d1_piper_l" else .55)
+    default = [-.85 if is_eval else -2., 0., height]
+    pose = env_cfg.get("robotStartPose", default)
+    if (not isinstance(pose, (tuple, list)) or len(pose) != 3
+            or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                   or not math.isfinite(value) for value in pose) or pose[2] <= 0):
+        raise ValueError("env.robotStartPose must contain finite [x, y, positive z] values")
+    return tuple(float(value) for value in pose)
+
+
+def validate_teacher_robot_config(cfg, args):
+    """The D1 port currently supports the ordinary pose-based PPO teacher."""
+    env_cfg = cfg["env"]
+    if env_cfg.get("robotProfile", "b1z1") != "d1_piper_l":
+        return
+    if args.task not in ("", "B1Z1PickMulti"):
+        raise ValueError("D1/Piper teacher requires --task B1Z1PickMulti")
+    args.task = "B1Z1PickMulti"
+    unsupported = []
+    if env_cfg.get("sgs", {}).get("mode", "disabled") != "disabled":
+        unsupported.append("SGS")
+    if env_cfg.get("tsil", {}).get("enabled", False):
+        unsupported.append("TSIL")
+    if env_cfg.get("margin", {}).get("reachModel"):
+        unsupported.append("reach/margin/HITS")
+    if cfg.get("sensor", {}).get("enableCamera", False):
+        unsupported.append("camera observations")
+    for flag in ("fixed_base", "pitch_control", "observe_gait_commands"):
+        if getattr(args, flag, False):
+            unsupported.append("--" + flag)
+    if unsupported:
+        raise ValueError("D1/Piper baseline does not support " + ", ".join(unsupported))
+    policy_path = env_cfg.get("low_policy_path", "")
+    if not isinstance(policy_path, str) or not policy_path.lower().endswith(".onnx"):
+        raise ValueError("D1/Piper env.low_policy_path must point to the exported .onnx policy")
+
+
 def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     """Apply entrypoint overrides without changing the planned reward horizon."""
     if args.timesteps <= 0:
@@ -168,9 +271,13 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     if args.stop_after is not None and args.stop_after <= 0:
         raise ValueError("--stop_after must be positive")
     env_cfg = cfg["env"]
+    apply_teacher_robot_config(cfg, args)
     if getattr(args, "motion_level", None) is not None:
         env_cfg["D1_bench_task_level"] = args.motion_level
     env_cfg["level03Motion"] = level03_motion_config(env_cfg)
+    reset_cfg = level03_reset_config(env_cfg)
+    if reset_cfg is not None:
+        env_cfg["level03Reset"] = reset_cfg
     apply_actor_history_config(cfg, args)
     apply_critic_history_config(cfg, args)
     sgs = dict(SGS_DEFAULTS)
@@ -704,6 +811,10 @@ def get_parser():
                         help="Stop training after this many steps in this invocation without shortening the --timesteps reward schedule.")
     parser.add_argument("--cfg_file", type=str, default=None,
                         help="Teacher YAML path; defaults to data/cfg/DQ_teacher.yaml.")
+    parser.add_argument("--robot_profile", choices=ROBOT_PROFILES, default=None,
+                        help="Override env.robotProfile; asset and low-policy defaults come from the selected YAML.")
+    parser.add_argument("--low_policy_path", type=str, default=None,
+                        help="Override env.low_policy_path (B1 checkpoint or D1/Piper exported ONNX).")
     parser.add_argument("--motion_level", choices=tuple(f"Level0{i}" for i in range(6)), default=None,
                         help="Override env.D1_bench_task_level; Level03 uses smooth local vx/vy and yaw motion.")
     parser.add_argument("--sgs_mode", choices=("disabled", "uniform", "sgs"), default=None,

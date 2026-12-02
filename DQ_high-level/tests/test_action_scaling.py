@@ -205,6 +205,24 @@ class StepMappingTests(unittest.TestCase):
         env = self.step([[0.0] * 7 + [0.5, 0.0]], "normalized", curriculum=False)
         torch.testing.assert_close(env.commands[:, 0], torch.tensor([0.2]))
 
+    def test_d1_configured_velocity_limit_reaches_one_mps_in_all_action_modes(self):
+        for mode, tanh in (("normalized", False), ("legacy", False), ("legacy", True)):
+            for curriculum in (False, True):
+                env = self.helpers.environment([0., 0.])
+                self.helpers.prepare_step(env)
+                env.cfg['env'].update(actionScaling=mode, useTanh=tanh, baseCommandVelocityLimit=1.)
+                env.commands_curriculum = curriculum
+                raw = torch.zeros(2, 9)
+                raw[:, 7] = torch.tensor([1., -1.])
+                env.pre_physics_step(raw)
+                torch.testing.assert_close(env.commands[:, 0], raw[:, 7])
+                if not tanh:
+                    env.action_scaling = mode
+                    env.extras = {}
+                    raw[:, 7] = torch.tensor([1.01, -.99])
+                    RECORD_SATURATION(env, raw)
+                    self.assertAlmostEqual(float(env.extras['action_saturation']['base_vx']), .5)
+
     def test_normalized_mode_keeps_the_small_command_dead_zone(self):
         raw = torch.tensor([[0.0] * 7 + [0.3, 0.5], [0.0] * 7 + [0.5, 0.0]])
         env = self.helpers.environment([0.0, 0.0])
