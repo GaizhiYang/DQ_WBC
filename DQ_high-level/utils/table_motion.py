@@ -196,10 +196,16 @@ class RemoteCarDriver:
         self.input_curvature.add_(weight * (curvature_goal - self.input_curvature)).clamp_(
             -self.curvature_limit, self.curvature_limit)
 
-        self.phase_time_left[self.phase != self.BRAKE] -= dt
-        self.throttle_time_left[driving] -= dt
-        self.steering_time_left[driving] -= dt
-        self.turn_time_left[driving] -= dt
+        # Dense selection avoids CUDA synchronization from Boolean indexing;
+        # inactive clocks and the driver's random draw order stay unchanged.
+        self.phase_time_left.copy_(torch.where(
+            self.phase != self.BRAKE, self.phase_time_left - dt, self.phase_time_left))
+        self.throttle_time_left.copy_(torch.where(
+            driving, self.throttle_time_left - dt, self.throttle_time_left))
+        self.steering_time_left.copy_(torch.where(
+            driving, self.steering_time_left - dt, self.steering_time_left))
+        self.turn_time_left.copy_(torch.where(
+            driving, self.turn_time_left - dt, self.turn_time_left))
         return self.input_speed, self.input_curvature
 
 

@@ -398,18 +398,33 @@ class D1PiperPickMulti(B1Z1PickMulti):
                 idx, self._table_root_states.new_tensor(offset),
                 self._table_root_states.new_tensor(rotation),
                 self._table_root_states.new_tensor(half)))
+        bodies, offsets, rotations, halves = zip(*self._d1_chassis_boxes)
+        self._d1_chassis_body_ids = torch.tensor(bodies, dtype=torch.long, device=self.device)
+        self._d1_chassis_offsets = torch.stack(offsets)
+        self._d1_chassis_rotations = torch.stack(rotations)
+        self._d1_chassis_half_extents = torch.stack(halves)
         self._table_half_extents = self._table_root_states.new_tensor([self.table_dims.x / 2, self.table_dims.y / 2, self.table_dims.z / 2])
         self._table_chassis_rest_offset = 0.
 
     def _update_table_chassis_collision(self):
-        for body, offset, rotation, half in self._d1_chassis_boxes:
-            body_rotation = self._rigid_body_rot[:, body]
-            center = self._rigid_body_pos[:, body] + quat_apply(
-                body_rotation, offset.expand(self.num_envs, -1))
-            orientation = quat_mul(body_rotation, rotation.expand(self.num_envs, -1))
-            self.table_chassis_collision |= table_chassis_contact(
-                center, orientation, half, self._table_root_states[:, :3], self._table_root_states[:, 3:7],
-                self._table_half_extents, self._contact_forces[:, body], self._table_chassis_rest_offset)
+        # All boxes still run at every physics tick. Batch their transforms and
+        # SAT checks to avoid eight separate CUDA launch chains at 200 Hz.
+        ids = self._d1_chassis_body_ids
+        count = ids.numel()
+        body_rotation = self._rigid_body_rot.index_select(1, ids).reshape(-1, 4)
+        offsets = self._d1_chassis_offsets.unsqueeze(0).expand(self.num_envs, -1, -1).reshape(-1, 3)
+        rotations = self._d1_chassis_rotations.unsqueeze(0).expand(self.num_envs, -1, -1).reshape(-1, 4)
+        centers = self._rigid_body_pos.index_select(1, ids).reshape(-1, 3) + quat_apply(body_rotation, offsets)
+        orientations = quat_mul(body_rotation, rotations)
+        half_extents = self._d1_chassis_half_extents[None, :, None, :].expand(
+            self.num_envs, -1, -1, -1).reshape(-1, 1, 3)
+        table_centers = self._table_root_states[:, None, :3].expand(-1, count, -1).reshape(-1, 3)
+        table_rotations = self._table_root_states[:, None, 3:7].expand(-1, count, -1).reshape(-1, 4)
+        forces = self._contact_forces.index_select(1, ids).reshape(-1, 3)
+        contacts = table_chassis_contact(
+            centers, orientations, half_extents, table_centers, table_rotations,
+            self._table_half_extents, forces, self._table_chassis_rest_offset)
+        self.table_chassis_collision |= contacts.reshape(self.num_envs, count).any(dim=1)
 
     def _reward_ee_orn(self):
         forward = quat_apply(self.ee_orn, self.ee_orn.new_tensor([0., 0., 1.]).expand(self.num_envs, -1))
