@@ -1,6 +1,5 @@
 git -C /home/hehui/DQ_WBC add -f DQ_high-level/DQ_teacher/b1-pick-sugar-box-ekf/ronline_nosgs_s44/
 
-baseline 训练
 SEED=44 RUN_NAME=baseline_d1piper_1202_16 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --critic_time_obs --action_scaling normalized 
 
 

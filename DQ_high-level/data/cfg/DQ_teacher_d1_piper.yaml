@@ -207,9 +207,9 @@ env:
     enabled: false
 physics_engine: physx
 sim:
-  # Integrate wheel contacts at 400 Hz internally. Explicit motor control stays
-  # at 200 Hz and the frozen policy at 50 Hz (dt * controlFrequencyInv = .02 s).
-  substeps: 2
+  # Integrate wheel contacts and apply explicit motor control at 200 Hz.
+  # The frozen policy runs at 50 Hz (dt * controlFrequencyInv = .02 s).
+  substeps: 1
   use_gpu_pipeline: true
   up_axis: z
   gravity:
