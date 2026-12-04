@@ -38,7 +38,7 @@ env:
   imgDelayFrame: 4
   D1_bench_task_level: Level03
   level03Reset:
-    horizontalFovDeg: 120.0 # Total sector width about the robot's forward heading.
+    horizontalFovDeg: 69.0 # Total sector width: +/-34.5 deg about the robot's forward heading.
     distanceRange: [1.5, 2.5] # Horizontal base-to-table-center distance, in metres.
     tableYawRangeDeg: [-180.0, 180.0]
   level03Motion:

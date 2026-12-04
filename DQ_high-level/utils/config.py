@@ -170,7 +170,7 @@ def level03_reset_config(env_cfg):
     if "level03Reset" not in env_cfg:
         return None
     supplied = env_cfg["level03Reset"]
-    defaults = {"horizontalFovDeg": 120.0, "distanceRange": [2.0, 3.0],
+    defaults = {"horizontalFovDeg": 69.0, "distanceRange": [2.0, 3.0],
                 "tableYawRangeDeg": [-180.0, 180.0]}
     if not isinstance(supplied, dict):
         raise ValueError("env.level03Reset must be a mapping")
