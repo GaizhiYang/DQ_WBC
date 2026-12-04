@@ -8,8 +8,8 @@
 env:
   robotStartHeight: 0.45
   robotFrictionRange: [0.8, 0.8]
-  # Normalized vx actions map to [-1.0, 1.0] m/s; yaw limits stay unchanged.
-  baseCommandVelocityLimit: 1.0
+  # Normalized vx actions map to [-0.8, 0.8] m/s; yaw limits stay unchanged.
+  baseCommandVelocityLimit: 0.8
   # EE measured/goal rotations use 6D features; rotation actions are local
   # axis-angle increments. Old RPY teacher weights require their saved YAML.
   armOrientationRepresentation: rotation6d
