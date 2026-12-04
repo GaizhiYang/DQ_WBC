@@ -238,7 +238,11 @@ def teacher_robot_start_pose(env_cfg, is_eval=False):
 
 
 def validate_teacher_robot_config(cfg, args):
-    """The D1 port currently supports the ordinary pose-based PPO teacher."""
+    """The D1 port supports the ordinary pose-based PPO teacher and R-online.
+
+    R-online is env.margin with a reach model, online T and margin shaping;
+    margin tokens, the margin curriculum (needs SGS) and HITS are not ported.
+    """
     env_cfg = cfg["env"]
     if env_cfg.get("robotProfile", "b1z1") != "d1_piper_l":
         return
@@ -250,8 +254,14 @@ def validate_teacher_robot_config(cfg, args):
         unsupported.append("SGS")
     if env_cfg.get("tsil", {}).get("enabled", False):
         unsupported.append("TSIL")
-    if env_cfg.get("margin", {}).get("reachModel"):
-        unsupported.append("reach/margin/HITS")
+    margin = env_cfg.get("margin", {}) or {}
+    if margin.get("reachModel"):
+        if margin.get("tokens", False):
+            unsupported.append("margin tokens")
+        if margin.get("curriculum", "disabled") != "disabled":
+            unsupported.append("the margin curriculum")
+        if margin.get("hits", "off") not in ("off", False):
+            unsupported.append("HITS")
     if cfg.get("sensor", {}).get("enableCamera", False):
         unsupported.append("camera observations")
     for flag in ("fixed_base", "pitch_control", "observe_gait_commands"):

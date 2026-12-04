@@ -684,9 +684,12 @@ if __name__ == "__main__":
     if learner is not None:
         from modules.reachability import save_reach_model
         # The EMA target that produced rewards/tokens; reusable via --reach_model.
+        env = trainer.env._env
         save_reach_model(run_dir / "reach_model_final.pt", learner.target, {
-            "gripper_body_index": trainer.env._env.gripper_idx, "source": "online",
-            "updates": learner.updates, "run": str(run_dir)})
+            "gripper_body_index": env.gripper_idx, "source": "online",
+            "updates": learner.updates, "run": str(run_dir),
+            "robot_profile": trainer.teacher_config["env"].get("robotProfile", "b1z1")},
+            state_names=env.margin_state_names)
     if trainer.teacher_args.stop_after is not None:
         # This is a model checkpoint for smoke evaluation, not a sampler resume.
         checkpoint_dir = run_dir / "checkpoints"

@@ -3,8 +3,9 @@
 T(s, g) is the time, in seconds, the robot needs to bring its end effector
 (EE) to the position g, starting from the robot state s. s uses only
 proprioception and controller state, all available on hardware (see
-REACH_STATE_NAMES). g is expressed in the query frame: origin at the arm base,
-x along the base heading, z up (world vertical), frozen at the query time.
+REACH_STATE_NAMES). g is expressed in the query frame: origin at the arm base
+(the robot's arm mount, ARM_BASE_OFFSET on B1Z1), x along the base heading,
+z up (world vertical), frozen at the query time.
 
 Labels are hindsight upper bounds of the minimum time: the pair
 (s_t, EE position at t+k) took k steps. A low expectile (tau < 0.5) fits the
@@ -42,7 +43,11 @@ REACH_STATE_LAYOUT = (
     ("base_commands_vx_wz", 2),    # commands sent to the low-level policy
 )
 REACH_STATE_NAMES = tuple(name for name, _ in REACH_STATE_LAYOUT)
-ARM_BASE_OFFSET = (0.3, 0.0, 0.09)  # arm base in the base frame (b1z1 URDF)
+# EE-goal orientation encodings of T's state. "rotation6d" replaces the Euler
+# sin/cos pair (same width): Piper's goal starts at pitch 85 deg, next to the
+# Euler singularity, where roll/yaw and their sin/cos jump.
+GOAL_ORIENTATION_ENCODINGS = ("rpy", "rotation6d")
+ARM_BASE_OFFSET = (0.3, 0.0, 0.09)  # arm base in the base frame (b1z1 URDF; D1/Piper: (0.2, 0, 0.09))
 REACH_MODEL_KINDS = ("analytic", "mlp", "quasimetric")
 REACH_MODEL_FORMAT = 1
 # Actor-visible margin block (env.margin.tokens): these scalars, then one token per horizon.
@@ -53,8 +58,28 @@ MARGIN_TOKEN_NAMES = ("pos_x", "pos_y", "pos_z", "rot6d_0", "rot6d_1", "rot6d_2"
 MARGIN_TOKEN_DIM = len(MARGIN_TOKEN_NAMES)
 
 
-def reach_state_dim(num_gripper_dofs=1):
-    return sum(num_gripper_dofs if width is None else width for _, width in REACH_STATE_LAYOUT)
+def reach_state_layout(goal_orientation="rpy"):
+    """REACH_STATE_LAYOUT, or its 'rotation6d' variant with one 6D EE-goal rotation block."""
+    if goal_orientation not in GOAL_ORIENTATION_ENCODINGS:
+        raise ValueError(f"goal_orientation must be one of {GOAL_ORIENTATION_ENCODINGS}")
+    if goal_orientation == "rpy":
+        return REACH_STATE_LAYOUT
+    layout = []
+    for name, width in REACH_STATE_LAYOUT:
+        if name == "ee_goal_rpy_sin":
+            layout.append(("ee_goal_rot6d", 6))
+        elif name != "ee_goal_rpy_cos":
+            layout.append((name, width))
+    return tuple(layout)
+
+
+def reach_state_names(goal_orientation="rpy"):
+    return tuple(name for name, _ in reach_state_layout(goal_orientation))
+
+
+def reach_state_dim(num_gripper_dofs=1, goal_orientation="rpy"):
+    return sum(num_gripper_dofs if width is None else width
+               for _, width in reach_state_layout(goal_orientation))
 
 
 def yaw_from_quat(quat):
@@ -88,14 +113,15 @@ def yaw_matrix(yaw):
         *yaw.shape, 3, 3)
 
 
-def arm_base_position(base_pos, base_quat):
-    offset = base_pos.new_tensor(ARM_BASE_OFFSET).expand(base_pos.shape)
+def arm_base_position(base_pos, base_quat, offset=ARM_BASE_OFFSET):
+    """World arm-base position; offset is the arm mount in the base frame."""
+    offset = base_pos.new_tensor(offset).expand(base_pos.shape)
     return base_pos + (quat_to_matrix(base_quat) @ offset.unsqueeze(-1)).squeeze(-1)
 
 
-def query_frame(base_pos, base_quat):
+def query_frame(base_pos, base_quat, offset=ARM_BASE_OFFSET):
     """(origin [N, 3], yaw [N]) of the yaw-aligned arm-base frame."""
-    return arm_base_position(base_pos, base_quat), yaw_from_quat(base_quat)
+    return arm_base_position(base_pos, base_quat, offset), yaw_from_quat(base_quat)
 
 
 def to_query_frame(points, origin, yaw):
@@ -107,37 +133,51 @@ def to_query_frame(points, origin, yaw):
 
 
 def reach_state_features(base_pos, base_quat, base_ang_vel, ee_pos, ee_quat, arm_dof_pos,
-                         arm_dof_vel, gripper_dof_pos, ee_goal_cart, ee_goal_rpy, base_commands):
+                         arm_dof_vel, gripper_dof_pos, ee_goal_cart, ee_goal_rpy, base_commands,
+                         arm_offset=ARM_BASE_OFFSET, ee_goal_quat=None):
     """[N, reach_state_dim] proprioceptive state of T; world inputs, xyzw quaternions.
 
     base_ang_vel is the world-frame root angular velocity (rotated into the base
-    frame here, as an IMU measures it). base_commands holds (vx, wz).
+    frame here, as an IMU measures it). base_commands holds (vx, wz). arm_offset
+    is the arm mount in the base frame. With ee_goal_quat (arm-base frame) the
+    goal orientation is its 6D rotation (layout 'rotation6d') and ee_goal_rpy is
+    unused; otherwise it is sin/cos of ee_goal_rpy (layout 'rpy').
     """
-    origin, yaw = query_frame(base_pos, base_quat)
+    origin, yaw = query_frame(base_pos, base_quat, arm_offset)
     base_rotation = quat_to_matrix(base_quat)
     inverse = base_rotation.transpose(-1, -2)
     ee_query = yaw_rotate_inverse(yaw, ee_pos - origin)
     ee_rotation = yaw_matrix(yaw).transpose(-1, -2) @ quat_to_matrix(ee_quat)
     gravity = (inverse @ base_pos.new_tensor([0., 0., -1.]).expand(base_pos.shape).unsqueeze(-1)).squeeze(-1)
     angular = (inverse @ base_ang_vel.unsqueeze(-1)).squeeze(-1)
+    if ee_goal_quat is None:
+        goal_rotation = torch.cat((torch.sin(ee_goal_rpy), torch.cos(ee_goal_rpy)), dim=-1)
+    else:
+        goal_rotation = matrix_to_6d(quat_to_matrix(ee_goal_quat))
     return torch.cat((ee_query, matrix_to_6d(ee_rotation), gravity, angular, arm_dof_pos,
-                      0.1 * arm_dof_vel, gripper_dof_pos, ee_goal_cart, torch.sin(ee_goal_rpy),
-                      torch.cos(ee_goal_rpy), base_commands), dim=-1)
+                      0.1 * arm_dof_vel, gripper_dof_pos, ee_goal_cart, goal_rotation,
+                      base_commands), dim=-1)
 
 
 @dataclass
 class ReachLimits:
-    """Command limits of the high-level action interface (b1z1_base.py)."""
+    """Command limits of the high-level action interface (b1z1_base.py) and arm geometry.
+
+    The defaults are B1Z1's; other robots override fields (reach_limits_for).
+    The floor needs upper bounds of every speed and of the reach.
+    """
     base_speed: float = 0.45       # m/s, |vx| command limit (clip_commands)
     yaw_rate: float = 0.6          # rad/s, |wz| command limit (pre_physics_step)
     arm_speed: float = 0.25        # m/s, 0.02 m EE-goal increment per axis per ~0.14 s step (reach_limits_for)
     arm_reach: float = 0.9         # m, generous planar EE reach from the arm base
     nominal_reach: float = 0.6     # m, analytic estimate: comfortable grasp distance
     max_time: float = 8.0          # s, upper clamp of every estimate
+    arm_offset: float = 0.3        # m, planar lever from the base yaw axis to the arm base
 
     def validate(self):
         for name, value in asdict(self).items():
-            if isinstance(value, bool) or not math.isfinite(float(value)) or value <= 0:
+            if (isinstance(value, bool) or not math.isfinite(float(value))
+                    or value < 0 or (value == 0 and name != "arm_offset")):
                 raise ValueError(f"reach limit {name} must be positive and finite")
         if self.nominal_reach > self.arm_reach:
             raise ValueError("nominal_reach must not exceed arm_reach")
@@ -149,21 +189,33 @@ class ReachLimits:
 LEGACY_EE_DELTA_POSITION_M = 0.02
 
 
-def reach_limits_for(ee_delta_position_m):
-    """ReachLimits whose arm_speed matches this per-step EE-goal increment."""
+def reach_limits_for(ee_delta_position_m, **robot):
+    """ReachLimits whose arm_speed matches this per-step EE-goal increment.
+
+    robot overrides the other fields (base_speed, arm_reach, arm_offset, ...)
+    for robots other than B1Z1.
+    """
     return ReachLimits(arm_speed=ReachLimits.arm_speed * ee_delta_position_m
-                       / LEGACY_EE_DELTA_POSITION_M).validate()
+                       / LEGACY_EE_DELTA_POSITION_M, **robot).validate()
+
+
+def complete_reach_config(config):
+    """A saved T config, with limits added after it was saved set to their (B1Z1) defaults."""
+    if not isinstance(config, dict) or not isinstance(config.get("limits"), dict):
+        return config
+    limits = asdict(ReachLimits())
+    limits.update(config["limits"])
+    return {**config, "limits": limits}
 
 
 def physical_lower_bound(ee_query, goals, limits):
     """A floor of the minimum time, [N, G] seconds; ee_query [N, 3], goals [N, G, 3].
 
-    The arm base moves at most at base_speed + yaw_rate * 0.3 m; the EE adds the
-    arm's own speed and the rotation of the reach sphere. The planar goal must
+    The arm base moves at most at base_speed + yaw_rate * arm_offset; the EE adds
+    the arm's own speed and the rotation of the reach sphere. The planar goal must
     come within arm_reach of the arm base before the EE can reach it.
     """
-    offset = ARM_BASE_OFFSET[0]
-    arm_base_speed = limits.base_speed + limits.yaw_rate * offset
+    arm_base_speed = limits.base_speed + limits.yaw_rate * limits.arm_offset
     ee_speed = arm_base_speed + limits.yaw_rate * limits.arm_reach + limits.arm_speed
     direct = (goals - ee_query[:, None, :]).norm(dim=-1) / ee_speed
     planar = goals[..., :2].norm(dim=-1)
@@ -321,22 +373,26 @@ def build_reach_model(config):
                        latent=config.get("latent", 64), limits=ReachLimits(**config.get("limits", {})))
 
 
-def save_reach_model(path, model, metadata=None):
-    """A self-describing file: architecture, weights, normalizer and provenance."""
+def save_reach_model(path, model, metadata=None, state_names=REACH_STATE_NAMES):
+    """A self-describing file: architecture, weights, normalizer and provenance.
+
+    state_names is the reach-state layout the model was trained with
+    (reach_state_names; B1Z1 uses REACH_STATE_NAMES).
+    """
     from pathlib import Path
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"format": REACH_MODEL_FORMAT, "config": model.config(),
                 "state_dict": {name: value.detach().cpu() for name, value in model.state_dict().items()},
-                "state_names": list(REACH_STATE_NAMES), "metadata": dict(metadata or {})}, path)
+                "state_names": list(state_names), "metadata": dict(metadata or {})}, path)
 
 
-def load_reach_model(path, device="cpu"):
+def load_reach_model(path, device="cpu", state_names=REACH_STATE_NAMES):
     payload = torch.load(path, map_location="cpu", weights_only=True)
     if not isinstance(payload, dict) or payload.get("format") != REACH_MODEL_FORMAT:
         raise ValueError(f"{path} is not a reach model file (format {REACH_MODEL_FORMAT})")
-    if payload.get("state_names") != list(REACH_STATE_NAMES):
-        raise ValueError("reach model state features do not match this code's REACH_STATE_LAYOUT")
+    if payload.get("state_names") != list(state_names):
+        raise ValueError("reach model state features do not match this robot's reach-state layout")
     model = build_reach_model(payload["config"])
     model.load_state_dict(payload["state_dict"])
     return model.to(device).eval(), payload.get("metadata", {})
@@ -509,7 +565,8 @@ class ReachLearner:
                 "config": self.model.config()}
 
     def load_state_dict(self, state):
-        if state.get("config") != self.model.config():
+        # Checkpoints saved before arm_offset existed are B1Z1 runs: fill the default.
+        if complete_reach_config(state.get("config")) != self.model.config():
             raise ValueError("reach learner checkpoint architecture does not match")
         self.model.load_state_dict(state["model"])
         self.target.load_state_dict(state["target"])

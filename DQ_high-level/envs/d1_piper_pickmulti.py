@@ -23,6 +23,26 @@ from utils.d1_piper_policy import (D1PiperPolicy, D1PiperHistory,
                                   build_d1_policy_observation, process_d1_actions,
                                   clip_d1_motor_effort)
 
+# R-online's reach floor needs an upper bound of the EE's reach from the arm
+# base: Piper-L reaches 0.85 m in the plane and 0.97 m in 3D (FK over its limits).
+PIPER_REACH_BOUND = 1.0
+
+
+def unsupported_margin_features(margin):
+    """env.margin features not ported to D1/Piper; R-online itself (reachModel,
+    online T, shaping) is supported."""
+    margin = margin or {}
+    if not margin.get('reachModel', ''):
+        return []
+    unsupported = []
+    if margin.get('tokens', False):
+        unsupported.append('margin tokens')
+    if margin.get('curriculum', 'disabled') != 'disabled':
+        unsupported.append('the margin curriculum')
+    if margin.get('hits', 'off') not in ('off', False):
+        unsupported.append('HITS')
+    return unsupported
+
 
 class D1PiperPickMulti(B1Z1PickMulti):
     collapse_fixed_joints = False
@@ -50,10 +70,16 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self.gripper_control = gripper_control_settings(settings.get('gripperControl', {}), self.robot_spec)
         if (settings.get('sgs', {}).get('mode', 'disabled') != 'disabled'
                 or settings.get('tsil', {}).get('enabled', False)
-                or settings.get('margin', {}).get('reachModel', '')
                 or settings.get('floatingBase', False)
                 or cfg.get('sensor', {}).get('enableCamera', False)):
-            raise ValueError('D1/Piper teacher currently requires ordinary pose observations, no SGS/TSIL/margin/floating base')
+            raise ValueError('D1/Piper teacher currently requires ordinary pose observations, no SGS/TSIL/floating base')
+        unsupported = unsupported_margin_features(settings.get('margin', {}))
+        if unsupported:
+            raise ValueError('D1/Piper supports R-online, but not ' + ', '.join(unsupported))
+        # R-online geometry (utils/margin_task.py): the query frame sits at the
+        # Piper mount; the reach floor uses Piper's reach bound.
+        self.margin_arm_base_offset = tuple(self.robot_spec.arm_base_position)
+        self.margin_reach_overrides = {'arm_reach': PIPER_REACH_BOUND}
         kwargs['num_gripper_dof'] = 2
         kwargs['observe_gait_commands'] = False
         kwargs['mask_arm'] = False
@@ -333,6 +359,10 @@ class D1PiperPickMulti(B1Z1PickMulti):
                 self.set_ee_orientation_goal(quat_from_euler_xyz(rpy[:, 0], rpy[:, 1], rpy[:, 2]), env_ids)
             self.init_ee_goal_cart = self.curr_ee_goal_cart.clone()
             self.update_roboinfo()
+            if getattr(self, 'margin_enabled', False):
+                # The shared reset computed T's state and Phi(s_0) with the B1 EE
+                # goal; recompute them from Piper's initial goal.
+                self._refresh_margin_reset(env_ids)
             self._compute_observations(env_ids)
 
     def update_roboinfo(self):

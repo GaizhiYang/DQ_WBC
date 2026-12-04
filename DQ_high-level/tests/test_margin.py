@@ -44,8 +44,9 @@ class CarrierFutureTests(unittest.TestCase):
     def integrate(self, body, carrier, carrier_yaw, velocity, yaw_rate, horizon, steps=20000):
         """Explicit integration of the carrier twist; the body follows rigidly."""
         dt = horizon / steps
-        position, yaw = carrier.clone(), float(carrier_yaw)
-        lever = body[:2] - carrier[:2]
+        # Python floats: 20000 float32 additions would drift by ~1e-3 m.
+        position, yaw = [float(carrier[0]), float(carrier[1])], float(carrier_yaw)
+        lever = (body[:2] - carrier[:2]).tolist()
         for _ in range(steps):
             c, s = math.cos(yaw), math.sin(yaw)
             position[0] += dt * (c * velocity[0] - s * velocity[1])
@@ -533,6 +534,136 @@ class EnvironmentMarginTests(unittest.TestCase):
     def test_curriculum_requires_sgs(self):
         with self.assertRaisesRegex(ValueError, "SGS"):
             FakeEnv(1, {"curriculum": "prior"})
+
+
+# ------------------------------------------------------------------ robot geometry
+class FakeD1Env(FakeEnv):
+    """FakeEnv with what D1PiperPickMulti sets before _init_margin (R-online port)."""
+
+    def __init__(self, num=2, settings=None, level="Level03"):
+        super().__init__(num, settings, level)
+
+    def _init_margin(self):
+        num = self.num_envs
+        self.cfg["env"]["baseCommandVelocityLimit"] = .8
+        self.margin_arm_base_offset = (.2, 0., .09)
+        self.margin_reach_overrides = {"arm_reach": 1.}
+        self.arm_orientation_representation = "rotation6d"
+        self.num_gripper_dof = 2
+        # A non-tail layout (fingers at 8-9, the arm at 10-15) shows the joints are
+        # taken by name (arm_ids/finger_ids), not as the last 6 + g DOFs.
+        self._dof_pos = torch.arange(24.).repeat(num, 1)
+        self._dof_vel = 10. * torch.arange(24.).repeat(num, 1)
+        self.arm_ids = torch.arange(10, 16)
+        self.finger_ids = torch.tensor([8, 9])
+        # Pitch 90 deg, where Euler roll and yaw are undefined.
+        self.curr_ee_goal_orn_quat = torch.tensor([[0., math.sqrt(.5), 0., math.sqrt(.5)]]).repeat(num, 1)
+        self.table_commands = torch.zeros(num, 6)  # Level03: local vx, vy and yaw rate (column 5)
+        super()._init_margin()
+
+
+class RobotGeometryTests(unittest.TestCase):
+    def test_b1_keeps_its_limits_mount_and_state_layout(self):
+        env = FakeEnv(1, {"tokens": False})
+        limits = env.margin_model.limits
+        self.assertEqual((limits.base_speed, limits.arm_offset, limits.arm_reach), (.45, .3, .9))
+        self.assertEqual(env.margin_arm_offset, R.ARM_BASE_OFFSET)
+        self.assertEqual(env.margin_state_names, R.REACH_STATE_NAMES)
+        env._dof_pos[:] = torch.arange(19.)
+        env.curr_ee_goal_orn_rpy[:] = torch.tensor([.3, -.2, 1.])
+        state = env._margin_reach_state(torch.arange(1))[0]
+        self.assertEqual(state.numel(), STATE_DIM)
+        torch.testing.assert_close(state[:3], torch.tensor([.3, 0., -.14]), atol=1e-6, rtol=0)
+        torch.testing.assert_close(state[15:21], torch.arange(12., 18.))  # the last 6 + 1 DOFs
+        self.assertEqual(state[27].item(), 18.)
+        rpy = env.curr_ee_goal_orn_rpy[0]
+        torch.testing.assert_close(state[31:37], torch.cat((rpy.sin(), rpy.cos())))
+
+    def test_d1_limits_mount_joint_mapping_and_goal_rotation(self):
+        env = FakeD1Env(1, {"tokens": False})
+        limits = env.margin_model.limits
+        self.assertAlmostEqual(limits.base_speed, .8)
+        self.assertAlmostEqual(limits.arm_offset, .2)
+        self.assertAlmostEqual(limits.arm_reach, 1.)
+        self.assertEqual(env.margin_model.state_dim, R.reach_state_dim(2, "rotation6d"))
+        self.assertEqual(env.margin_state_names, R.reach_state_names("rotation6d"))
+        state = env._margin_reach_state(torch.arange(1))[0]
+        # Query frame at the Piper mount, 0.2 m ahead: the EE (0.6, 0, 0.5) is 0.4 m ahead.
+        torch.testing.assert_close(state[:3], torch.tensor([.4, 0., -.14]), atol=1e-6, rtol=0)
+        torch.testing.assert_close(state[15:21], torch.arange(10., 16.))  # arm joints by name
+        torch.testing.assert_close(state[21:27], torch.arange(10., 16.))  # 0.1 x velocity
+        torch.testing.assert_close(state[27:29], torch.tensor([8., 9.]))  # both fingers
+        rotation = R.quat_to_matrix(env.curr_ee_goal_orn_quat[:1])
+        torch.testing.assert_close(state[32:38], R.matrix_to_6d(rotation)[0])
+
+    def test_d1_time_uses_its_speed_limit_and_mount(self):
+        env = FakeD1Env(1, {"tokens": False})
+        env._cube_root_states[:, 0] = 3.3
+        env._update_margins()
+        # Arm base at x 0.2: walk 3.1 - 0.6 m at 0.8 m/s, then 0.6 m of arm motion.
+        expected = 2.5 / .8 + .6 / env.margin_model.limits.arm_speed
+        self.assertAlmostEqual(env.margin_priv_intercept.item(), expected, places=4)
+
+    def test_d1_level03_twist_orders_the_intercept_time(self):
+        env = FakeD1Env(3, {"tokens": False})
+        env._cube_root_states[:, 0] = 2.5
+        env.table_commands[:, 1] = torch.tensor([.3, 0., -.3])  # table yaw pi/2: +vy -> -x
+        env._update_margins()
+        times = env.margin_priv_intercept.tolist()
+        self.assertLess(times[0], times[1])
+        self.assertLess(times[1], times[2])
+
+    def test_reset_refresh_recomputes_phi_without_a_new_episode(self):
+        env = FakeD1Env(1, {"reward": True, "tokens": False})
+        env._cube_root_states[:, 0] = 1.
+        env._reset_margin_state(torch.arange(1))
+        episode, phi = env.margin_episode_id.clone(), env.margin_phi_prev.clone()
+        env.ee_pos[:, 0] += .3  # the subclass reset changed the initial state
+        env._refresh_margin_reset(torch.arange(1))
+        self.assertEqual(env.margin_episode_id.tolist(), episode.tolist())
+        self.assertGreater(env.margin_phi_prev.item(), phi.item())
+
+    def test_floor_uses_the_robot_arm_lever(self):
+        ee, goals = torch.zeros(1, 3), torch.tensor([[[3., 0., 0.]]])
+        for lever in (.3, .2):
+            with self.subTest(lever=lever):
+                floor = R.physical_lower_bound(ee, goals, R.ReachLimits(arm_offset=lever))
+                self.assertAlmostEqual(floor.item(), (3. - .9) / (.45 + .6 * lever), places=5)
+
+    def test_rotation6d_layout_keeps_the_width(self):
+        names = R.reach_state_names("rotation6d")
+        self.assertIn("ee_goal_rot6d", names)
+        self.assertNotIn("ee_goal_rpy_sin", names)
+        self.assertEqual(R.reach_state_dim(2, "rotation6d"), R.reach_state_dim(2))
+        with self.assertRaises(ValueError):
+            R.reach_state_layout("euler")
+
+    def test_saved_models_keep_their_layout_and_mount(self):
+        d1_names = R.reach_state_names("rotation6d")
+        d1_limits = R.reach_limits_for(.05, base_speed=.8, arm_offset=.2, arm_reach=1.)
+        model = R.TimeToReach(R.reach_state_dim(2, "rotation6d"), limits=d1_limits)
+        other_mount = R.TimeToReach(STATE_DIM, limits=R.reach_limits_for(.05, arm_offset=.2))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "d1.pt"
+            R.save_reach_model(path, model, state_names=d1_names)
+            with self.assertRaisesRegex(ValueError, "layout"):
+                R.load_reach_model(path)
+            loaded, _ = R.load_reach_model(path, state_names=d1_names)
+            self.assertEqual(loaded.config(), model.config())
+            path = Path(directory) / "mount.pt"
+            R.save_reach_model(path, other_mount)
+            with self.assertRaisesRegex(ValueError, "arm base"):
+                FakeEnv(1, {"reachModel": str(path), "tokens": False})
+
+    def test_checkpoints_saved_before_the_arm_offset_still_load(self):
+        learner = R.ReachLearner(R.TimeToReach(STATE_DIM, limits=R.reach_limits_for(.05)), 4, "cpu",
+                                 window=4, max_steps=2)
+        state = learner.state_dict()
+        del state["config"]["limits"]["arm_offset"]  # a B1 checkpoint from before the D1 port
+        learner.load_state_dict(state)
+        state["config"]["limits"]["arm_offset"] = .2
+        with self.assertRaisesRegex(ValueError, "architecture"):
+            learner.load_state_dict(state)
 
 
 # ---------------------------------------------------------------- layout and models

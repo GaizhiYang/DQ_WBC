@@ -78,11 +78,22 @@ class D1TeacherEntryTests(unittest.TestCase):
             args = config.get_params([flag])
             with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, flag):
                 config.validate_teacher_robot_config(cfg, args)
-        for section, key, value in (("sgs", "mode", "sgs"), ("tsil", "enabled", True),
-                                    ("margin", "reachModel", "analytic")):
+        for section, key, value in (("sgs", "mode", "sgs"), ("tsil", "enabled", True)):
             cfg = config.load_cfg(SOURCE)
             cfg["env"][section][key] = value
             with self.subTest(section=section), self.assertRaisesRegex(ValueError, "does not support"):
+                config.validate_teacher_robot_config(cfg, config.get_params([]))
+
+    def test_d1_accepts_r_online_but_not_the_unported_margin_features(self):
+        cfg = config.load_cfg(SOURCE)
+        cfg["env"]["margin"].update(reachModel="analytic")
+        config.validate_teacher_robot_config(cfg, config.get_params([]))
+        for key, value, name in (("tokens", True, "margin tokens"),
+                                 ("curriculum", "frontier", "margin curriculum"),
+                                 ("hits", "log", "HITS")):
+            cfg = config.load_cfg(SOURCE)
+            cfg["env"]["margin"].update({"reachModel": "analytic", key: value})
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, name):
                 config.validate_teacher_robot_config(cfg, config.get_params([]))
 
     def test_create_env_selects_d1_backend_and_passes_robot_height(self):
@@ -132,6 +143,27 @@ class D1TeacherEntryTests(unittest.TestCase):
         self.assertEqual(cfg["env"]["sgs"]["mode"], "disabled")
         self.assertEqual(margin["reachModel"], "")
         self.assertEqual(margin["hits"], "off")
+
+    def test_launcher_passes_r_online_flags_and_keeps_unported_features_off(self):
+        output = subprocess.check_output(
+            ["bash", str(ROOT / "train_teacher_d1_piper_ekf.sh"), "--dry-run", "--no-wandb",
+             "--reach_model", "new:mlp", "--reach_online", "--margin_reward", "--margin_tokens",
+             "--hits", "log"], cwd="/tmp", text=True)
+        command = next(line[len("Command: "):] for line in output.splitlines()
+                       if line.startswith("Command: "))
+        args = config.get_params(shlex.split(command)[2:])
+        cfg = config.load_cfg(ROOT / args.cfg_file)
+        config.configure_teacher_experiment(cfg, args)
+        margin = config.apply_margin_config(cfg, args)
+        config.validate_teacher_robot_config(cfg, args)
+        self.assertEqual(margin["reachModel"], "new:mlp")
+        self.assertTrue(margin["online"])
+        self.assertTrue(margin["reward"])
+        self.assertEqual(cfg["reward"]["scales"]["margin_shaping"], 1.0)
+        # The launcher's fixed flags come last and win over unported features.
+        self.assertFalse(margin["tokens"])
+        self.assertEqual(margin["hits"], "off")
+        self.assertEqual(margin["curriculum"], "disabled")
 
 
 if __name__ == "__main__":

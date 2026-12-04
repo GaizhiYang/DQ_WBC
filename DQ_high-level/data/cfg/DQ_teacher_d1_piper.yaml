@@ -2,7 +2,9 @@
 # D1 joint layout, actuators and ONNX observation contract come from the robot adapter.
 # The low-policy export is an external input; override with --low_policy_path if moved.
 # Robot and object assets share assetRoot; robot meshes are copied under d1_piper_l/.
-# SGS, TSIL, reach/margin and camera observations are disabled for this initial port.
+# SGS, TSIL and camera observations are disabled for this port. env.margin is off by
+# default; R-online (reach model, online T, margin shaping) is supported via the CLI,
+# while margin tokens, the margin curriculum and HITS are not ported to D1.
 # Sim 5 static joint friction efforts are kept separately in the robot spec;
 # Gym's incompatible load-scaled joint friction is disabled by the adapter.
 env:

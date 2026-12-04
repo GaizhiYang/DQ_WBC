@@ -10,14 +10,17 @@ Information flow (doc/主线A_实现说明.md):
 The actor never sees M_priv; T itself only uses proprioception and goals.
 """
 
+import math
+
 import torch
 
 from modules.pose_prediction import RollingSE3Predictor
-from modules.reachability import (MARGIN_SCALAR_NAMES, MARGIN_TOKEN_DIM, MARGIN_TOKEN_NAMES,
-                                  ReachLearner, TimeToReach, grasp_positions_world,
-                                  intercept_time, interception_margin, load_reach_model,
-                                  margin_horizons, matrix_to_6d, planar_carrier_future, query_frame,
-                                  reach_limits_for, reach_state_dim, reach_state_features,
+from modules.reachability import (ARM_BASE_OFFSET, MARGIN_SCALAR_NAMES, MARGIN_TOKEN_DIM,
+                                  MARGIN_TOKEN_NAMES, ReachLearner, ReachLimits, TimeToReach,
+                                  grasp_positions_world, intercept_time, interception_margin,
+                                  load_reach_model, margin_horizons, matrix_to_6d,
+                                  planar_carrier_future, query_frame, reach_limits_for,
+                                  reach_state_dim, reach_state_features, reach_state_names,
                                   selected_grasp_rotations, to_query_frame, yaw_from_quat,
                                   yaw_matrix)
 from utils.config import ee_delta_limits, validate_margin_config
@@ -71,27 +74,41 @@ class InterceptionMarginMixin:
         self.margin_grasp_correction = (self.Rx_rot @ self.Rz_rot @ self.Rx_rot).to(device)
         self.margin_all_ids = torch.arange(num, device=device)
 
-        state_dim = reach_state_dim(self.num_gripper_dof)
+        # Robot geometry. The arm mount is the query-frame origin (subclasses set
+        # margin_arm_base_offset). A quaternion EE goal (rotation6d actions) enters
+        # T's state as a 6D rotation instead of Euler sin/cos (reach_state_layout).
+        self.margin_arm_offset = tuple(float(value) for value in
+                                       getattr(self, "margin_arm_base_offset", ARM_BASE_OFFSET))
+        quaternion_goal = getattr(self, "arm_orientation_representation", "rpy") == "rotation6d"
+        self.margin_goal_orientation = "rotation6d" if quaternion_goal else "rpy"
+        self.margin_state_names = reach_state_names(self.margin_goal_orientation)
+        state_dim = reach_state_dim(self.num_gripper_dof, self.margin_goal_orientation)
         spec = settings["reachModel"]
         self.margin_model_metadata = {}
-        # The floor's arm speed follows this run's EE-goal increment limit.
-        limits = reach_limits_for(ee_delta_limits(self.cfg["env"])[0])
+        # The floor's arm speed follows this run's EE-goal increment limit; its base
+        # speed, reach and arm lever follow the robot (_margin_robot_limits).
+        limits = reach_limits_for(ee_delta_limits(self.cfg["env"])[0], **self._margin_robot_limits())
         if spec == "analytic":
             model = TimeToReach(state_dim, kind="analytic", limits=limits)
         elif spec.startswith("new:"):
             model = TimeToReach(state_dim, kind=spec[len("new:"):], limits=limits)
         else:
-            model, self.margin_model_metadata = load_reach_model(spec, device=device)
+            model, self.margin_model_metadata = load_reach_model(spec, device=device,
+                                                                 state_names=self.margin_state_names)
             if model.state_dim != state_dim:
                 raise ValueError("reach model state size does not match this robot's gripper DOFs")
             saved_index = self.margin_model_metadata.get("gripper_body_index")
             if saved_index is not None and saved_index != self.gripper_idx:
                 raise ValueError("reach model was trained with a different EE body index")
-            if model.limits.arm_speed < limits.arm_speed - 1e-6:
-                # Its floor and data come from a slower arm interface; tau* would be too pessimistic.
-                print(f"WARNING: reach model {spec} assumes arm_speed {model.limits.arm_speed:.3f} m/s, "
-                      f"but this run's EE increment allows {limits.arm_speed:.3f} m/s. "
-                      "Retrain T with a teacher that uses these limits (or use --reach_online).")
+            if abs(model.limits.arm_offset - limits.arm_offset) > 1e-6:
+                raise ValueError(f"reach model {spec} was trained for an arm base {model.limits.arm_offset:.3f} m "
+                                 f"from the yaw axis; this robot's is {limits.arm_offset:.3f} m")
+            for name, source in (("arm_speed", "EE increment"), ("base_speed", "vx command limit")):
+                if getattr(model.limits, name) < getattr(limits, name) - 1e-6:
+                    # Its floor and data come from a slower interface; tau* would be too pessimistic.
+                    print(f"WARNING: reach model {spec} assumes {name} {getattr(model.limits, name):.3f} m/s, "
+                          f"but this run's {source} allows {getattr(limits, name):.3f} m/s. "
+                          "Retrain T with a teacher that uses these limits (or use --reach_online).")
         self.margin_model = model.to(device).eval()
         self.margin_potential_kind = settings["potential"]
         # tau* never exceeds T's own clamp, so Phi = 1 - tau* / max_time lies in [0, 1].
@@ -158,6 +175,20 @@ class InterceptionMarginMixin:
             self.hits_reward_fixed = torch.zeros(num, device=device)
             self.hits_reward_command_raw = torch.zeros(num, device=device)
 
+    def _margin_robot_limits(self):
+        """ReachLimits fields of this robot, other than the EE-increment arm speed.
+
+        base_speed is clip_commands' vx limit, never below the B1Z1 default, so B1
+        runs keep their floor (an upper bound of the speed keeps it a lower bound
+        of the time). Subclasses add margin_reach_overrides (e.g. a longer reach).
+        """
+        env = self.cfg["env"]
+        configured = float(env.get("baseCommandVelocityLimit", ReachLimits.base_speed))
+        limits = {"base_speed": max(ReachLimits.base_speed, configured),
+                  "arm_offset": math.hypot(self.margin_arm_offset[0], self.margin_arm_offset[1])}
+        limits.update(getattr(self, "margin_reach_overrides", {}))
+        return limits
+
     def _margin_query_model(self):
         learner = getattr(self, "margin_learner", None)
         return self.margin_model if learner is None else learner.target
@@ -170,12 +201,22 @@ class InterceptionMarginMixin:
         g = self.num_gripper_dof
         robot = self._robot_root_states[ids]
         dof_pos, dof_vel = self._dof_pos[ids], self._dof_vel[ids]
+        arm_ids = getattr(self, "arm_ids", None)
+        if arm_ids is None:
+            # B1Z1: the arm and gripper are the last 6 + g DOFs.
+            arm_pos, arm_vel, gripper = dof_pos[:, -(6 + g):-g], dof_vel[:, -(6 + g):-g], dof_pos[:, -g:]
+        else:
+            # Name-mapped joints (D1/Piper maps every joint by name, never by importer order).
+            arm_pos, arm_vel, gripper = dof_pos[:, arm_ids], dof_vel[:, arm_ids], dof_pos[:, self.finger_ids]
+        goal_quat = None
+        if self.margin_goal_orientation == "rotation6d":
+            goal_quat = self.curr_ee_goal_orn_quat[ids]
         commands = self.commands[ids]
         return reach_state_features(
             robot[:, :3], robot[:, 3:7], robot[:, 10:13], self.ee_pos[ids], self.ee_orn[ids],
-            dof_pos[:, -(6 + g):-g], dof_vel[:, -(6 + g):-g], dof_pos[:, -g:],
-            self.curr_ee_goal_cart[ids], self.curr_ee_goal_orn_rpy[ids],
-            torch.stack((commands[:, 0], commands[:, 2]), dim=-1))
+            arm_pos, arm_vel, gripper, self.curr_ee_goal_cart[ids], self.curr_ee_goal_orn_rpy[ids],
+            torch.stack((commands[:, 0], commands[:, 2]), dim=-1),
+            arm_offset=self.margin_arm_offset, ee_goal_quat=goal_quat)
 
     def _margin_table_twist(self, ids):
         """Planar body velocity [n, 2] and yaw rate [n] of the table (privileged).
@@ -225,7 +266,7 @@ class InterceptionMarginMixin:
         ids = self.margin_all_ids if env_ids is None else env_ids
         robot = self._robot_root_states[ids]
         state = self._margin_reach_state(ids)
-        origin, yaw = query_frame(robot[:, :3], robot[:, 3:7])
+        origin, yaw = query_frame(robot[:, :3], robot[:, 3:7], self.margin_arm_offset)
         learner = self.margin_learner
         if record and learner is not None:
             learner.observe(state, self.ee_pos[ids], origin, yaw, self.margin_episode_time[ids],
@@ -365,6 +406,15 @@ class InterceptionMarginMixin:
             self.margin_world_predictor.push(self._cube_root_states[env_ids, :7], self._margin_sim_time(), env_ids)
         if getattr(self, "hits", None) is not None:
             self.hits.reset(env_ids)  # _update_margins then records the initial state
+        self._refresh_margin_reset(env_ids)
+
+    def _refresh_margin_reset(self, env_ids):
+        """Margins and Phi(s_0) of freshly reset environments.
+
+        A subclass whose reset changes the initial state afterwards (D1/Piper
+        restores its own EE goal) calls this again. Not with HITS, which would
+        record the initial state twice.
+        """
         self._update_margins(env_ids)
         self.margin_phi_prev[env_ids] = self._margin_potential(env_ids)
 

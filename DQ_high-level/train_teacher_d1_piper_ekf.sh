@@ -7,13 +7,17 @@ usage() {
 Usage: bash DQ_high-level/train_teacher_d1_piper_ekf.sh [--dry-run] [--no-wandb] [teacher arguments...]
 
 Train the D1 + Piper-L sugar_box pose/EKF teacher with the exported ONNX low policy.
-Defaults: 1024 environments, Level03, 120000 steps, seed 43, CUDA 0, headless.
-The initial port uses ordinary PPO; SGS, TSIL, reach/margin and HITS are disabled.
+Defaults: 8192 environments, Level03, 120000 steps, seed 43, CUDA 0, headless.
+The baseline is ordinary PPO. SGS, TSIL, margin tokens, the margin curriculum
+and HITS are disabled. R-online (online time-to-reach T plus interception
+shaping, all off by default) is enabled with:
+  --reach_model new:mlp --reach_online --margin_reward
+(ablations: --margin_potential slack, --no_margin_keep_tracking, --reach_model analytic).
 
 Environment overrides:
   PYTHON_BIN       Python from the activated dqwbc environment (default: python)
   LOW_POLICY_PATH  Alternative D1/Piper exported policy.onnx (default: path in YAML)
-  NUM_ENVS         Parallel environments (default: 1024)
+  NUM_ENVS         Parallel environments (default: 8192)
   TIMESTEPS        Planned training steps (default: 120000)
   SEED             Random seed (default: 43)
   RL_DEVICE        Policy device (default: cuda:0)
@@ -25,6 +29,7 @@ Environment overrides:
 Examples:
   bash DQ_high-level/train_teacher_d1_piper_ekf.sh --dry-run --no-wandb
   NUM_ENVS=4 RUN_NAME=d1_smoke bash DQ_high-level/train_teacher_d1_piper_ekf.sh --no-wandb --motion_level Level00 --stop_after 24
+  SEED=44 RUN_NAME=ronline_d1piper_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --reach_model new:mlp --reach_online --margin_reward
 EOF
 }
 
@@ -69,9 +74,9 @@ if "$use_wandb"; then
 fi
 cmd+=("${teacher_args[@]}")
 # These define the supported D1 port even with a custom configuration.
+# R-online flags (--reach_model, --reach_online, --margin_reward) pass through.
 cmd+=(--robot_profile d1_piper_l --sgs_mode disabled --no_tsil --future_pose_obs
-      --reach_model '' --no_reach_online --no_margin_reward --no_margin_tokens
-      --margin_curriculum disabled --hits off)
+      --no_margin_tokens --margin_curriculum disabled --hits off)
 
 printf 'Working directory: %s\nCommand: ' "$script_dir"
 printf '%q ' "${cmd[@]}"
