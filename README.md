@@ -1,6 +1,5 @@
 git -C /home/hehui/DQ_WBC add -f DQ_high-level/DQ_teacher/b1-pick-sugar-box-ekf/ronline_nosgs_s44/
 
-SEED=44 RUN_NAME=baseline_d1piper_1202_16 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --critic_time_obs --action_scaling normalized 
 
 视频录制脚本:
 cd /home/hehui/DQ_WBC
@@ -13,6 +12,14 @@ bash DQ_high-level/play_teacher_sgs_ekf.sh \
   --episodes 3 \
   --seed 44 \
   --device cuda:0
+
+r-online
+SEED=44 RUN_NAME=ronline_d1piper_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --reach_model new:mlp --reach_online --margin_reward
+
+baseline
+SEED=44 RUN_NAME=baseline_d1piper_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh 
+
+
 
 **[Project Page](https://kolakivy.github.io/DQ/)** | **[arXiv](https://arxiv.org/abs/2508.08328)**
 
