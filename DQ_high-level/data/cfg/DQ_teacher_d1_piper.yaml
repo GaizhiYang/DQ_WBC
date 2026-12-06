@@ -5,6 +5,7 @@
 # SGS, TSIL and camera observations are disabled for this port. env.margin is off by
 # default; R-online (reach model, online T, margin shaping) is supported via the CLI,
 # while margin tokens, the margin curriculum and HITS are not ported to D1.
+# env.esra (ESRA-v2 actor and privileged interception supervision) is off by default.
 # Sim 5 static joint friction efforts are kept separately in the robot spec;
 # Gym's incompatible load-scaled joint friction is disabled by the adapter.
 env:
@@ -110,6 +111,10 @@ env:
     p_init: 0.0
   margin:
     reachModel: ''
+    # position | pose (6D T: EE position + rotation, --reach_goal pose). With pose, a
+    # candidate turned by pi about its approach axis counts too (parallel gripper).
+    reachGoal: position
+    gripperSymmetric: true
     horizonStep: 0.3
     horizonCount: 16
     clip: 2.0
@@ -164,6 +169,30 @@ env:
     hitsNegativeRegretTolerance: 0.3
     hitsLuckHorizon: 1.0
     hitsCellHorizon: 1.0
+  # ESRA-v2 (doc/ESRA-v2_具身拦截监督的动态抓取选择_顶会构思方案.md), all off by default.
+  # enabled: the actor's GFM becomes the spatiotemporal ESRA attention; its tokens use
+  # the EKF horizons, which must be <= maxHorizon (--future_pose_horizons 0.30 0.60 0.90).
+  # supervision / privilegedCritic / privilegedActor read R-online's privileged search
+  # (--reach_model new:mlp --reach_online); privilegedActor is a simulation upper bound.
+  esra:
+    enabled: false
+    maxHorizon: 0.9
+    tokenDim: 32
+    readoutDim: 32
+    velocityFloor: 0.15
+    checkpointTokens: false
+    supervision: false
+    privilegedCritic: false
+    privilegedActor: false
+    auxWeight: 0.1
+    selWeight: 1.0
+    tauWeight: 1.0
+    posWeight: 1.0
+    consWeight: 0.01
+    auxGradClip: 0.5
+    gateMae: 0.3
+    annealEndFraction: 0.8
+    tauClip: 4.5
   posePrediction:
     enabled: true
     gfmFuturePoses: true

@@ -7,6 +7,12 @@ REACH_STATE_NAMES). g is expressed in the query frame: origin at the arm base
 (the robot's arm mount, ARM_BASE_OFFSET on B1Z1), x along the base heading,
 z up (world vertical), frozen at the query time.
 
+With goal="pose" (6D T, doc ESRA-v2 section 4.1, second stage) g is the EE
+pose: the position plus the EE rotation in the same query frame, [x, y, z,
+6D rotation]. Its floor adds the turning time angle / (wrist_speed + yaw_rate),
+the form of PAF-Grasp's analytic reach time, and the hindsight labels use the
+EE pose reached later.
+
 Labels are hindsight upper bounds of the minimum time: the pair
 (s_t, EE position at t+k) took k steps. A low expectile (tau < 0.5) fits the
 lower envelope of the observed times. A conservative physical lower bound is
@@ -50,6 +56,10 @@ GOAL_ORIENTATION_ENCODINGS = ("rpy", "rotation6d")
 ARM_BASE_OFFSET = (0.3, 0.0, 0.09)  # arm base in the base frame (b1z1 URDF; D1/Piper: (0.2, 0, 0.09))
 REACH_MODEL_KINDS = ("analytic", "mlp", "quasimetric")
 REACH_MODEL_FORMAT = 1
+# Goal of T: "position" [x, y, z] (every model saved before 6D T) or "pose"
+# [x, y, z, R[:, 0], R[:, 1]] (EE position and 6D rotation, query frame).
+REACH_GOALS = ("position", "pose")
+REACH_GOAL_DIMS = {"position": 3, "pose": 9}
 # Actor-visible margin block (env.margin.tokens): these scalars, then one token per horizon.
 MARGIN_SCALAR_NAMES = ("margin_ekf_s", "best_horizon_s")
 # Per token: best candidate at that horizon in the query frame, its margin, validity.
@@ -104,6 +114,22 @@ def quat_to_matrix(quat):
 def matrix_to_6d(rotation):
     """First two columns, [..., 6]; continuous, unlike Euler angles."""
     return torch.cat((rotation[..., :, 0], rotation[..., :, 1]), dim=-1)
+
+
+def matrix_from_6d(rotation6d):
+    """Rotation matrices [..., 3, 3] from [R[:, 0], R[:, 1]] (Gram-Schmidt; inverse of matrix_to_6d)."""
+    first = F.normalize(rotation6d[..., 0:3], dim=-1)
+    second = rotation6d[..., 3:6]
+    second = F.normalize(second - (first * second).sum(-1, keepdim=True) * first, dim=-1)
+    return torch.stack((first, second, torch.cross(first, second, dim=-1)), dim=-1)
+
+
+def rotation_angle(rotation):
+    """Angle in [0, pi] of rotation matrices [..., 3, 3] (atan2 form: accurate near 0 and pi)."""
+    trace = rotation[..., 0, 0] + rotation[..., 1, 1] + rotation[..., 2, 2]
+    axis = torch.stack((rotation[..., 2, 1] - rotation[..., 1, 2], rotation[..., 0, 2] - rotation[..., 2, 0],
+                        rotation[..., 1, 0] - rotation[..., 0, 1]), dim=-1)
+    return torch.atan2(0.5 * axis.norm(dim=-1), 0.5 * (trace - 1.0))
 
 
 def yaw_matrix(yaw):
@@ -173,6 +199,9 @@ class ReachLimits:
     nominal_reach: float = 0.6     # m, analytic estimate: comfortable grasp distance
     max_time: float = 8.0          # s, upper clamp of every estimate
     arm_offset: float = 0.3        # m, planar lever from the base yaw axis to the arm base
+    # rad/s, EE-goal rotation: 0.06 rad per axis per ~0.14 s step, sqrt(3) * 0.06 / 0.14
+    # (reach_limits_for). Only pose goals use it; position models keep this default.
+    wrist_speed: float = 0.75
 
     def validate(self):
         for name, value in asdict(self).items():
@@ -187,25 +216,34 @@ class ReachLimits:
 # The default arm_speed belongs to the 0.02 m per-axis EE-goal increment; the
 # command-limited EE speed scales with the increment (env.eeDeltaPositionLimit).
 LEGACY_EE_DELTA_POSITION_M = 0.02
+# Likewise wrist_speed and the 0.06 rad per-axis rotation increment (env.eeDeltaRotationLimit).
+LEGACY_EE_DELTA_ROTATION_RAD = 0.06
 
 
-def reach_limits_for(ee_delta_position_m, **robot):
-    """ReachLimits whose arm_speed matches this per-step EE-goal increment.
+def reach_limits_for(ee_delta_position_m, ee_delta_rotation_rad=None, **robot):
+    """ReachLimits whose arm_speed (and wrist_speed) match these per-step EE-goal increments.
 
+    ee_delta_rotation_rad sets wrist_speed for pose goals; without it wrist_speed
+    keeps its default, so a position model's limits equal those saved before 6D T.
     robot overrides the other fields (base_speed, arm_reach, arm_offset, ...)
     for robots other than B1Z1.
     """
-    return ReachLimits(arm_speed=ReachLimits.arm_speed * ee_delta_position_m
-                       / LEGACY_EE_DELTA_POSITION_M, **robot).validate()
+    speeds = {"arm_speed": ReachLimits.arm_speed * ee_delta_position_m / LEGACY_EE_DELTA_POSITION_M}
+    if ee_delta_rotation_rad is not None:
+        speeds["wrist_speed"] = (ReachLimits.wrist_speed * ee_delta_rotation_rad
+                                 / LEGACY_EE_DELTA_ROTATION_RAD)
+    speeds.update(robot)
+    return ReachLimits(**speeds).validate()
 
 
 def complete_reach_config(config):
-    """A saved T config, with limits added after it was saved set to their (B1Z1) defaults."""
+    """A saved T config, with fields added after it was saved set to their defaults:
+    B1Z1 limits, and position goals (every model before 6D T)."""
     if not isinstance(config, dict) or not isinstance(config.get("limits"), dict):
         return config
     limits = asdict(ReachLimits())
     limits.update(config["limits"])
-    return {**config, "limits": limits}
+    return {**config, "limits": limits, "goal": config.get("goal", "position")}
 
 
 def physical_lower_bound(ee_query, goals, limits):
@@ -238,7 +276,27 @@ def analytic_time_estimate(ee_query, goals, limits):
     return (turn + walk + arm_distance / limits.arm_speed).clamp(max=limits.max_time)
 
 
+def rotation_lower_bound(angle, limits):
+    """A floor [N, G] of the turning time for EE rotations by `angle` (rad).
+
+    In the frozen query frame the EE turns at most at wrist_speed (EE-goal
+    rotation) plus yaw_rate (the base carrying the arm). Like arm_speed, wrist_speed
+    bounds the commanded EE; reach_quality reports when labels fall below it.
+    """
+    return (angle / (limits.wrist_speed + limits.yaw_rate)).clamp(max=limits.max_time)
+
+
+def relative_goal_rotation(ee_rotation6d, goal_rotation6d):
+    """(R_ee^T R_goal [N, G, 3, 3], its angle [N, G]) of EE [N, 6] and goal [N, G, 6] rotations."""
+    ee_rotation = matrix_from_6d(ee_rotation6d)[:, None]
+    relative = ee_rotation.transpose(-1, -2) @ matrix_from_6d(goal_rotation6d)
+    return relative, rotation_angle(relative)
+
+
 GOAL_FEATURES = 11
+# Pose goals add the goal rotation (6D), the rotation from the EE to it in the EE
+# frame (6D) and its angle (rad).
+POSE_GOAL_FEATURES = GOAL_FEATURES + 13
 
 
 def goal_features(ee_query, goals, floor):
@@ -268,18 +326,30 @@ class TimeToReach(nn.Module):
                    linear projection and a small head (cheap for 480 goals/env)
       quasimetric  MRN distance d(phi(s), psi(g)) = max_k relu(psi_k - phi_k)
                    + ||phi' - psi'|| (Liu et al. 2022), as in QRL
+    goal:
+      position     goals [N, G, 3] (every model saved before 6D T)
+      pose         goals [N, G, 9]: position and 6D rotation of the EE, query
+                   frame; the floor adds rotation_lower_bound, the analytic
+                   estimate the turning time angle / wrist_speed (PAF-Grasp form)
     State features are standardized with statistics fit from training data.
+    The pose state already holds the EE rotation (ee_rot_query_frame_6d, 3:9).
     """
 
-    def __init__(self, state_dim, kind="mlp", hidden=256, latent=64, limits=None):
+    def __init__(self, state_dim, kind="mlp", hidden=256, latent=64, limits=None, goal="position"):
         super().__init__()
         if kind not in REACH_MODEL_KINDS:
             raise ValueError(f"reach model kind must be one of {REACH_MODEL_KINDS}")
+        if goal not in REACH_GOALS:
+            raise ValueError(f"reach model goal must be one of {REACH_GOALS}")
         if type(state_dim) is not int or state_dim < 4:
             raise ValueError("state_dim must be an integer >= 4")
+        if goal == "pose" and state_dim < 9:
+            raise ValueError("pose goals read the EE rotation: state_dim must be >= 9")
         if kind == "quasimetric" and latent % 2:
             raise ValueError("quasimetric latent size must be even")
         self.kind = kind
+        self.goal = goal
+        self.goal_dim = REACH_GOAL_DIMS[goal]
         self.state_dim = state_dim
         self.hidden = hidden
         self.latent = latent
@@ -289,12 +359,13 @@ class TimeToReach(nn.Module):
         self.register_buffer("state_count", torch.zeros((), dtype=torch.float64))
         if kind == "analytic":
             return
+        features = POSE_GOAL_FEATURES if goal == "pose" else GOAL_FEATURES
         self.state_encoder = _mlp([state_dim, hidden, hidden, latent])
         if kind == "mlp":
-            self.goal_projection = nn.Linear(GOAL_FEATURES, latent)
+            self.goal_projection = nn.Linear(features, latent)
             self.head = nn.Sequential(nn.ELU(), nn.Linear(latent, latent), nn.ELU(), nn.Linear(latent, 1))
         else:
-            self.goal_encoder = _mlp([GOAL_FEATURES, hidden // 2, latent])
+            self.goal_encoder = _mlp([features, hidden // 2, latent])
             self.log_scale = nn.Parameter(torch.zeros(()))
         # Start near the floor: a small positive residual.
         last = self.head[-1] if kind == "mlp" else None
@@ -329,18 +400,49 @@ class TimeToReach(nn.Module):
         normalized = (states - self.state_mean) / self.state_var.clamp_min(1e-6).sqrt()
         return self.state_encoder(normalized.clamp(-10., 10.))
 
-    def forward(self, states, goals, encoded=None):
-        """states [N, S], goals [N, G, 3] in the query frame -> [N, G] seconds."""
+    def _goal_terms(self, states, goals):
+        """(EE position [N, 3], goal positions [N, G, 3], floor [N, G], rotation terms or None)."""
         if states.dim() != 2 or states.shape[-1] != self.state_dim:
             raise ValueError("states must have shape [N, state_dim]")
-        if goals.dim() != 3 or goals.shape[0] != states.shape[0] or goals.shape[-1] != 3:
-            raise ValueError("goals must have shape [N, G, 3]")
-        ee_query = states[:, :3]
-        floor = physical_lower_bound(ee_query, goals, self.limits)
+        if goals.dim() != 3 or goals.shape[0] != states.shape[0] or goals.shape[-1] != self.goal_dim:
+            raise ValueError(f"goals must have shape [N, G, {self.goal_dim}] ({self.goal} goals)")
+        ee_query, positions = states[:, :3], goals[..., :3]
+        floor = physical_lower_bound(ee_query, positions, self.limits)
+        if self.goal == "position":
+            return ee_query, positions, floor, None
+        relative, angle = relative_goal_rotation(states[:, 3:9], goals[..., 3:9])
+        floor = torch.maximum(floor, rotation_lower_bound(angle, self.limits))
+        return ee_query, positions, floor, (relative, angle)
+
+    def _analytic(self, ee_query, positions, rotation):
+        estimate = analytic_time_estimate(ee_query, positions, self.limits)
+        if rotation is not None:
+            # max(||dp|| / v, dtheta / omega) as in PAF-Grasp's analytic reach time.
+            estimate = torch.maximum(estimate, rotation[1] / self.limits.wrist_speed)
+        return estimate.clamp(max=self.limits.max_time)
+
+    @torch.no_grad()
+    def lower_bound(self, states, goals):
+        """The physical floor [N, G] of these goals (position, and turning for pose goals)."""
+        return self._goal_terms(states, goals)[2]
+
+    @torch.no_grad()
+    def analytic_estimate(self, states, goals):
+        """The analytic estimate [N, G] (baseline B3; with pose goals also the turning time)."""
+        ee_query, positions, _, rotation = self._goal_terms(states, goals)
+        return self._analytic(ee_query, positions, rotation)
+
+    def forward(self, states, goals, encoded=None):
+        """states [N, S], goals [N, G, goal_dim] in the query frame -> [N, G] seconds."""
+        ee_query, positions, floor, rotation = self._goal_terms(states, goals)
         if not self.learned:
-            return torch.maximum(analytic_time_estimate(ee_query, goals, self.limits), floor)
+            return torch.maximum(self._analytic(ee_query, positions, rotation), floor)
         phi = self.encode_state(states) if encoded is None else encoded
-        features = goal_features(ee_query, goals, floor)
+        features = goal_features(ee_query, positions, floor)
+        if rotation is not None:
+            relative, angle = rotation
+            features = torch.cat((features, matrix_to_6d(matrix_from_6d(goals[..., 3:9])),
+                                  matrix_to_6d(relative), angle.unsqueeze(-1)), dim=-1)
         if self.kind == "mlp":
             residual = self.head(phi[:, None, :] + self.goal_projection(features)).squeeze(-1)
             extra = F.softplus(residual)
@@ -365,12 +467,13 @@ class TimeToReach(nn.Module):
 
     def config(self):
         return {"kind": self.kind, "state_dim": self.state_dim, "hidden": self.hidden,
-                "latent": self.latent, "limits": asdict(self.limits)}
+                "latent": self.latent, "limits": asdict(self.limits), "goal": self.goal}
 
 
 def build_reach_model(config):
     return TimeToReach(config["state_dim"], kind=config["kind"], hidden=config.get("hidden", 256),
-                       latent=config.get("latent", 64), limits=ReachLimits(**config.get("limits", {})))
+                       latent=config.get("latent", 64), limits=ReachLimits(**config.get("limits", {})),
+                       goal=config.get("goal", "position"))
 
 
 def save_reach_model(path, model, metadata=None, state_names=REACH_STATE_NAMES):
@@ -409,17 +512,23 @@ class HindsightBuffer:
     """Ring buffer of the last `window` post-step states of every environment.
 
     A pair (start, end) is valid when both entries belong to the same episode;
-    its goal is the EE position at the end expressed in the start's query frame
-    and its label is the elapsed time between them.
+    its goal is the EE position (goal="pose": position and 6D rotation) at the
+    end expressed in the start's query frame and its label is the elapsed time
+    between them.
     """
 
-    def __init__(self, num_envs, window, state_dim, device):
+    def __init__(self, num_envs, window, state_dim, device, goal="position"):
         if type(window) is not int or window < 2:
             raise ValueError("hindsight window must be an integer >= 2")
+        if goal not in REACH_GOALS:
+            raise ValueError(f"hindsight goal must be one of {REACH_GOALS}")
         self.num_envs, self.window, self.state_dim = num_envs, window, state_dim
+        self.goal, self.goal_dim = goal, REACH_GOAL_DIMS[goal]
         self.device = torch.device(device)
         self.state = torch.zeros((window, num_envs, state_dim), device=device)
         self.ee = torch.zeros((window, num_envs, 3), device=device)
+        # World EE orientation (xyzw) for pose goals.
+        self.ee_quat = (torch.zeros((window, num_envs, 4), device=device) if goal == "pose" else None)
         self.origin = torch.zeros((window, num_envs, 3), device=device)
         self.yaw = torch.zeros((window, num_envs), device=device)
         self.time = torch.zeros((window, num_envs), device=device)
@@ -428,8 +537,12 @@ class HindsightBuffer:
         self.filled = 0
 
     @torch.no_grad()
-    def push(self, state, ee_world, origin, yaw, episode_time, episode_id):
+    def push(self, state, ee_world, origin, yaw, episode_time, episode_id, ee_quat=None):
         slot = self.head
+        if self.ee_quat is not None:
+            if ee_quat is None:
+                raise ValueError("pose hindsight goals need the world EE orientation (ee_quat)")
+            self.ee_quat[slot] = ee_quat
         self.state[slot] = state
         self.ee[slot] = ee_world
         self.origin[slot] = origin
@@ -446,9 +559,9 @@ class HindsightBuffer:
     def sample(self, batch, max_steps, env_ids, generator=None):
         """Up to `batch` valid pairs from env_ids; invalid draws are dropped.
 
-        Returns (states [B, S], goals [B, 3], labels [B] seconds, steps [B]).
+        Returns (states [B, S], goals [B, goal_dim], labels [B] seconds, steps [B]).
         """
-        empty = (self.state.new_zeros((0, self.state_dim)), self.ee.new_zeros((0, 3)),
+        empty = (self.state.new_zeros((0, self.state_dim)), self.ee.new_zeros((0, self.goal_dim)),
                  self.time.new_zeros(0), torch.zeros(0, dtype=torch.long, device=self.device))
         if self.filled < 1 or env_ids.numel() == 0 or batch <= 0:
             return empty
@@ -466,8 +579,11 @@ class HindsightBuffer:
         start_slot, end_slot, envs, steps = start_slot[ok], end_slot[ok], envs[ok], steps[ok]
         if envs.numel() == 0:
             return empty
-        goals = to_query_frame(self.ee[end_slot, envs][:, None, :], self.origin[start_slot, envs],
-                               self.yaw[start_slot, envs])[:, 0]
+        yaw = self.yaw[start_slot, envs]
+        goals = to_query_frame(self.ee[end_slot, envs][:, None, :], self.origin[start_slot, envs], yaw)[:, 0]
+        if self.ee_quat is not None:
+            rotation = yaw_matrix(yaw).transpose(-1, -2) @ quat_to_matrix(self.ee_quat[end_slot, envs])
+            goals = torch.cat((goals, matrix_to_6d(rotation)), dim=-1)
         labels = (self.time[end_slot, envs] - self.time[start_slot, envs]).clamp_min(0.)
         return self.state[start_slot, envs], goals, labels, steps
 
@@ -496,7 +612,7 @@ class ReachLearner:
         for parameter in self.target.parameters():
             parameter.requires_grad_(False)
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=learning_rate)
-        self.buffer = HindsightBuffer(num_envs, window, model.state_dim, self.device)
+        self.buffer = HindsightBuffer(num_envs, window, model.state_dim, self.device, goal=model.goal)
         self.max_steps, self.batch_size = max_steps, batch_size
         self.expectile, self.ema_decay = expectile, ema_decay
         self.normalizer_updates = normalizer_updates
@@ -509,8 +625,9 @@ class ReachLearner:
         self.generator.manual_seed(int(seed))
         self.updates = 0
 
-    def observe(self, state, ee_world, origin, yaw, episode_time, episode_id):
-        self.buffer.push(state, ee_world, origin, yaw, episode_time, episode_id)
+    def observe(self, state, ee_world, origin, yaw, episode_time, episode_id, ee_quat=None):
+        """One post-step sample per environment; ee_quat (world, xyzw) is needed for pose goals."""
+        self.buffer.push(state, ee_world, origin, yaw, episode_time, episode_id, ee_quat)
 
     def update(self, num_updates):
         """Gradient steps; returns mean metrics (floats) or {} without data."""
@@ -585,14 +702,25 @@ def reach_quality(model, states, goals, labels, bins=(0.5, 1.0, 2.0, 3.0)):
     A good lower envelope has labels >= prediction for most pairs (small
     `above_label_fraction`) and a small mean gap. MAE by label bin shows where
     T fails. The floor and analytic estimate are reported on the same pairs.
+    Pose goals also report the pairs whose floor is the turning time, and how
+    often that rotation floor exceeds the label (a too-low wrist_speed).
     """
-    ee_query = states[:, :3]
     goals = goals[:, None, :]
     prediction = model(states, goals)[:, 0]
-    floor = physical_lower_bound(ee_query, goals, model.limits)[:, 0]
-    analytic = torch.maximum(analytic_time_estimate(ee_query, goals, model.limits)[:, 0], floor)
+    floor = model.lower_bound(states, goals)[:, 0]
+    analytic = torch.maximum(model.analytic_estimate(states, goals)[:, 0], floor)
     labels = labels.clamp(max=model.limits.max_time)
     result = {"pairs": float(labels.numel()), "label_mean": labels.mean().item()}
+    if model.goal == "pose":
+        angle = relative_goal_rotation(states[:, 3:9], goals[..., 3:9])[1][:, 0]
+        rotation_floor = rotation_lower_bound(angle, model.limits)
+        position_floor = physical_lower_bound(states[:, :3], goals[..., :3], model.limits)[:, 0]
+        turning = rotation_floor > position_floor
+        result["angle_mean_rad"] = angle.mean().item()
+        result["rotation_floor_fraction"] = turning.float().mean().item()
+        result["rotation_floor_above_label_fraction"] = (rotation_floor - labels > 0.15).float().mean().item()
+        if turning.any():
+            result["learned_mae_rotation_floor"] = (prediction[turning] - labels[turning]).abs().mean().item()
     for name, value in (("learned", prediction), ("analytic", analytic), ("floor", floor)):
         error = value - labels
         result[name + "_mae"] = error.abs().mean().item()
@@ -718,6 +846,16 @@ def grasp_positions_world(object_pos, object_quat, grasp_in_object):
     rotation = quat_to_matrix(object_quat)  # [N, H, 3, 3]
     offsets = grasp_in_object[:, None, :, :3, 3].unsqueeze(-1)  # [N, 1, C, 3, 1]
     return object_pos[:, :, None, :] + (rotation[:, :, None] @ offsets).squeeze(-1)
+
+
+def grasp_rotations_world(object_quat, grasp_in_object, correction=None):
+    """World rotations [N, H, C, 3, 3] of every candidate at every horizon.
+
+    object_quat [N, H, 4]; grasp_in_object [N, C, 4, 4]; `correction` [3, 3] as
+    in selected_grasp_rotations (the gripper-convention change, here the TCP frame).
+    """
+    rotation = quat_to_matrix(object_quat)[:, :, None] @ grasp_in_object[:, None, :, :3, :3]
+    return rotation if correction is None else rotation @ correction
 
 
 def selected_grasp_rotations(object_quat, grasp_in_object, candidate, correction=None):

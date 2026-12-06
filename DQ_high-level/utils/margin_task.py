@@ -14,16 +14,20 @@ import math
 
 import torch
 
+from modules.esra import (ESRA_PRIVILEGED_WIDTH, carrier_velocity_in_heading_frame,
+                          interception_labels, privileged_block, query_to_arm_frame)
 from modules.pose_prediction import RollingSE3Predictor
 from modules.reachability import (ARM_BASE_OFFSET, MARGIN_SCALAR_NAMES, MARGIN_TOKEN_DIM,
                                   MARGIN_TOKEN_NAMES, ReachLearner, ReachLimits, TimeToReach,
-                                  grasp_positions_world, intercept_time, interception_margin,
+                                  grasp_positions_world, grasp_rotations_world, intercept_time,
+                                  interception_margin,
                                   load_reach_model, margin_horizons, matrix_to_6d,
                                   planar_carrier_future, query_frame, reach_limits_for,
                                   reach_state_dim, reach_state_features, reach_state_names,
                                   selected_grasp_rotations, to_query_frame, yaw_from_quat,
                                   yaw_matrix)
-from utils.config import ee_delta_limits, validate_margin_config
+from utils.config import (ee_delta_limits, esra_privileged_block, validate_esra_config,
+                          validate_margin_config)
 from utils.episode_statistics import RecentEpisodeStatistics
 from utils.hits import HITSEvaluator
 from utils.margin_curriculum import (choose_frontier, initial_margins, margin_delta,
@@ -51,6 +55,13 @@ class InterceptionMarginMixin:
         self.num_margin_tokens = settings["horizonCount"] if tokens else 0
         self.num_margin_obs = (len(MARGIN_SCALAR_NAMES) + self.num_margin_tokens * MARGIN_TOKEN_DIM
                                if tokens else 0)
+        # ESRA-v2: the critic-only privileged interception block (modules/esra.py),
+        # a by-product of the privileged search below; needs a reach model.
+        self.esra_settings = validate_esra_config(self.cfg["env"])
+        block = self.margin_enabled and esra_privileged_block(self.esra_settings)
+        if block and (self.no_feature or self.cfg["env"].get("lastCommands", False)):
+            raise ValueError("The ESRA privileged block requires object features and lastCommands=False")
+        self.num_esra_obs = ESRA_PRIVILEGED_WIDTH if block else 0
 
     # ---------------------------------------------------------- initialization
     def _init_margin(self):
@@ -85,31 +96,46 @@ class InterceptionMarginMixin:
         state_dim = reach_state_dim(self.num_gripper_dof, self.margin_goal_orientation)
         spec = settings["reachModel"]
         self.margin_model_metadata = {}
-        # The floor's arm speed follows this run's EE-goal increment limit; its base
-        # speed, reach and arm lever follow the robot (_margin_robot_limits).
-        limits = reach_limits_for(ee_delta_limits(self.cfg["env"])[0], **self._margin_robot_limits())
+        # 6D T (env.margin.reachGoal = pose): goals are EE poses, the TCP frame of the candidates.
+        self.margin_goal = settings["reachGoal"]
+        pose = self.margin_goal == "pose"
+        # The floor's arm (and, for pose goals, wrist) speed follows this run's EE-goal
+        # increment limits; its base speed, reach and arm lever follow the robot.
+        position_delta, rotation_delta = ee_delta_limits(self.cfg["env"])
+        limits = reach_limits_for(position_delta, rotation_delta if pose else None,
+                                  **self._margin_robot_limits())
         if spec == "analytic":
-            model = TimeToReach(state_dim, kind="analytic", limits=limits)
+            model = TimeToReach(state_dim, kind="analytic", limits=limits, goal=self.margin_goal)
         elif spec.startswith("new:"):
-            model = TimeToReach(state_dim, kind=spec[len("new:"):], limits=limits)
+            model = TimeToReach(state_dim, kind=spec[len("new:"):], limits=limits, goal=self.margin_goal)
         else:
             model, self.margin_model_metadata = load_reach_model(spec, device=device,
                                                                  state_names=self.margin_state_names)
             if model.state_dim != state_dim:
                 raise ValueError("reach model state size does not match this robot's gripper DOFs")
+            if model.goal != self.margin_goal:
+                raise ValueError(f"reach model {spec} has {model.goal} goals, but env.margin.reachGoal "
+                                 f"is {self.margin_goal}")
             saved_index = self.margin_model_metadata.get("gripper_body_index")
             if saved_index is not None and saved_index != self.gripper_idx:
                 raise ValueError("reach model was trained with a different EE body index")
             if abs(model.limits.arm_offset - limits.arm_offset) > 1e-6:
                 raise ValueError(f"reach model {spec} was trained for an arm base {model.limits.arm_offset:.3f} m "
                                  f"from the yaw axis; this robot's is {limits.arm_offset:.3f} m")
-            for name, source in (("arm_speed", "EE increment"), ("base_speed", "vx command limit")):
+            checks = [("arm_speed", "EE increment"), ("base_speed", "vx command limit")]
+            if pose:
+                checks.append(("wrist_speed", "EE rotation increment"))
+            for name, source in checks:
                 if getattr(model.limits, name) < getattr(limits, name) - 1e-6:
                     # Its floor and data come from a slower interface; tau* would be too pessimistic.
                     print(f"WARNING: reach model {spec} assumes {name} {getattr(model.limits, name):.3f} m/s, "
                           f"but this run's {source} allows {getattr(limits, name):.3f} m/s. "
                           "Retrain T with a teacher that uses these limits (or use --reach_online).")
         self.margin_model = model.to(device).eval()
+        # A parallel gripper turned by pi about its approach axis (TCP z) grasps the
+        # same way: with pose goals each candidate takes the faster of the two.
+        self.margin_flip = pose and settings["gripperSymmetric"]
+        self.margin_flip_rotation = torch.diag(torch.tensor([-1., -1., 1.], device=device))
         self.margin_potential_kind = settings["potential"]
         # tau* never exceeds T's own clamp, so Phi = 1 - tau* / max_time lies in [0, 1].
         self.margin_intercept_max_time = float(model.limits.max_time)
@@ -128,6 +154,9 @@ class InterceptionMarginMixin:
         self.margin_priv_intercept = torch.zeros(num, device=device)
         self.margin_ekf = torch.zeros(num, device=device)
         self.margin_obs_buf = torch.zeros((num, self.num_margin_obs), device=device)
+        self.esra_obs_buf = torch.zeros((num, getattr(self, "num_esra_obs", 0)), device=device)
+        # Latest held-out quality of the online T (ReachLearner.validate); ESRAPPO's gate reads it.
+        self.margin_validation = {}
         self.margin_phi_prev = torch.zeros(num, device=device)
         self.margin_episode_id = torch.zeros(num, dtype=torch.long, device=device)
         self.margin_episode_time = torch.zeros(num, device=device)
@@ -254,11 +283,26 @@ class InterceptionMarginMixin:
 
     @torch.no_grad()
     def _margin_times(self, model, state, origin, yaw, obj_pos, obj_quat, ids):
-        """T [n, H, C] to every candidate at every horizon, and the goals [n, H, C, 3]."""
-        goals = to_query_frame(grasp_positions_world(obj_pos, obj_quat, self.margin_grasp_in_object[ids]),
-                               origin, yaw)
-        n, h, c, _ = goals.shape
-        return model(state, goals.reshape(n, h * c, 3)).reshape(n, h, c), goals
+        """T [n, H, C] to every candidate at every horizon, and the goal positions [n, H, C, 3].
+
+        Pose goals (6D T) add each candidate's TCP rotation in the query frame;
+        with margin_flip the time of a candidate is the smaller of its two
+        orientations about the approach axis.
+        """
+        grasps = self.margin_grasp_in_object[ids]
+        positions = to_query_frame(grasp_positions_world(obj_pos, obj_quat, grasps), origin, yaw)
+        n, h, c, _ = positions.shape
+        if getattr(self, "margin_goal", "position") == "position":
+            return model(state, positions.reshape(n, h * c, 3)).reshape(n, h, c), positions
+        rotations = (yaw_matrix(yaw).transpose(-1, -2)[:, None, None]
+                     @ grasp_rotations_world(obj_quat, grasps, self.margin_grasp_correction))
+        encoded = model.encode_state(state)
+        goals = torch.cat((positions, matrix_to_6d(rotations)), dim=-1)
+        times = model(state, goals.reshape(n, h * c, 9), encoded)
+        if self.margin_flip:
+            flipped = torch.cat((positions, matrix_to_6d(rotations @ self.margin_flip_rotation)), dim=-1)
+            times = torch.minimum(times, model(state, flipped.reshape(n, h * c, 9), encoded))
+        return times.reshape(n, h, c), positions
 
     # ------------------------------------------------------------------ margins
     @torch.no_grad()
@@ -270,7 +314,7 @@ class InterceptionMarginMixin:
         learner = self.margin_learner
         if record and learner is not None:
             learner.observe(state, self.ee_pos[ids], origin, yaw, self.margin_episode_time[ids],
-                            self.margin_episode_id[ids])
+                            self.margin_episode_id[ids], ee_quat=self.ee_orn[ids])
         remaining = ((self.max_episode_length - self.progress_buf[ids]).clamp_min(0).float()
                      * self.margin_step_seconds)
         model = self._margin_query_model()
@@ -281,13 +325,15 @@ class InterceptionMarginMixin:
         for start in range(0, len(ids), self.margin_chunk):
             part = slice(start, start + self.margin_chunk)
             sub = ids[part]
-            times, _ = self._margin_times(model, state[part], origin[part], yaw[part],
-                                          priv_pos[part], priv_quat[part], sub)
+            times, goals = self._margin_times(model, state[part], origin[part], yaw[part],
+                                              priv_pos[part], priv_quat[part], sub)
             result = interception_margin(times, self.margin_horizons, remaining[part])
             self.margin_priv[sub] = result["margin"]
             self.margin_priv_horizon[sub] = self.margin_horizons[result["horizon"]]
             self.margin_priv_intercept[sub] = intercept_time(result["best"], self.margin_horizons,
                                                              self.margin_intercept_max_time)
+            if getattr(self, "num_esra_obs", 0):
+                self.esra_obs_buf[sub] = self._esra_privileged_rows(result, goals, yaw[part], robot[part, 3:7], sub)
             if tokens:
                 times, goals = self._margin_times(model, state[part], origin[part], yaw[part],
                                                   ekf_pos[part], ekf_quat[part], sub)
@@ -394,6 +440,34 @@ class InterceptionMarginMixin:
             return like.new_zeros((len(env_ids), width))
         return buffer[env_ids].to(like.dtype)
 
+    # -------------------------------------------------------------------- ESRA
+    def _esra_privileged_rows(self, result, goals, yaw, base_quat, ids):
+        """ESRA_PRIVILEGED_NAMES rows of the privileged search (doc ESRA-v2, section 4.2).
+
+        goals [n, H, C, 3] are the candidates on the privileged future in the
+        query frame; p* (c* at the label horizon h*) is stored in frame A, the
+        actor's frame. tau* and M are the buffers this search just wrote.
+        """
+        index, chosen, reached = interception_labels(result["best"], result["candidate"])
+        rows = torch.arange(len(ids), device=goals.device)
+        target = query_to_arm_frame(goals[rows, index, chosen], yaw, base_quat)
+        velocity, yaw_rate = self._margin_table_twist(ids)
+        table_yaw = yaw_from_quat(self._table_root_states[ids, 3:7])
+        clip = self.margin_clip
+        return privileged_block(chosen, self.margin_priv_intercept[ids], self.margin_horizons[index],
+                                self.margin_priv[ids].clamp(-clip, clip), target,
+                                carrier_velocity_in_heading_frame(velocity, table_yaw, yaw), yaw_rate, reached)
+
+    def _esra_observations(self, env_ids, like):
+        """The critic-only ESRA block for _compute_observations (zeros before init)."""
+        width = getattr(self, "num_esra_obs", 0)
+        buffer = getattr(self, "esra_obs_buf", None)
+        if not width:
+            return like.new_empty((len(env_ids), 0))
+        if buffer is None:
+            return like.new_zeros((len(env_ids), width))
+        return buffer[env_ids].to(like.dtype)
+
     # ------------------------------------------------------------------- hooks
     def _reset_margin_state(self, env_ids):
         """After a reset wrote the new initial state, before its first observation."""
@@ -460,6 +534,8 @@ class InterceptionMarginMixin:
         result = {"Reach / " + name: value for name, value in metrics.items()}
         if self.margin_online_updates % MARGIN_REFRESH_UPDATES == 0:
             quality = learner.validate()
+            if quality:
+                self.margin_validation = dict(quality)
             result.update({"Reach / validation " + name: value for name, value in quality.items()})
             if self.margin_curriculum != "disabled":
                 self._refresh_margin_prior(recompute=True)

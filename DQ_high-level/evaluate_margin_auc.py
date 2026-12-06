@@ -108,6 +108,8 @@ def main():
     if diagnostics.get("bank_fingerprint") != bank.fingerprint:
         raise SystemExit("sgs_diagnostics.pt belongs to a different bank (fingerprint mismatch)")
     model, metadata = load_reach_model(args.reach_model, device=device)
+    if model.goal != "position":
+        raise SystemExit("The M0 curriculum evaluation uses position goals; this is a 6D (pose) reach model")
     gripper_index = args.gripper_body_index if args.gripper_body_index is not None else metadata.get("gripper_body_index")
     if gripper_index is None:
         raise SystemExit("The reach model has no gripper_body_index; pass --gripper_body_index")

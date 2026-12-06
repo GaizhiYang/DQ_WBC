@@ -36,6 +36,17 @@ def teacher_gfm_kwargs(env):
         from modules.reachability import MARGIN_SCALAR_NAMES, MARGIN_TOKEN_DIM
         kwargs.update(margin_index=margin_index, margin_tokens=env.num_margin_tokens,
                       margin_token_dim=MARGIN_TOKEN_DIM, margin_scalars=len(MARGIN_SCALAR_NAMES))
+    # ESRA-v2: the privileged interception block (critic-only unless the upper
+    # bound) and, with env.esra.enabled, the selector settings and frame layout.
+    esra_index = getattr(env, "esra_obs_index", None)
+    if esra_index is not None:
+        kwargs.update(esra_index=esra_index, esra_width=env.num_esra_obs)
+    settings = env.cfg["env"].get("esra") or {}
+    if settings.get("enabled", False) or esra_index is not None:
+        esra = dict(settings)
+        if settings.get("enabled", False):
+            esra["layout"] = env.esra_frame_layout()
+        kwargs["esra"] = esra
     return kwargs
 
 

@@ -19,6 +19,8 @@ SEED=44 RUN_NAME=ronline_d1piper_s44 bash DQ_high-level/train_teacher_d1_piper_e
 baseline
 SEED=44 RUN_NAME=baseline_d1piper_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh 
 
+ESRA
+SEED=44 RUN_NAME=esra_full_6d_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal pose --esra_privileged_critic --esra_supervision --margin_reward
 
 
 **[Project Page](https://kolakivy.github.io/DQ/)** | **[arXiv](https://arxiv.org/abs/2508.08328)**

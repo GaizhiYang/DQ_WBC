@@ -582,11 +582,14 @@ def apply_reward_options(cfg, args):
 
 
 MARGIN_CURRICULUM_MODES = ("disabled", "prior", "frontier")
+REACH_GOALS = ("position", "pose")  # modules.reachability.REACH_GOALS
 # intercept: Phi = 1 - tau*/max_time (earliest interception time). slack: the first
 # design, Phi from the clipped margin M; it failed (ours_s44) and stays as an ablation.
 MARGIN_POTENTIALS = ("intercept", "slack")
 MARGIN_DEFAULTS = {
     "reachModel": "",            # trained T file, "analytic" (B3), "new:mlp"/"new:quasimetric" (online), "" = off
+    "reachGoal": "position",     # position | pose (6D T: EE position and rotation; doc ESRA-v2 4.1)
+    "gripperSymmetric": True,    # pose: a candidate also counts turned by pi about its approach axis
     "horizonStep": 0.3,          # seconds between margin horizons; the first horizon is 0
     "horizonCount": 16,          # 0.0, 0.3, ..., 4.5 s
     "clip": 2.0,                 # seconds; clips the token margins and the slack potential
@@ -658,9 +661,17 @@ def validate_margin_config(env_cfg, reward_cfg=None):
     model = settings["reachModel"]
     if not isinstance(model, str):
         raise ValueError("env.margin.reachModel must be a string")
-    for name in ("reward", "keepTracking", "tokens", "online"):
+    for name in ("reward", "keepTracking", "tokens", "online", "gripperSymmetric"):
         if type(settings[name]) is not bool:
             raise ValueError(f"env.margin.{name} must be a boolean")
+    if settings["reachGoal"] not in REACH_GOALS:
+        raise ValueError(f"env.margin.reachGoal must be one of {REACH_GOALS}")
+    if settings["reachGoal"] == "pose":
+        # HITS and the M0 curriculum query T with positions only (B1Z1 features).
+        if settings["hits"] not in ("off", False):
+            raise ValueError("env.margin.reachGoal = pose does not support HITS (position T only)")
+        if settings["curriculum"] != "disabled":
+            raise ValueError("env.margin.reachGoal = pose does not support the margin curriculum (position T only)")
     if settings["curriculum"] not in MARGIN_CURRICULUM_MODES:
         raise ValueError(f"env.margin.curriculum must be one of {MARGIN_CURRICULUM_MODES}")
     if settings["potential"] not in MARGIN_POTENTIALS:
@@ -779,7 +790,7 @@ def apply_margin_config(cfg, args):
                 raise ValueError(f"--reach_model file not found: {model}")
             model = str(path.resolve())
         settings["reachModel"] = model
-    for key, argument in (("tokens", "margin_tokens"), ("online", "reach_online"),
+    for key, argument in (("tokens", "margin_tokens"), ("online", "reach_online"), ("reachGoal", "reach_goal"),
                           ("curriculum", "margin_curriculum"), ("keepTracking", "margin_keep_tracking"),
                           ("potential", "margin_potential"), ("hits", "hits"),
                           ("hitsBonusScale", "hits_bonus_scale"), ("hitsBonus", "hits_bonus"),
@@ -808,6 +819,110 @@ def apply_margin_config(cfg, args):
     # Store the normalized settings (e.g. hitsBonus auto -> its form) in the run's YAML.
     settings = validate_margin_config(cfg["env"], cfg["reward"])
     cfg["env"]["margin"] = settings
+    return settings
+
+
+# ESRA-v2 (doc/ESRA-v2_具身拦截监督的动态抓取选择_顶会构思方案.md): a spatiotemporal
+# grasp attention replacing the actor's GFM, plus privileged interception
+# supervision from R-online's search. A missing section means all of it is off.
+ESRA_DEFAULTS = {
+    "enabled": False,            # actor: ESRA-v2 selector instead of the GFM (D1/Piper, rotation6d)
+    "maxHorizon": 0.9,           # s; every EKF horizon used as an actor token must be <= this
+    "tokenDim": 32,              # token / query embedding width
+    "readoutDim": 32,            # z, the selector output fed to the actor MLP (the GFM gave 6)
+    "velocityFloor": 0.15,       # s; required velocity = (p - p_EE) / max(h, velocityFloor)
+    # Recompute the token networks in backward. Saved actor activations per 32768-sample
+    # minibatch at D1 sizes: 5.6 GB without, 1.8 GB with it (the GFM actor: 3.6 GB).
+    "checkpointTokens": False,
+    "supervision": False,        # auxiliary losses L_sel, L_tau, L_p (needs env.margin.reachModel)
+    "privilegedCritic": False,   # the critic reads the privileged interception block
+    "privilegedActor": False,    # simulation upper bound: the actor reads it too (not deployable)
+    "auxWeight": 0.1,            # lambda(t) multiplier of the supervised losses
+    "selWeight": 1.0,            # relative weights inside auxWeight (0 removes a loss)
+    "tauWeight": 1.0,
+    "posWeight": 1.0,
+    "consWeight": 0.01,          # mu of L_cons (candidate commitment, no labels); with supervision
+    "auxGradClip": 0.5,          # clip of the auxiliary gradient before PPO's (0: none)
+    "gateMae": 0.3,              # s; held-out MAE of the online T that opens lambda
+    "annealEndFraction": 0.8,    # lambda falls linearly from margin.onlineFreezeFraction to 0 here
+    "tauClip": 4.5,              # s; clip of the tau* regression target
+}
+
+
+def esra_privileged_block(settings):
+    """Whether the critic-only privileged interception block exists."""
+    return bool(settings["supervision"] or settings["privilegedCritic"] or settings["privilegedActor"])
+
+
+def validate_esra_config(env_cfg):
+    """Return env.esra with defaults; checks that need the robot, EKF and margin settings."""
+    settings = dict(ESRA_DEFAULTS)
+    settings.update(env_cfg.get("esra", {}) or {})
+    unknown = set(settings) - set(ESRA_DEFAULTS)
+    if unknown:
+        raise ValueError("unknown env.esra keys: " + ", ".join(sorted(unknown)))
+    for name in ("enabled", "checkpointTokens", "supervision", "privilegedCritic", "privilegedActor"):
+        if type(settings[name]) is not bool:
+            raise ValueError(f"env.esra.{name} must be a boolean")
+    for name in ("maxHorizon", "velocityFloor", "gateMae", "tauClip"):
+        value = settings[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"env.esra.{name} must be positive and finite")
+    for name in ("auxWeight", "selWeight", "tauWeight", "posWeight", "consWeight", "auxGradClip"):
+        value = settings[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"env.esra.{name} must be nonnegative and finite")
+    for name in ("tokenDim", "readoutDim"):
+        if type(settings[name]) is not int or settings[name] < 1:
+            raise ValueError(f"env.esra.{name} must be a positive integer")
+    end = settings["annealEndFraction"]
+    if isinstance(end, bool) or not isinstance(end, (int, float)) or not 0 <= end <= 1:
+        raise ValueError("env.esra.annealEndFraction must be in [0, 1]")
+    if settings["supervision"] and not settings["enabled"]:
+        raise ValueError("env.esra.supervision trains the ESRA-v2 attention; it requires env.esra.enabled")
+    margin = env_cfg.get("margin", {}) or {}
+    if esra_privileged_block(settings):
+        if not margin.get("reachModel"):
+            raise ValueError("ESRA supervision and the privileged critic/actor need the interception "
+                             "search: set env.margin.reachModel (e.g. --reach_model new:mlp --reach_online)")
+        if margin.get("candidates", 30) != 30:
+            raise ValueError("ESRA labels index the 30 observed candidates: env.margin.candidates must be 30")
+    if settings["enabled"]:
+        if env_cfg.get("robotProfile", "b1z1") != "d1_piper_l":
+            raise ValueError("env.esra.enabled is implemented for the D1/Piper teacher (--robot_profile d1_piper_l)")
+        if env_cfg.get("armOrientationRepresentation", "rpy") != "rotation6d":
+            raise ValueError("env.esra.enabled needs armOrientationRepresentation: rotation6d (the EE frame)")
+        if env_cfg.get("lastCommands", False):
+            raise ValueError("env.esra.enabled needs lastCommands=False (the grasp-candidate layout)")
+        prediction = env_cfg.get("posePrediction", {}) or {}
+        if not prediction.get("enabled", False):
+            raise ValueError("env.esra.enabled needs the relative EKF forecasts (--future_pose_obs)")
+        horizons = [float(value) for value in prediction.get("horizons", [])]
+        if (not horizons or horizons != sorted(set(horizons)) or horizons[0] <= 0
+                or horizons[-1] > settings["maxHorizon"] + 1e-9):
+            raise ValueError("env.esra tokens use the EKF horizons: they must be increasing, positive and "
+                             f"at most env.esra.maxHorizon ({settings['maxHorizon']} s), e.g. "
+                             "--future_pose_horizons 0.30 0.60 0.90")
+    return settings
+
+
+def apply_esra_config(cfg, args):
+    """Explicit CLI flags override env.esra; the validated result is stored back in cfg."""
+    settings = dict(ESRA_DEFAULTS)
+    settings.update(cfg["env"].get("esra", {}) or {})
+    for key, argument in (("enabled", "esra"), ("checkpointTokens", "esra_checkpoint_tokens"),
+                          ("supervision", "esra_supervision"),
+                          ("privilegedCritic", "esra_privileged_critic"),
+                          ("privilegedActor", "esra_privileged_actor"),
+                          ("auxWeight", "esra_aux_weight"), ("selWeight", "esra_sel_weight"),
+                          ("tauWeight", "esra_tau_weight"), ("posWeight", "esra_pos_weight"),
+                          ("consWeight", "esra_cons_weight"), ("gateMae", "esra_gate_mae")):
+        value = getattr(args, argument, None)
+        if value is not None:
+            settings[key] = value
+    cfg["env"]["esra"] = settings
+    settings = validate_esra_config(cfg["env"])
+    cfg["env"]["esra"] = settings
     return settings
 
 
@@ -923,6 +1038,9 @@ def get_parser():
     parser.add_argument("--margin_curriculum", choices=MARGIN_CURRICULUM_MODES, default=None,
                         help="prior: M0 feasibility prior in SGS sampling. frontier: prior plus "
                              "faster-table variants of full_task resets at the M0 frontier.")
+    parser.add_argument("--reach_goal", choices=REACH_GOALS, default=None,
+                        help="Goal of T: position (default) or pose (6D T: the EE position and rotation; "
+                             "the interception search then uses each candidate's TCP orientation).")
     parser.add_argument("--reach_online", dest="reach_online", action="store_true",
                         help="Refine T during training from hindsight pairs (EMA target, frozen later).")
     parser.add_argument("--no_reach_online", dest="reach_online", action="store_false")
@@ -942,6 +1060,39 @@ def get_parser():
                         help="Archive ranking: regret (HITS) or time (cell-TSIL ablation).")
     parser.add_argument("--hits_step_weight", choices=HITS_STEP_WEIGHTS, default=None,
                         help="Replay efficiency: progress (per transition) or trajectory (cell-TSIL).")
+    # ESRA-v2 (env.esra). The last of a flag pair wins, so launcher defaults can be overridden.
+    parser.add_argument("--esra", dest="esra", action="store_true",
+                        help="ESRA-v2 actor: spatiotemporal grasp tokens from the relative EKF "
+                             "(<= 0.9 s), an embodied query and a nonlinear readout replace the GFM.")
+    parser.add_argument("--no_esra", dest="esra", action="store_false")
+    parser.set_defaults(esra=None)
+    parser.add_argument("--esra_checkpoint_tokens", dest="esra_checkpoint_tokens", action="store_true",
+                        help="Recompute ESRA's per-token networks in the backward pass (less GPU memory, "
+                             "identical results); use it if the PPO update runs out of memory.")
+    parser.add_argument("--no_esra_checkpoint_tokens", dest="esra_checkpoint_tokens", action="store_false")
+    parser.set_defaults(esra_checkpoint_tokens=None)
+    parser.add_argument("--esra_supervision", dest="esra_supervision", action="store_true",
+                        help="Privileged interception supervision of the ESRA attention and readout "
+                             "(c*, tau*, p* from R-online's search); needs --reach_model.")
+    parser.add_argument("--no_esra_supervision", dest="esra_supervision", action="store_false")
+    parser.set_defaults(esra_supervision=None)
+    parser.add_argument("--esra_privileged_critic", dest="esra_privileged_critic", action="store_true",
+                        help="The critic reads tau*, M, p*, c* and the carrier velocity (training only).")
+    parser.add_argument("--no_esra_privileged_critic", dest="esra_privileged_critic", action="store_false")
+    parser.set_defaults(esra_privileged_critic=None)
+    parser.add_argument("--esra_privileged_actor", dest="esra_privileged_actor", action="store_true",
+                        help="Simulation upper bound: the actor also reads the privileged block (not deployable).")
+    parser.add_argument("--no_esra_privileged_actor", dest="esra_privileged_actor", action="store_false")
+    parser.set_defaults(esra_privileged_actor=None)
+    parser.add_argument("--esra_aux_weight", type=float, default=None,
+                        help="env.esra.auxWeight: lambda multiplier of L_sel, L_tau and L_p (default 0.1).")
+    parser.add_argument("--esra_sel_weight", type=float, default=None, help="env.esra.selWeight (0 removes L_sel).")
+    parser.add_argument("--esra_tau_weight", type=float, default=None, help="env.esra.tauWeight (0 removes L_tau).")
+    parser.add_argument("--esra_pos_weight", type=float, default=None, help="env.esra.posWeight (0 removes L_p).")
+    parser.add_argument("--esra_cons_weight", type=float, default=None,
+                        help="env.esra.consWeight: weight of the commitment loss L_cons (default 0.01).")
+    parser.add_argument("--esra_gate_mae", type=float, default=None,
+                        help="env.esra.gateMae: held-out T error (s) that opens the supervision (default 0.3).")
     parser.add_argument("--action_scaling", choices=ACTION_SCALING_MODES, default=None,
                         help="legacy: clip raw policy outputs at the physical limits. "
                              "normalized: clip outputs to [-1, 1], then scale to the limits "

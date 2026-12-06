@@ -11,6 +11,7 @@ from isaacgym.torch_utils import (quat_apply, quat_rotate_inverse, quat_mul,
                                  quat_conjugate, euler_from_quat, quat_from_euler_xyz)
 
 from .b1z1_pickmulti import B1Z1PickMulti
+from modules.esra import validate_esra_layout
 from utils.object_pose import object_pose_in_arm_frame, pose_to_rpy_observation
 from utils.table_collision import read_chassis_boxes, table_chassis_contact
 from utils.d1_piper_robot import ASSET_PATH, load_d1_piper_spec
@@ -406,6 +407,39 @@ class D1PiperPickMulti(B1Z1PickMulti):
             blocks.extend((velocity, relative[:, :2]))
         blocks.append(pose_to_rpy_observation(obj[:, :7]))  # Used only to transform grasp candidates.
         return torch.cat(blocks, -1)
+
+    # Width of _compute_robot_obs without the velocities and the world pose:
+    # object pose 6, EE 3 + 6D, observed joints 25, joint velocities 22,
+    # commands 3, EE goal 3 + 6D (rotation6d).
+    ROBOT_OBS_WIDTH = 74
+
+    def esra_frame_layout(self):
+        """Frame offsets of the ESRA-v2 actor inputs (modules/esra.py: validate_esra_layout).
+
+        A raw frame is [object features, _compute_robot_obs without the world
+        pose, critic-only/margin blocks, EKF forecasts + validity, TSIL, the 30
+        candidates' positions then RPY, last action]. Robot-block offsets follow
+        _compute_robot_obs: observed joints are 16 legs, 6 arm joints, the
+        measured width and the 2 finger joints.
+        """
+        if self.arm_orientation_representation != 'rotation6d':
+            raise ValueError('ESRA-v2 needs armOrientationRepresentation: rotation6d')
+        if self.no_feature or not self.num_future_pose_obs:
+            raise ValueError('ESRA-v2 needs object features and the relative EKF forecasts')
+        env = self.cfg['env']
+        start, actions, frame = self.num_features, env['numActions'], env['numObservations']
+        extras = (getattr(self, 'num_esra_obs', 0) + self.num_margin_obs + self.num_critic_state_obs
+                  + self.num_critic_time_obs + self.num_future_pose_obs + self.num_tsil_obs)
+        if start + self.ROBOT_OBS_WIDTH + self.num_velocity_obs + extras + 180 + actions != frame:
+            raise ValueError('ESRA-v2 frame layout does not match the D1 observation width')
+        horizons = [float(value) for value in self.pose_prediction_horizons]
+        future = frame - actions - 180 - self.num_tsil_obs - self.num_future_pose_obs
+        return validate_esra_layout(dict(
+            frame_width=frame, object_pose=start, ee_position=start + 6, ee_rotation=start + 9,
+            arm_joints=start + 31, gripper=[start + 37, 3], commands=[start + 62, 3],
+            future_poses=future, future_valid=future + 6 * len(horizons), horizons=horizons,
+            grasp_positions=frame - actions - 180, grasp_rotations=frame - actions - 90,
+            num_candidates=30, last_action=[frame - actions, actions]))
 
     def _grasp_observation_rpy(self, quaternion):
         # Object/forecast/candidate features keep the shared attention layout;

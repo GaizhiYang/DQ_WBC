@@ -27,6 +27,8 @@ from pathlib import Path
 OWN = argparse.ArgumentParser(add_help=False)
 OWN.add_argument("--reach_output", type=Path, required=True, help="New output directory")
 OWN.add_argument("--reach_kind", choices=("mlp", "quasimetric"), default="mlp")
+OWN.add_argument("--reach_goal", choices=("position", "pose"), default="position",
+                 help="pose: 6D T (EE position and rotation goals)")
 OWN.add_argument("--reach_steps", type=int, default=3000, help="High-level environment steps")
 OWN.add_argument("--reach_updates_per_step", type=int, default=2)
 OWN.add_argument("--reach_batch", type=int, default=8192)
@@ -61,7 +63,7 @@ def rollout_config(rest, own, output):
         raise SystemExit("The checkpoint's actor uses margin tokens from its own T; collect T data "
                          "with a teacher trained without --margin_tokens")
     cfg["env"]["margin"] = dict(
-        reachModel="new:" + own.reach_kind, online=True, reward=False, tokens=False,
+        reachModel="new:" + own.reach_kind, reachGoal=own.reach_goal, online=True, reward=False, tokens=False,
         curriculum="disabled", onlineBatch=own.reach_batch, onlineLearningRate=own.reach_lr,
         expectile=own.reach_expectile, window=own.reach_window, maxPairSteps=own.reach_max_pair_steps)
     cfg["reward"].setdefault("scales", {})["margin_shaping"] = 0.0
@@ -130,12 +132,15 @@ def main():
         "gripper_body_index": int(raw.gripper_idx), "source": "train_reachability.py",
         "checkpoint": str(Path(trainer.teacher_args.checkpoint).resolve()),
         "object": list(raw.obj_list), "table_level": raw.table_level,
-        "kind": own.reach_kind, "expectile": own.reach_expectile, "updates": learner.updates,
+        "kind": own.reach_kind, "goal": own.reach_goal, "expectile": own.reach_expectile,
+        "updates": learner.updates,
         "env_steps": own.reach_steps, "num_envs": raw.num_envs,
         "deterministic_policy": own.reach_deterministic,
         "step_seconds": raw.margin_step_seconds,
     }
-    save_reach_model(own.reach_output / "reach_model.pt", learner.target, metadata)
+    # The robot's own reach-state layout (D1/Piper: rotation6d goal, two fingers).
+    save_reach_model(own.reach_output / "reach_model.pt", learner.target, metadata,
+                     state_names=raw.margin_state_names)
     report = {"gate": "D2", "passed": passed,
               "criterion": f"held-out learned MAE <= {D2_MAE_RATIO} x analytic MAE",
               "final_validation": final, "history": history, "metadata": metadata,

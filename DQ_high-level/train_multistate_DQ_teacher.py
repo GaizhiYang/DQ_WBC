@@ -25,7 +25,7 @@ from utils.config import (load_cfg, get_params, copy_cfg, configure_teacher_expe
                           teacher_run_end, apply_pose_prediction_config, apply_actor_history_config,
                           apply_action_scaling_config, apply_reward_options, apply_margin_config,
                           apply_ee_delta_limits, apply_critic_history_config, saved_history_frames,
-                          teacher_robot_start_pose, validate_teacher_robot_config)
+                          teacher_robot_start_pose, validate_teacher_robot_config, apply_esra_config)
 import utils.wrapper as wrapper
 import time
 from legged_gym.envs.manip_loco.b1z1_config import B1Z1RoughCfg
@@ -161,7 +161,7 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
                  num_future_pose_obs=0, num_tsil_obs=0, critic_time_index=None, actor_history_frames=1,
                  action_scaling="legacy", critic_state_index=None, critic_state_width=0,
                  margin_index=None, margin_tokens=0, margin_token_dim=0, margin_scalars=0,
-                 critic_history_frames=1):
+                 critic_history_frames=1, esra=None, esra_index=None, esra_width=0):
         Model.__init__(self, observation_space, action_space, device)
         self.stacked_history_frames = stacked_history_frames(
             self.num_observations, actor_history_frames, critic_history_frames)
@@ -177,10 +177,22 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
         self.frame_observations = self.num_observations // self.stacked_history_frames
         transform_func = torch.distributions.transforms.TanhTransform() if use_tanh else None
         GaussianMixin.__init__(self, clip_actions, clip_log_std, min_log_std, max_log_std, reduction, transform_func=transform_func, deterministic=deterministic)
-        PredictAttentionSelector.__init__(self, d_model=64, obj_feat_dim=encode_dim or 128,
-                                          future_pose_dim=num_future_pose_obs - 1 if num_future_pose_obs else 0,
-                                          token_dim=margin_token_dim if margin_index is not None else 0,
-                                          num_tokens=margin_tokens if margin_index is not None else 0)
+        # ESRA-v2 (modules/esra.py, env.esra) replaces the GFM of the actor.
+        esra = esra or {}
+        self.esra_enabled = bool(esra.get("enabled", False))
+        if self.esra_enabled:
+            if margin_index is not None:
+                raise ValueError("ESRA-v2 replaces the GFM; it does not combine with margin tokens")
+            # skrl's Model.__init__ reaches PredictAttentionSelector.__init__ through the
+            # MRO with its defaults: drop those GFM layers, unused by this actor.
+            for name in ("key_proj", "value_proj", "query_proj", "output_proj"):
+                self._modules.pop(name, None)
+            self.future_pose_dim = self.token_dim = self.num_tokens = 0
+        else:
+            PredictAttentionSelector.__init__(self, d_model=64, obj_feat_dim=encode_dim or 128,
+                                              future_pose_dim=num_future_pose_obs - 1 if num_future_pose_obs else 0,
+                                              token_dim=margin_token_dim if margin_index is not None else 0,
+                                              num_tokens=margin_tokens if margin_index is not None else 0)
 
         self.to(device)
         self.num_features = num_features # 1024
@@ -211,6 +223,19 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
         self.margin_token_slice = margin_token_slice(body_width, self.notrain_obs_num, self.num_actions,
                                                      num_features, margin_index, margin_tokens,
                                                      margin_token_dim, margin_scalars)
+        # ESRA-v2 privileged interception block: labels of the auxiliary losses and
+        # critic input; the actor reads it only as the simulation upper bound.
+        self.esra_position = None
+        self.esra_label_channels = None
+        if esra_index is not None:
+            position = body_width + esra_index + self.notrain_obs_num + self.num_actions
+            if (num_features <= 0 or type(esra_width) is not int or esra_width <= 0
+                    or position < 6 or position + esra_width > body_width):
+                raise ValueError("esra_index/width must point inside the teacher state block")
+            self.esra_position = position
+            # Raw channels of the newest frame in the stacked state (utils/esra_ppo.py).
+            start = (self.stacked_history_frames - 1) * self.frame_observations + self.num_features + position
+            self.esra_label_channels = slice(start, start + esra_width)
         # (position, width), removed from the highest position down so that each
         # cut leaves the earlier positions unchanged.
         blocks = []
@@ -220,6 +245,8 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
             blocks.append((self.critic_state_position, critic_state_width))
         if self.margin_token_slice is not None:
             blocks.append((self.margin_token_slice.start, margin_tokens * margin_token_dim))
+        if self.esra_position is not None and not esra.get("privilegedActor", False):
+            blocks.append((self.esra_position, esra_width))
         blocks.sort(reverse=True)
         if any(low + width > high for (high, _), (low, width) in zip(blocks, blocks[1:])):
             raise ValueError("Critic-only observation channels must not overlap")
@@ -230,9 +257,34 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
                                                   nn.ELU(),
                                                   nn.Linear(512, self.encode_dim),) # input : (envs,512), output : (envs,128)
         critic_only_width = sum(width for _, width in self.critic_only_blocks)
-        self.actor_frame_dim = (self.frame_observations - self.num_features + self.encode_dim - self.notrain_obs_num + 6 - critic_only_width
+        # Per frame: GFM output (6) or, with ESRA-v2, nothing; ESRA's readout z
+        # is computed on the newest frame only and appended once after the frames.
+        selector_width = 0 if self.esra_enabled else 6
+        self.actor_frame_dim = (self.frame_observations - self.num_features + self.encode_dim - self.notrain_obs_num + selector_width - critic_only_width
                                 if num_features > 0 else self.frame_observations)
-        self.net = nn.Sequential(nn.Linear(self.actor_frame_dim * actor_history_frames, 512),
+        readout_width = 0
+        self.esra_previous_attention = False  # set by ESRAPPO while it needs L_cons
+        self.esra_last = None
+        object.__setattr__(self, "_esra_scaler", None)  # the agent's preprocessor; not a submodule
+        if self.esra_enabled:
+            from modules.esra import (ESRASelector, esra_geometry_channels, esra_query_channels,
+                                      validate_esra_layout)
+            if num_features <= 0:
+                raise ValueError("ESRA-v2 needs the object features")
+            layout = validate_esra_layout(esra["layout"])
+            if layout["frame_width"] != self.frame_observations:
+                raise ValueError("ESRA-v2 frame layout does not match the observation frame")
+            self.esra_layout = layout
+            query_channels = esra_query_channels(layout)
+            self.esra_selector = ESRASelector(
+                self.encode_dim, len(query_channels), layout["horizons"],
+                num_candidates=layout["num_candidates"], token_dim=esra.get("tokenDim", 32),
+                readout_dim=esra.get("readoutDim", 32), velocity_floor=esra.get("velocityFloor", .15),
+                max_horizon=esra.get("maxHorizon", .9), checkpoint_tokens=esra.get("checkpointTokens", False))
+            self.register_buffer("esra_query_channels", torch.tensor(query_channels), persistent=False)
+            self.esra_geometry_channels = esra_geometry_channels(layout)
+            readout_width = self.esra_selector.readout_dim
+        self.net = nn.Sequential(nn.Linear(self.actor_frame_dim * actor_history_frames + readout_width, 512),
                             nn.ELU(),
                             nn.Linear(512, 256),
                             nn.ELU(),
@@ -252,8 +304,77 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
         else:
             self.log_std_parameter = nn.Parameter(torch.zeros(self.num_actions))
 
+    # ------------------------------------------------------------- ESRA-v2
+    def attach_state_scaler(self, scaler):
+        """The agent's state preprocessor (utils/esra_ppo.py: ESRAStateScaler).
+
+        The ESRA actor recovers the unnormalized geometry from it; it stays a
+        plain reference, outside this model's parameters and checkpoint.
+        """
+        if self.esra_enabled:
+            frames = self.stacked_history_frames
+            channels = torch.tensor([frame * self.frame_observations + channel for frame in range(frames)
+                                     for channel in self.esra_geometry_channels],
+                                    device=scaler.running_mean.device)
+            mask = getattr(scaler, "unclipped_mask", None)
+            if mask is None or not bool(mask[channels].all()):
+                raise ValueError("The ESRA-v2 actor needs ESRAStateScaler with its geometry channels unclipped")
+        object.__setattr__(self, "_esra_scaler", scaler)
+
+    def _esra_frame(self, states, frame, obj_feat):
+        """Selector output for stacked frame `frame` (0 = oldest) of normalized states [B, stacked width]."""
+        scaler = self._esra_scaler
+        if scaler is None:
+            raise RuntimeError("The ESRA-v2 actor needs the agent's state preprocessor (attach_state_scaler)")
+        width, layout = self.frame_observations, self.esra_layout
+        start = frame * width
+        normalized = states[:, start:start + width]
+        raw = scaler.unnormalize(normalized, start)
+        candidates, horizons = layout["num_candidates"], len(layout["horizons"])
+
+        def block(key, size):
+            return raw[:, layout[key]:layout[key] + size]
+
+        return self.esra_selector(
+            obj_feat, block("object_pose", 6), block("future_poses", 6 * horizons).reshape(-1, horizons, 6),
+            raw[:, layout["future_valid"]] > .5,
+            block("grasp_positions", 3 * candidates).reshape(-1, candidates, 3),
+            block("grasp_rotations", 3 * candidates).reshape(-1, candidates, 3),
+            block("ee_position", 3), block("ee_rotation", 6),
+            normalized.index_select(-1, self.esra_query_channels))
+
+    def _compute_esra(self, states, batch_shape):
+        """Actor MLP on the newest frames without a selector output, plus ESRA's z of the newest frame."""
+        frames, width = self.actor_history_frames, self.frame_observations
+        stacked = self.stacked_history_frames
+        actor = states[:, -frames * width:].reshape(-1, width)
+        features_encode = self.feature_encoder(actor[:, :self.num_features])
+        state_block = actor[:, self.num_features:-self.notrain_obs_num - self.num_actions]
+        for position, size in self.critic_only_blocks:
+            state_block = torch.cat((state_block[:, :position], state_block[:, position + size:]), dim=-1)
+        frame_inputs = torch.cat([state_block, actor[:, -self.num_actions:], features_encode], dim=-1)
+        features = features_encode.reshape(-1, frames, self.encode_dim)
+        output = self._esra_frame(states, stacked - 1, features[:, -1])
+        inputs = torch.cat((frame_inputs.reshape(-1, self.actor_frame_dim * frames), output["z"]), dim=-1)
+        actions = self.net(inputs).reshape(*batch_shape, self.num_actions)
+        if self.esra_previous_attention and stacked > 1:
+            # sg(alpha_{t-1}) for L_cons. The reset fill repeats the first raw frame,
+            # so a pair never spans two episodes (that pair's KL is near 0, not exactly
+            # 0: each stacked position has its own normalization statistics).
+            with torch.no_grad():
+                if frames > 1:
+                    previous = features[:, -2].detach()
+                else:
+                    offset = (stacked - 2) * width
+                    previous = self.feature_encoder(states[:, offset:offset + self.num_features])
+                output["previous_attention"] = self._esra_frame(states, stacked - 2, previous)["attention"]
+        self.esra_last = {"attention": output["attention"].detach()}
+        return actions, self.log_std_parameter, {"esra": output}
+
     def compute(self, inputs, role):
         batch_shape = inputs["states"].shape[:-1]
+        if self.esra_enabled:
+            return self._compute_esra(inputs["states"].reshape(-1, inputs["states"].shape[-1]), batch_shape)
         # Each PPO sample contains its own raw frames. Re-encode them with the
         # current shared encoder/GFM, without a mutable model-side history.
         # The stack may hold more (critic) frames; the actor reads its newest ones.
@@ -289,9 +410,11 @@ class Value(DeterministicMixin, Model, PredictAttentionSelector):
                  num_future_pose_obs=0, num_tsil_obs=0, critic_time_index=None, actor_history_frames=1,
                  critic_state_index=None, critic_state_width=0,
                  margin_index=None, margin_tokens=0, margin_token_dim=0, margin_scalars=0,
-                 critic_history_frames=1):
+                 critic_history_frames=1, esra=None, esra_index=None, esra_width=0):
         # The critic-only indices need no handling here: the value MLP consumes
         # the whole state block, including the progress and reward-state channels.
+        # The exception is the ESRA privileged block without esra.privilegedCritic.
+        # The critic keeps the GFM even with the ESRA-v2 actor.
         Model.__init__(self, observation_space, action_space, device)
         self.stacked_history_frames = stacked_history_frames(
             self.num_observations, actor_history_frames, critic_history_frames)
@@ -317,12 +440,22 @@ class Value(DeterministicMixin, Model, PredictAttentionSelector):
         self.margin_token_slice = margin_token_slice(body_width, self.notrain_obs_num, self.num_actions,
                                                      num_features, margin_index, margin_tokens,
                                                      margin_token_dim, margin_scalars)
-        
+        # (position, width) blocks the critic does not read: the ESRA privileged
+        # block unless esra.privilegedCritic (it is present for the labels).
+        self.critic_strip_blocks = ()
+        if esra_index is not None and not (esra or {}).get("privilegedCritic", False):
+            position = body_width + esra_index + self.notrain_obs_num + self.num_actions
+            if (num_features <= 0 or type(esra_width) is not int or esra_width <= 0
+                    or position < 6 or position + esra_width > body_width):
+                raise ValueError("esra_index/width must point inside the teacher state block")
+            self.critic_strip_blocks = ((position, esra_width),)
+        strip_width = sum(width for _, width in self.critic_strip_blocks)
+
         if num_features > 0:
             self.feature_encoder = nn.Sequential(nn.Linear(self.num_features, 512), # input : (envs,1024), output : (envs,512)
                                                   nn.ELU(),
                                                   nn.Linear(512, self.encode_dim),) # input : (envs,512), output : (envs,128)
-        self.critic_frame_dim = (self.frame_observations - self.num_features + self.encode_dim - self.notrain_obs_num + 6
+        self.critic_frame_dim = (self.frame_observations - self.num_features + self.encode_dim - self.notrain_obs_num + 6 - strip_width
                                  if num_features > 0 else self.frame_observations)
         self.net = nn.Sequential(nn.Linear(self.critic_frame_dim * critic_history_frames, 512),
                             nn.ELU(),
@@ -357,6 +490,8 @@ class Value(DeterministicMixin, Model, PredictAttentionSelector):
                                                         pose=cube_local_pos_rpy, future_pose_obs=future_pose_obs,
                                                         tokens=margin_tokens_from(state_block, self.margin_token_slice,
                                                                                   self.num_tokens, self.token_dim))
+            for position, width in self.critic_strip_blocks:
+                state_block = torch.cat((state_block[..., :position], state_block[..., position + width:]), dim=-1)
             frame_inputs = torch.cat([state_block, last_action, features_encode, right_predict_point], dim=-1)
         else:
             frame_inputs = inputs["states"]
@@ -446,6 +581,12 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     if margin_settings["reachModel"]:
         cprint("Main line A margin: model={reachModel} reward={reward} tokens={tokens} "
                "curriculum={curriculum} online={online}".format(**margin_settings), "yellow")
+    # ESRA-v2 (doc/ESRA-v2_具身拦截监督的动态抓取选择_顶会构思方案.md); after the robot,
+    # EKF and margin settings it depends on.
+    esra_settings = apply_esra_config(cfg, args)
+    if esra_settings["enabled"] or esra_settings["privilegedCritic"] or esra_settings["privilegedActor"]:
+        cprint("ESRA-v2: actor={enabled} supervision={supervision} privileged critic={privilegedCritic} "
+               "privileged actor (upper bound)={privilegedActor}".format(**esra_settings), "yellow")
     multi_obj = cfg["env"]["asset"]["asset_multi"]
     if args.object_name is not None:
         if args.object_name not in multi_obj:
@@ -540,6 +681,15 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     cfg_ppo["rewards_shaper"] = None
     cfg_ppo["state_preprocessor"] = RunningStandardScaler
     cfg_ppo["state_preprocessor_kwargs"] = {"size": env.observation_space, "device": device}
+    esra_layout = gfm_kwargs.get("esra", {}).get("layout")
+    if esra_layout is not None:
+        # The ESRA actor un-normalizes its geometry inputs: keep those channels unclipped.
+        from utils.esra_ppo import ESRAStateScaler
+        from modules.esra import esra_geometry_channels, stacked_channels
+        frames = env.observation_space.shape[0] // esra_layout["frame_width"]
+        cfg_ppo["state_preprocessor"] = ESRAStateScaler
+        cfg_ppo["state_preprocessor_kwargs"]["unclipped"] = stacked_channels(
+            esra_geometry_channels(esra_layout), esra_layout["frame_width"], frames)
     cfg_ppo["value_preprocessor"] = RunningStandardScaler
     cfg_ppo["value_preprocessor_kwargs"] = {"size": 1, "device": device}
     cfg_ppo["tsil"] = deepcopy(cfg["env"]["tsil"])
@@ -567,12 +717,20 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         # The actor and its checkpoint keys are unchanged, so evaluation can use plain PPO.
         from utils.hits_ppo import HITSPPO
         agent_class, agent_kwargs = HITSPPO, {"hits_env": env._env}
+    elif esra_settings["enabled"] and not is_eval:
+        # ESRA-v2: PPO plus the auxiliary interception losses and their schedule
+        # (utils/esra_ppo.py); without supervision it trains exactly like PPO.
+        from utils.esra_ppo import ESRAPPO
+        agent_class, agent_kwargs = ESRAPPO, {"esra_env": env._env}
     agent = agent_class(models=models_ppo,
             memory=memory,
             cfg=cfg_ppo,
             observation_space=env.observation_space,
             action_space=env.action_space,
             device=device, **agent_kwargs)
+    if esra_layout is not None:
+        # Evaluation (plain PPO) needs it too; the scaler's statistics load with the checkpoint.
+        models_ppo["policy"].attach_state_scaler(agent._state_preprocessor)
     if cfg["env"]["tsil"]["enabled"]:
         agent.checkpoint_modules["tsil_metadata"] = TemporalCheckpointMetadata(
             experiment_cfg, args, env.observation_space.shape[0], env.tsil_time_reference)
@@ -616,6 +774,9 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
                            'utils/d1_piper_asset.py', 'data/asset/d1_piper_l/d1_piper_l.xml',
                            'data/asset/d1_piper_l/d1_piper_l.urdf',
                            'data/asset/d1_piper_l/ASSET_MANIFEST.json'):
+                wandb.save(source, policy='now')
+        if esra_settings["enabled"] or esra_layout is not None:
+            for source in ('modules/esra.py', 'utils/esra_ppo.py', 'utils/margin_task.py'):
                 wandb.save(source, policy='now')
     if not args.eval:
         if not os.path.exists(os.path.join(args.experiment_dir, args.wandb_name, cfg_file)):

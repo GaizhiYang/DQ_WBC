@@ -465,8 +465,10 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
             self._setup_margin_obs()
         else:
             self.num_margin_obs = 0
+            self.num_esra_obs = 0
         teacher_extra_obs = (self.num_future_pose_obs + self.num_tsil_obs + self.num_critic_time_obs
-                             + self.num_critic_state_obs + self.num_margin_obs)
+                             + self.num_critic_state_obs + self.num_margin_obs
+                             + getattr(self, "num_esra_obs", 0))
         # Student states already exclude both velocities, so their size stays fixed.
         super()._setup_obs_and_action_info(
             removed_dim=9+30*6+2-removed_velocity_dim+teacher_extra_obs,
@@ -488,6 +490,12 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
             -(self.cfg["env"]["numActions"] + 30*6 + self.num_tsil_obs + self.num_future_pose_obs
               + self.num_critic_time_obs + self.num_critic_state_obs + self.num_margin_obs)
             if self.num_margin_obs else None)
+        # ESRA-v2 critic-only privileged block, before the margin block (same reason).
+        esra_width = getattr(self, "num_esra_obs", 0)
+        self.esra_obs_index = (
+            -(self.cfg["env"]["numActions"] + 30*6 + self.num_tsil_obs + self.num_future_pose_obs
+              + self.num_critic_time_obs + self.num_critic_state_obs + self.num_margin_obs + esra_width)
+            if esra_width else None)
 
         
     def _extra_env_settings(self):
@@ -989,7 +997,10 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
                 # Actor-visible margin tokens (EKF-based), placed before the critic-only blocks.
                 margin_obs = (self._margin_observations(env_ids, obs) if getattr(self, "num_margin_obs", 0)
                               else obs.new_empty((len(env_ids), 0)))
-                obs_new = torch.cat([obs[...,:-6],margin_obs,critic_state_obs,critic_time_obs,future_obs,temporal_obs,grasp_predict_world_pos_flat,grasp_predict_world_rpy_flat],dim = -1)
+                # ESRA-v2 privileged interception block (critic-only), before the margin block.
+                esra_obs = (self._esra_observations(env_ids, obs) if getattr(self, "num_esra_obs", 0)
+                            else obs.new_empty((len(env_ids), 0)))
+                obs_new = torch.cat([obs[...,:-6],esra_obs,margin_obs,critic_state_obs,critic_time_obs,future_obs,temporal_obs,grasp_predict_world_pos_flat,grasp_predict_world_rpy_flat],dim = -1)
 
                 self.obs_buf[env_ids] = torch.cat([self.feature_obs[env_ids, :], obs_new, self.action_history_buf[env_ids, -1]], dim=-1) # self.action_history_buf: [num_env,3,9], obs: [num_env, 61]
 

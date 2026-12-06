@@ -13,6 +13,22 @@ and HITS are disabled. R-online (online time-to-reach T plus interception
 shaping, all off by default) is enabled with:
   --reach_model new:mlp --reach_online --margin_reward
 (ablations: --margin_potential slack, --no_margin_keep_tracking, --reach_model analytic).
+6D T (ESRA-v2 doc 4.1, second stage): add --reach_goal pose. T then targets the
+EE pose, its floor adds the turning time, and the interception search (shaping
+and ESRA labels) uses each candidate's TCP rotation, either way about its approach axis.
+
+ESRA-v2 (doc/ESRA-v2_具身拦截监督的动态抓取选择_顶会构思方案.md, all off by default).
+The 2x2 design shares one actor/critic setup; T is learned online in every cell
+so that the privileged critic is the same:
+  common="--esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --esra_privileged_critic"
+  baseline (ESRA, no supervision, no shaping):  $common
+  supervision only:                             $common --esra_supervision
+  shaping only:                                 $common --margin_reward
+  full method:                                  $common --esra_supervision --margin_reward
+  upper bound (simulation only, T in actor):    full method + --esra_privileged_actor
+Loss weights: --esra_aux_weight, --esra_sel_weight, --esra_tau_weight,
+--esra_pos_weight, --esra_cons_weight (0 removes a term); --esra_gate_mae.
+If the PPO update runs out of GPU memory, add --esra_checkpoint_tokens.
 
 Environment overrides:
   PYTHON_BIN       Python from the activated dqwbc environment (default: python)
@@ -30,6 +46,7 @@ Examples:
   bash DQ_high-level/train_teacher_d1_piper_ekf.sh --dry-run --no-wandb
   NUM_ENVS=4 RUN_NAME=d1_smoke bash DQ_high-level/train_teacher_d1_piper_ekf.sh --no-wandb --motion_level Level00 --stop_after 24
   SEED=44 RUN_NAME=ronline_d1piper_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --reach_model new:mlp --reach_online --margin_reward
+  SEED=44 RUN_NAME=esra_full_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --esra_privileged_critic --esra_supervision --margin_reward
 EOF
 }
 
@@ -48,7 +65,7 @@ done
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd -- "$script_dir"
 python_bin="${PYTHON_BIN:-python}"
-seed="${SEED:-43}"
+seed="${SEED:-44}"
 rl_device="${RL_DEVICE:-cuda:0}"
 run_name="${RUN_NAME:-d1_piper_ekf_seed${seed}_$(TZ=Asia/Shanghai date +%Y%m%d_%H%M%S)}"
 
@@ -74,7 +91,8 @@ if "$use_wandb"; then
 fi
 cmd+=("${teacher_args[@]}")
 # These define the supported D1 port even with a custom configuration.
-# R-online flags (--reach_model, --reach_online, --margin_reward) pass through.
+# R-online flags (--reach_model, --reach_online, --margin_reward) and the ESRA-v2
+# flags (--esra*, with --future_pose_horizons overriding the default above) pass through.
 cmd+=(--robot_profile d1_piper_l --sgs_mode disabled --no_tsil --future_pose_obs
       --no_margin_tokens --margin_curriculum disabled --hits off)
 
