@@ -19,9 +19,9 @@ all or a list uses DQ_teacher/d1-piper-pick-multi-ekf. TensorBoard then shows
 Resume a run with the same OBJECTS; record videos per object with
 play_teacher_sgs_ekf.sh --task-mode saved --object_name <object>.
 Without method flags this trains the EKF teacher with ordinary PPO. The DQ-Net
-baseline for comparisons is train_teacher_d1_piper_baseline.sh (velocity
-observations, no EKF forecasts, no critic progress input, every method off).
---velocity_obs keeps the velocity observations here too (default: removed).
+baseline for comparisons is train_teacher_d1_piper_baseline.sh (one frame, no
+velocity observations, no EKF forecasts, no critic progress input, every method
+off). --velocity_obs keeps the velocity observations, here and there (default: removed).
 SGS, TSIL, margin tokens, the margin curriculum
 and HITS are disabled. R-online (online time-to-reach T plus interception
 shaping, all off by default) is enabled with:

@@ -28,8 +28,11 @@ ESRA 多物体（30 种；OBJECTS 也可以写逗号分隔的子集，如 OBJECT
 OBJECTS=all SEED=44 RUN_NAME=esra_full_6d_multi30_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal pose --esra_privileged_critic --esra_supervision --margin_reward
 
 
-DQ-Net 教师 baseline（速度观测开、无 EKF、无 critic 时间输入、R-online/ESRA 全关，其余设置与上面的脚本相同；上面那条 baseline 带 EKF、没有速度观测，不是 DQ-Net 教师；输出目录 DQ_teacher/d1-piper-pick-sugar-box-dqnet）
+DQ-Net 教师 baseline（默认单帧、无速度观测，对应论文的 DQ-Net w/o vel.；无 EKF、无 critic 时间输入、R-online/ESRA 全关，其余设置与上面的脚本相同；上面那条 baseline 是 4+4 帧、带 EKF 和 critic 时间输入的 EKF 教师，不是 DQ-Net 教师；输出目录 DQ_teacher/d1-piper-pick-sugar-box-dqnet）
 SEED=44 RUN_NAME=dqnet_d1piper_s44 bash DQ_high-level/train_teacher_d1_piper_baseline.sh
+
+DQ-Net 教师 baseline 加速度观测（论文完整 DQ-Net 教师的输入）
+SEED=44 RUN_NAME=dqnet_vel_d1piper_s44 bash DQ_high-level/train_teacher_d1_piper_baseline.sh --velocity_obs
 
 DQ-Net 教师 baseline 多物体（输出目录 DQ_teacher/d1-piper-pick-multi-dqnet）
 OBJECTS=all SEED=44 RUN_NAME=dqnet_multi30_s44 bash DQ_high-level/train_teacher_d1_piper_baseline.sh

@@ -1,9 +1,11 @@
 """CPU checks for the DQ-Net teacher baseline on D1 + Piper-L (train_teacher_d1_piper_baseline.sh).
 
-The baseline must differ from train_teacher_d1_piper_ekf.sh only in what the
-teacher observes (velocity observations on, EKF forecasts off, critic progress
-input off) and in the methods switched off, so the two launchers make a
-controlled comparison. Isaac Gym itself is not needed.
+By default the baseline is the paper's teacher with one frame and no velocity
+observations (its "DQ-Net w/o vel." variant); --velocity_obs adds them. It must
+differ from train_teacher_d1_piper_ekf.sh only in what the teacher observes (one
+history frame, EKF forecasts off, critic progress input off) and in the methods
+switched off, so the two launchers make a controlled comparison. Isaac Gym
+itself is not needed.
 """
 
 import ast
@@ -29,8 +31,11 @@ BASELINE = ROOT / "train_teacher_d1_piper_baseline.sh"
 METHOD = ROOT / "train_teacher_d1_piper_ekf.sh"
 FEATURES, ACTIONS, CANDIDATE_OBS = 1024, 9, 180
 ROBOT = 74  # D1 _compute_robot_obs (rotation6d) without the velocities and the world pose
-BASELINE_FRAME = FEATURES + ROBOT + 5 + CANDIDATE_OBS + ACTIONS  # velocities, no EKF, no time channel
+BASELINE_FRAME = FEATURES + ROBOT + CANDIDATE_OBS + ACTIONS  # no velocities, no EKF, no time channel
+VELOCITY_FRAME = BASELINE_FRAME + 5  # --velocity_obs: robot linear velocity 3 + object relative planar 2
 EKF_FRAME = FEATURES + ROBOT + 1 + 13 + CANDIDATE_OBS + ACTIONS  # time channel, 2 EKF poses + validity
+TEACHER_INPUTS = {"env.criticTimeObs", "env.posePrediction.enabled"}
+FRAMES = {"env.actorHistoryFrames", "env.criticHistoryFrames"}
 
 
 def dry_run(script, *argv, **environment):
@@ -87,7 +92,7 @@ def differing_keys(left, right):
 
 
 class BaselineLauncherTests(unittest.TestCase):
-    def test_defaults_are_the_dqnet_teacher_inputs_with_every_method_off(self):
+    def test_defaults_are_one_frame_without_velocities_and_every_method_off(self):
         args = launcher_args(BASELINE)
         self.assertEqual((args.object_name, args.experiment_dir, args.wandb_name),
                          ("sugar_box", "DQ_teacher/d1-piper-pick-sugar-box-dqnet", "run"))
@@ -95,8 +100,9 @@ class BaselineLauncherTests(unittest.TestCase):
                          (8192, 120000, 44, "Level03"))
         self.assertEqual((args.robot_profile, args.action_scaling, args.success_mode, args.sgs_mode, args.hits),
                          ("d1_piper_l", "normalized", "hold", "disabled", "off"))
-        self.assertTrue(args.velocity_obs)
-        self.assertFalse(args.no_velocity_obs)
+        self.assertEqual((args.actor_history_frames, args.critic_history_frames), (1, 1))
+        self.assertTrue(args.no_velocity_obs)
+        self.assertFalse(args.velocity_obs)
         for name in ("future_pose_obs", "critic_time_obs", "critic_reward_state", "reach_online",
                      "margin_reward", "margin_tokens", "esra", "esra_supervision",
                      "esra_privileged_critic", "esra_privileged_actor"):
@@ -105,12 +111,12 @@ class BaselineLauncherTests(unittest.TestCase):
         self.assertEqual(args.reach_model, "")
         env = resolved_config(args)["env"]
         self.assertEqual((env["noVelocityObs"], env["criticTimeObs"], env["criticRewardStateObs"]),
-                         (False, False, False))
+                         (True, False, False))
         self.assertFalse(env["posePrediction"]["enabled"])
         self.assertEqual((env["margin"]["reachModel"], env["margin"]["online"], env["margin"]["reward"]),
                          ("", False, False))
         self.assertFalse(env["esra"]["enabled"] or env["esra"]["supervision"] or env["esra"]["privilegedCritic"])
-        self.assertEqual((env["actorHistoryFrames"], env["criticHistoryFrames"]), (4, 4))
+        self.assertEqual((env["actorHistoryFrames"], env["criticHistoryFrames"]), (1, 1))
 
     def test_only_the_teacher_inputs_differ_from_the_method_launcher(self):
         for objects in ("sugar_box", "all"):
@@ -118,20 +124,29 @@ class BaselineLauncherTests(unittest.TestCase):
                 baseline = launcher_args(BASELINE, OBJECTS=objects)
                 method = launcher_args(METHOD, OBJECTS=objects)
                 self.assertEqual(differing_keys(resolved_config(method), resolved_config(baseline)),
-                                 {"env.noVelocityObs", "env.criticTimeObs", "env.posePrediction.enabled"})
+                                 TEACHER_INPUTS | FRAMES)
                 for name in ("cfg_file", "object_name", "num_envs", "timesteps", "seed", "motion_level",
                              "roboinfo", "small_value_set_zero", "rand_control", "action_scaling",
-                             "success_mode", "robot_profile", "headless", "task"):
+                             "success_mode", "robot_profile", "headless", "task", "no_velocity_obs"):
                     self.assertEqual(getattr(baseline, name), getattr(method, name), name)
                 self.assertTrue(baseline.experiment_dir.endswith("-dqnet"))
                 self.assertTrue(method.experiment_dir.endswith("-ekf"))
+        # The variants: velocities on one or both sides, and the method's frames for the baseline.
+        for baseline_argv, method_argv, expected in (
+                (("--velocity_obs",), (), TEACHER_INPUTS | FRAMES | {"env.noVelocityObs"}),
+                (("--velocity_obs",), ("--velocity_obs",), TEACHER_INPUTS | FRAMES),
+                (("--actor_history_frames", "4", "--critic_history_frames", "4"), (), TEACHER_INPUTS)):
+            with self.subTest(baseline=baseline_argv, method=method_argv):
+                self.assertEqual(differing_keys(resolved_config(launcher_args(METHOD, *method_argv)),
+                                                resolved_config(launcher_args(BASELINE, *baseline_argv))),
+                                 expected)
 
     def test_methods_and_other_inputs_are_rejected(self):
         for argv in (("--esra",), ("--esra_supervision",), ("--reach_model", "new:mlp"), ("--reach_online",),
                      ("--reach_goal=pose",), ("--margin_reward",), ("--no_margin_keep_tracking",),
                      ("--hits", "replay"), ("--future_pose_obs",), ("--future_pose_horizons", "0.3"),
                      ("--ekf_q_scale", "1"), ("--critic_time_obs",), ("--critic_reward_state",),
-                     ("--no_velocity_obs",), ("--sgs_mode", "sgs"), ("--tsil",)):
+                     ("--sgs_mode", "sgs"), ("--tsil",)):
             with self.subTest(argv=argv):
                 result = dry_run(BASELINE, *argv)
                 self.assertEqual(result.returncode, 2)
@@ -143,17 +158,19 @@ class BaselineLauncherTests(unittest.TestCase):
         self.assertEqual((args.object_name, args.experiment_dir, args.num_envs, args.seed),
                          ("all", "DQ_teacher/d1-piper-pick-multi-dqnet", 60, 45))
         self.assertEqual(len(resolved_config(args)["env"]["asset"]["asset_multi"]), 30)
-        args = launcher_args(BASELINE, "--object_name", "mug", "--actor_history_frames", "1",
-                             "--critic_history_frames", "1", EXPERIMENT_DIR="DQ_teacher/custom")
+        # Frame counts given as teacher arguments come after the default single frame.
+        args = launcher_args(BASELINE, "--object_name", "mug", "--actor_history_frames", "4",
+                             "--critic_history_frames", "4", EXPERIMENT_DIR="DQ_teacher/custom")
         self.assertEqual((args.object_name, args.experiment_dir), ("mug", "DQ_teacher/custom"))
         env = resolved_config(args)["env"]
-        self.assertEqual((env["actorHistoryFrames"], env["criticHistoryFrames"]), (1, 1))
+        self.assertEqual((env["actorHistoryFrames"], env["criticHistoryFrames"]), (4, 4))
         self.assertEqual(dry_run(BASELINE, "--object_name").returncode, 2)
 
-    def test_a_custom_yaml_cannot_switch_the_methods_back_on(self):
+    def test_a_custom_yaml_cannot_change_the_inputs_or_switch_the_methods_on(self):
         cfg = yaml.safe_load((ROOT / "data/cfg/DQ_teacher_d1_piper.yaml").read_text())
         env = cfg["env"]
-        env.update(noVelocityObs=True, criticTimeObs=True, criticRewardStateObs=True)
+        env.update(noVelocityObs=False, criticTimeObs=True, criticRewardStateObs=True,
+                   actorHistoryFrames=4, criticHistoryFrames=4)
         env["posePrediction"]["enabled"] = True
         env["margin"].update(reachModel="new:mlp", online=True, reward=True)
         env["esra"].update(enabled=True, supervision=True, privilegedCritic=True)
@@ -162,7 +179,8 @@ class BaselineLauncherTests(unittest.TestCase):
             path.write_text(yaml.safe_dump(cfg, sort_keys=False))
             resolved = resolved_config(launcher_args(BASELINE, "--cfg_file", str(path)))["env"]
         self.assertEqual((resolved["noVelocityObs"], resolved["criticTimeObs"], resolved["criticRewardStateObs"]),
-                         (False, False, False))
+                         (True, False, False))
+        self.assertEqual((resolved["actorHistoryFrames"], resolved["criticHistoryFrames"]), (1, 1))
         self.assertFalse(resolved["posePrediction"]["enabled"])
         self.assertEqual((resolved["margin"]["reachModel"], resolved["margin"]["online"],
                           resolved["margin"]["reward"]), ("", False, False))
@@ -182,34 +200,47 @@ class VelocityFlagTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "contradict"):
             config.apply_velocity_obs_config({"env": {}}, config.get_params(["--velocity_obs", "--no_velocity_obs"]))
 
-    def test_method_launcher_removes_velocities_unless_asked_to_keep_them(self):
-        args = launcher_args(METHOD)
-        self.assertTrue(args.no_velocity_obs and not args.velocity_obs)
-        self.assertTrue(resolved_config(args)["env"]["noVelocityObs"])
-        args = launcher_args(METHOD, "--velocity_obs")
-        self.assertTrue(args.velocity_obs and not args.no_velocity_obs)
-        self.assertFalse(resolved_config(args)["env"]["noVelocityObs"])
+    def test_both_launchers_remove_velocities_unless_asked_to_keep_them(self):
+        for script in (METHOD, BASELINE):
+            with self.subTest(script=script.name):
+                args = launcher_args(script)
+                self.assertTrue(args.no_velocity_obs and not args.velocity_obs)
+                self.assertTrue(resolved_config(args)["env"]["noVelocityObs"])
+                args = launcher_args(script, "--velocity_obs")
+                self.assertTrue(args.velocity_obs and not args.no_velocity_obs)
+                self.assertFalse(resolved_config(args)["env"]["noVelocityObs"])
+                # An explicit --no_velocity_obs repeats the default; with --velocity_obs it contradicts.
+                self.assertTrue(resolved_config(launcher_args(script, "--no_velocity_obs"))["env"]["noVelocityObs"])
+                with self.assertRaisesRegex(ValueError, "contradict"):
+                    resolved_config(launcher_args(script, "--velocity_obs", "--no_velocity_obs"))
 
-    def test_evaluation_restores_the_runs_velocity_choice(self):
+    def test_evaluation_restores_the_runs_velocity_and_frame_choices(self):
         path = ROOT / "train_multistate_DQ_teacher.py"
         node = next(node for node in ast.parse(path.read_text()).body
                     if isinstance(node, ast.FunctionDef) and node.name == "restore_eval_arguments")
         namespace = {"Path": Path, "json": json, "saved_history_frames": config.saved_history_frames}
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), namespace)
-        with tempfile.TemporaryDirectory() as directory:
-            run = Path(directory)
-            (run / "checkpoints").mkdir()
-            checkpoint = run / "checkpoints/agent_24.pt"
-            checkpoint.touch()
-            (run / "teacher_run.json").write_text(json.dumps({"arguments": {
-                "velocity_obs": True, "no_velocity_obs": False, "critic_time_obs": False,
-                "actor_history_frames": 4, "critic_history_frames": 4}}))
-            # Evaluating through the method launcher's flags still replays the run's inputs.
-            args = config.get_params(["--checkpoint", str(checkpoint), "--no_velocity_obs", "--critic_time_obs"])
-            namespace["restore_eval_arguments"](args)
-        self.assertEqual((args.velocity_obs, args.no_velocity_obs, args.critic_time_obs), (True, False, False))
-        cfg = {"env": {"noVelocityObs": True}}
-        self.assertTrue(config.apply_velocity_obs_config(cfg, args))
+        # A --velocity_obs run with the method's frames, then a default baseline run;
+        # the evaluation flags contradict each run and are replaced by its own.
+        for velocity, frames, evaluation_flags in (
+                (True, 4, ["--no_velocity_obs", "--critic_time_obs"]),
+                (False, 1, ["--velocity_obs", "--critic_time_obs",
+                            "--actor_history_frames", "4", "--critic_history_frames", "4"])):
+            with self.subTest(velocity=velocity, frames=frames), tempfile.TemporaryDirectory() as directory:
+                run = Path(directory)
+                (run / "checkpoints").mkdir()
+                checkpoint = run / "checkpoints/agent_24.pt"
+                checkpoint.touch()
+                (run / "teacher_run.json").write_text(json.dumps({"arguments": {
+                    "velocity_obs": velocity, "no_velocity_obs": not velocity, "critic_time_obs": False,
+                    "actor_history_frames": frames, "critic_history_frames": frames}}))
+                args = config.get_params(["--checkpoint", str(checkpoint), *evaluation_flags])
+                namespace["restore_eval_arguments"](args)
+                self.assertEqual((args.velocity_obs, args.no_velocity_obs, args.critic_time_obs),
+                                 (velocity, not velocity, False))
+                self.assertEqual((args.actor_history_frames, args.critic_history_frames), (frames, frames))
+                cfg = {"env": {"noVelocityObs": True}}
+                self.assertEqual(config.apply_velocity_obs_config(cfg, args), velocity)
 
 
 def observation_size_classes():
@@ -245,10 +276,12 @@ class BaselineObservationLayoutTests(unittest.TestCase):
         return env
 
     def test_environment_bookkeeping_matches_the_baseline_frame(self):
-        baseline = self.frame_width(resolved_config(launcher_args(BASELINE)))
-        self.assertEqual(baseline.cfg["env"]["numObservations"], BASELINE_FRAME)
-        self.assertEqual((baseline.num_velocity_obs, baseline.num_future_pose_obs), (5, 0))
-        self.assertIsNone(baseline.critic_time_obs_index)
+        for argv, width, velocities in (((), BASELINE_FRAME, 0), (("--velocity_obs",), VELOCITY_FRAME, 5)):
+            with self.subTest(argv=argv):
+                baseline = self.frame_width(resolved_config(launcher_args(BASELINE, *argv)))
+                self.assertEqual(baseline.cfg["env"]["numObservations"], width)
+                self.assertEqual((baseline.num_velocity_obs, baseline.num_future_pose_obs), (velocities, 0))
+                self.assertIsNone(baseline.critic_time_obs_index)
         method = self.frame_width(resolved_config(launcher_args(METHOD)))
         self.assertEqual(method.cfg["env"]["numObservations"], EKF_FRAME)
 
@@ -274,23 +307,26 @@ class BaselineObservationLayoutTests(unittest.TestCase):
         env.num_velocity_obs = 0
         self.assertEqual(D1_METHODS["_compute_robot_obs"](env, torch.arange(count)).shape, (count, ROBOT + 6))
 
-    def test_gfm_actor_and_critic_accept_the_baseline_layout(self):
+    def test_gfm_actor_and_critic_accept_the_baseline_layouts(self):
         torch.manual_seed(0)
-        frames, batch = 4, 5
-        kwargs = dict(num_future_pose_obs=0, actor_history_frames=frames, critic_history_frames=frames)
-        policy = Policy(frames * BASELINE_FRAME, ACTIONS, "cpu", FEATURES, 128, None, None, None,
-                        action_scaling="normalized", **kwargs)
-        critic = Value(frames * BASELINE_FRAME, ACTIONS, "cpu", FEATURES, 128, None, None, None, **kwargs)
-        # DQ-Net's GFM query: object features (128) and the current object pose (6), Linear(134 -> 64).
-        self.assertEqual((policy.query_proj.in_features, policy.query_proj.out_features), (134, 64))
-        # Per frame: the state without features and candidates, encoded features, the GFM output.
-        actor_frame = BASELINE_FRAME - FEATURES - CANDIDATE_OBS + 128 + 6
-        self.assertEqual(policy.net[0].in_features, frames * actor_frame)
-        states = torch.randn(batch, frames * BASELINE_FRAME)
-        actions, _, _ = policy.compute({"states": states}, role="policy")
-        values, _ = critic.compute({"states": states}, role="value")
-        self.assertEqual((tuple(actions.shape), tuple(values.shape)), ((batch, ACTIONS), (batch, 1)))
-        self.assertTrue(torch.isfinite(actions).all() and torch.isfinite(values).all())
+        batch = 5
+        # The default, --velocity_obs, and the method's 4 frames.
+        for frames, width in ((1, BASELINE_FRAME), (1, VELOCITY_FRAME), (4, BASELINE_FRAME)):
+            with self.subTest(frames=frames, width=width):
+                kwargs = dict(num_future_pose_obs=0, actor_history_frames=frames, critic_history_frames=frames)
+                policy = Policy(frames * width, ACTIONS, "cpu", FEATURES, 128, None, None, None,
+                                action_scaling="normalized", **kwargs)
+                critic = Value(frames * width, ACTIONS, "cpu", FEATURES, 128, None, None, None, **kwargs)
+                # DQ-Net's GFM query: object features (128) and the current object pose (6), Linear(134 -> 64).
+                self.assertEqual((policy.query_proj.in_features, policy.query_proj.out_features), (134, 64))
+                # Per frame: the state without features and candidates, encoded features, the GFM output.
+                actor_frame = width - FEATURES - CANDIDATE_OBS + 128 + 6
+                self.assertEqual(policy.net[0].in_features, frames * actor_frame)
+                states = torch.randn(batch, frames * width)
+                actions, _, _ = policy.compute({"states": states}, role="policy")
+                values, _ = critic.compute({"states": states}, role="value")
+                self.assertEqual((tuple(actions.shape), tuple(values.shape)), ((batch, ACTIONS), (batch, 1)))
+                self.assertTrue(torch.isfinite(actions).all() and torch.isfinite(values).all())
 
 
 if __name__ == "__main__":
