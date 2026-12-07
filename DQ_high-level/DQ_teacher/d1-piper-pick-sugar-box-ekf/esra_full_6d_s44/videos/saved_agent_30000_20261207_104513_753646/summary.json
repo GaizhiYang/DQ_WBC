@@ -1,0 +1,61 @@
+{
+  "checkpoint": "/home/hehui/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-sugar-box-ekf/esra_full_6d_s44/checkpoints/agent_30000.pt",
+  "task": "saved",
+  "task_level": "Level03",
+  "start_distance_range": [
+    2.0,
+    2.0
+  ],
+  "robot_profile": "d1_piper_l",
+  "sampler_mode": "disabled",
+  "success_mode": "hold",
+  "hold_steps": 10,
+  "deterministic_policy": true,
+  "action_scaling": "normalized",
+  "fps": 25,
+  "terminal_still_seconds": 1.0,
+  "episodes": [
+    {
+      "episode": 1,
+      "seed": 44,
+      "success": true,
+      "ever_lifted": true,
+      "status": "SUCCESS",
+      "control_steps": 26,
+      "minimum_ee_object_distance_m": 0.029861722141504288,
+      "maximum_object_lift_m": 0.6136752367019653,
+      "simulation_seconds": 3.8599999137222767,
+      "video": "episode_001.mp4",
+      "video_frames": 122
+    },
+    {
+      "episode": 2,
+      "seed": 45,
+      "success": true,
+      "ever_lifted": true,
+      "status": "SUCCESS",
+      "control_steps": 27,
+      "minimum_ee_object_distance_m": 0.03392050042748451,
+      "maximum_object_lift_m": 0.606902003288269,
+      "simulation_seconds": 4.0799999088048935,
+      "video": "episode_002.mp4",
+      "video_frames": 128
+    },
+    {
+      "episode": 3,
+      "seed": 46,
+      "success": true,
+      "ever_lifted": true,
+      "status": "SUCCESS",
+      "control_steps": 26,
+      "minimum_ee_object_distance_m": 0.026804890483617783,
+      "maximum_object_lift_m": 0.5898746848106384,
+      "simulation_seconds": 3.8399999141693115,
+      "video": "episode_003.mp4",
+      "video_frames": 122
+    }
+  ],
+  "completed_episodes": 3,
+  "successes": 3,
+  "success_rate": 1.0
+}
