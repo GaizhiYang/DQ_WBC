@@ -145,7 +145,9 @@ class InterceptionMarginMixin:
                 self.margin_model, num, device, window=settings["window"],
                 max_steps=settings["maxPairSteps"], batch_size=settings["onlineBatch"],
                 learning_rate=settings["onlineLearningRate"], expectile=settings["expectile"],
-                ema_decay=settings["onlineEmaDecay"], seed=self.cfg.get("seed", 43))
+                ema_decay=settings["onlineEmaDecay"], seed=self.cfg.get("seed", 43),
+                # Hold out whole object groups (env i gets object i % N).
+                validation_group=len(getattr(self, "obj_list", ())) or 1)
         self.margin_online_updates = 0
         self.margin_freeze_step = settings["onlineFreezeFraction"] * self.total_timesteps
 

@@ -6,12 +6,14 @@ From any directory, after conda activate dqwbc:
   bash DQ_high-level/play_teacher_sgs_ekf.sh --checkpoint best --episodes 3
   bash DQ_high-level/play_teacher_sgs_ekf.sh --checkpoint 85000 --viewer
   bash DQ_high-level/play_teacher_sgs_ekf.sh --run_dir PATH --task-mode saved
+  bash DQ_high-level/play_teacher_sgs_ekf.sh --run_dir PATH --task-mode saved --object_name mug
 
 full_task is the original Level02 task: ordinary resets at 2 m, no SGS bank
 sampling, and the training hold-success rule. Saved YAML/teacher_run.json,
 policy, observation scaler and online reach learner are restored together.
 Use --task-mode saved to retain the run's task level and start configuration,
-including D1/Piper Level03 experiments.
+including D1/Piper Level03 experiments. A multi-object run records one object
+per call (--object_name, default sugar_box; full_task supports only sugar_box).
 """
 
 import argparse
@@ -57,6 +59,8 @@ def build_parser():
     parser.add_argument("--checkpoint", default="latest", help="latest (default), best, step number, filename, or checkpoint path")
     parser.add_argument("--task-mode", choices=("full_task", "saved"), default="full_task",
                         help="full_task: legacy Level02 evaluation; saved: retain the run's task configuration")
+    parser.add_argument("--object_name", default="sugar_box",
+                        help="Object to record; it must be among the run's training objects (default: sugar_box)")
     parser.add_argument("--episodes", type=int, default=5, help="Number of complete episodes (default: 5)")
     parser.add_argument("--seed", type=int, default=43, help="Each episode uses seed + episode index (default: 43)")
     parser.add_argument("--device", default="cuda:0", help="Policy, simulation and rendering GPU (default: cuda:0)")
@@ -158,7 +162,7 @@ def record(args, planned_timesteps):
     from skrl.utils import set_seed
 
     teacher_argv = ["--checkpoint", str(args.checkpoint), "--task", "B1Z1PickMulti",
-                    "--object_name", "sugar_box", "--num_envs", "1",
+                    "--object_name", args.object_name, "--num_envs", "1",
                     "--eval_episodes", str(args.episodes), "--seed", str(args.seed),
                     "--timesteps", str(planned_timesteps),
                     "--rl_device", args.device, "--sim_device", args.device,
@@ -170,7 +174,8 @@ def record(args, planned_timesteps):
     env, agent = trainer.env, trainer.agents
     raw = env._env
     video = None
-    summary = {"checkpoint": str(args.checkpoint), "task": args.task_mode, "task_level": raw.table_level,
+    summary = {"checkpoint": str(args.checkpoint), "task": args.task_mode, "object_name": raw.obj_list[0],
+               "task_level": raw.table_level,
                "start_distance_range": raw.robot_start_distance_range,
                "robot_profile": raw.cfg['env'].get('robotProfile', 'b1z1'),
                "sampler_mode": "disabled", "success_mode": "hold",
@@ -262,16 +267,24 @@ def main(argv=None):
         config_path = args.run_dir / Path(metadata.get("config_file", "DQ_teacher.yaml")).name
         if not config_path.is_file():
             raise ValueError("Saved teacher configuration not found: {}".format(config_path))
+        import yaml
+        saved_objects = yaml.safe_load(config_path.read_text())["env"]["asset"]["asset_multi"]
+        if args.object_name not in saved_objects:
+            # One environment records one object; the run's YAML lists what it trained on.
+            raise ValueError("--object_name {!r} is not one of the run's objects: {}".format(
+                args.object_name, ", ".join(saved_objects)))
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if args.output_dir is None:
         stamp = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d_%H%M%S_%f")
-        args.output_dir = args.run_dir / "videos" / "{}_{}_{}".format(args.task_mode, args.checkpoint.stem, stamp)
+        # Other objects of a multi-object run get their own name prefix.
+        label = args.task_mode if args.object_name == "sugar_box" else "{}_{}".format(args.task_mode, args.object_name)
+        args.output_dir = args.run_dir / "videos" / "{}_{}_{}".format(label, args.checkpoint.stem, stamp)
     args.output_dir = args.output_dir.expanduser().resolve()
     task_description = ("full_task (Level02, 2 m, hold success)" if args.task_mode == "full_task"
                         else "saved task level and start configuration")
-    print("Checkpoint: {}\nSaved config: {}\nTask: {}\nOutput: {}".format(
-        args.checkpoint, config_path, task_description, args.output_dir), flush=True)
+    print("Checkpoint: {}\nSaved config: {}\nTask: {}\nObject: {}\nOutput: {}".format(
+        args.checkpoint, config_path, task_description, args.object_name, args.output_dir), flush=True)
     if args.dry_run:
         return
     args.output_dir.mkdir(parents=True, exist_ok=False)

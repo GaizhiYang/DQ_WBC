@@ -368,6 +368,33 @@ def copy_cfg(file_path, target_path, cfg=None):
     subprocess.run(["cp", file_path, target_path])
 
 
+def select_objects(asset_multi, spec=None):
+    """The env.asset.asset_multi entries that --object_name selects.
+
+    spec: None or "all" (every listed object, in YAML order), one name, or a
+    comma-separated list (kept in the given order, repeats dropped). Environment
+    i gets object i % len(selection); grasp predictions follow the same order
+    through each object's dict_idx, so two entries must not share one.
+    """
+    if not asset_multi:
+        raise ValueError("env.asset.asset_multi lists no objects")
+    if spec is None or spec.strip() == "all":
+        names = list(asset_multi)
+    else:
+        names = list(dict.fromkeys(name.strip() for name in spec.split(",") if name.strip()))
+        if not names:
+            raise ValueError("--object_name needs an object name, a comma-separated list, or all")
+        unknown = [name for name in names if name not in asset_multi]
+        if unknown:
+            raise ValueError(f"Unknown --object_name {', '.join(map(repr, unknown))}. "
+                             f"Available objects: {', '.join(asset_multi)}")
+    selected = {name: asset_multi[name] for name in names}
+    indices = [entry["dict_idx"] for entry in selected.values()]
+    if len(set(indices)) != len(indices):
+        raise ValueError(f"Selected objects share a dict_idx (grasp prediction file): {indices}")
+    return selected
+
+
 def apply_pose_prediction_config(cfg, args):
     """Apply only explicit CLI overrides, preserving saved experiment settings."""
     settings = cfg["env"].setdefault("posePrediction", {})
@@ -1134,7 +1161,8 @@ def get_parser():
     parser.add_argument("--num_envs", type=int, default=None,
                         help="Number of environments to create. Overrides the config value.")
     parser.add_argument("--object_name", type=str, default=None,
-                        help="Train/evaluate DQ_teacher or DQ_stu on one object from env.asset.asset_multi (e.g. sugar_box).")
+                        help="Objects of env.asset.asset_multi to train/evaluate DQ_teacher or DQ_stu on: one name "
+                             "(e.g. sugar_box), a comma-separated list, or all. Default: every listed object.")
     
     return parser
 

@@ -233,7 +233,7 @@ def get_predict_point(camera_6p_info=None, cube_predict_info_path=None, cube_roo
 
 def get_trainer(is_eval=False):
     from utils.config import (load_cfg, get_params, copy_cfg, apply_pose_prediction_config,
-                              restore_student_teacher_observation_config)
+                              restore_student_teacher_observation_config, select_objects)
     
     args = get_params()
     set_seed(args.seed)
@@ -284,12 +284,8 @@ def get_trainer(is_eval=False):
     if args.no_velocity_obs:
         cfg["env"]["noVelocityObs"] = True
     cprint(f"Using config file: {os.path.realpath(file_path)}", "red")
-    multi_obj = cfg["env"]["asset"]["asset_multi"]
-    if args.object_name is not None:
-        if args.object_name not in multi_obj:
-            raise ValueError(f"Unknown --object_name {args.object_name!r}. Available objects: {', '.join(multi_obj)}")
-        multi_obj = {args.object_name: multi_obj[args.object_name]}
-        cfg["env"]["asset"]["asset_multi"] = multi_obj
+    multi_obj = select_objects(cfg["env"]["asset"]["asset_multi"], args.object_name)
+    cfg["env"]["asset"]["asset_multi"] = multi_obj
     object_indices = [obj["dict_idx"] for obj in multi_obj.values()]
     cprint(f"Using {len(multi_obj)} object asset(s): {', '.join(multi_obj)}", "yellow")
     cfg['env']['wandb'] = args.wandb

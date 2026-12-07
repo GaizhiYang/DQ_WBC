@@ -593,19 +593,25 @@ class ReachLearner:
 
     `model` takes gradient steps with its own optimizer; `target` is an EMA
     copy that the environment queries for rewards, tokens and the curriculum.
-    Environments with id % validation_every == 0 never enter training, so
-    `validate` reports held-out error (gate D2).
+    Environments with (id // validation_group) % validation_every == 0 never
+    enter training, so `validate` reports held-out error (gate D2).
+    validation_group is the number of objects: environment i gets object i % N,
+    so holding out whole groups of N consecutive ids keeps every object in both
+    splits. With N = 10 or 30, plain id % 10 would hold out every environment
+    of a few objects and validate on those objects only. N = 1 is id % 10.
     """
 
     def __init__(self, model, num_envs, device, window=48, max_steps=32, batch_size=8192,
                  learning_rate=3e-4, expectile=0.1, ema_decay=0.99, validation_every=10,
-                 normalizer_updates=200, seed=0):
+                 normalizer_updates=200, seed=0, validation_group=1):
         if not model.learned:
             raise ValueError("the analytic reach model has nothing to learn")
         if not 0 < expectile < 1 or not 0 <= ema_decay < 1:
             raise ValueError("expectile must be in (0, 1) and ema_decay in [0, 1)")
         if type(max_steps) is not int or not 1 <= max_steps < window:
             raise ValueError("max_steps must be an integer in [1, window)")
+        if type(validation_group) is not int or validation_group < 1:
+            raise ValueError("validation_group must be a positive integer (the number of objects)")
         self.device = torch.device(device)
         self.model = model.to(self.device).train()
         self.target = copy.deepcopy(self.model).eval()
@@ -617,7 +623,8 @@ class ReachLearner:
         self.expectile, self.ema_decay = expectile, ema_decay
         self.normalizer_updates = normalizer_updates
         env_ids = torch.arange(num_envs, device=self.device)
-        validation = env_ids % validation_every == 0 if validation_every else torch.zeros_like(env_ids, dtype=torch.bool)
+        groups = env_ids // validation_group
+        validation = groups % validation_every == 0 if validation_every else torch.zeros_like(env_ids, dtype=torch.bool)
         if bool(validation.all()):
             validation[:] = False
         self.train_envs, self.validation_envs = env_ids[~validation], env_ids[validation]

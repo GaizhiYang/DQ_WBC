@@ -5,6 +5,29 @@ from collections import deque
 import torch
 
 
+def success_window_size(num_objects, per_object=100, minimum=1000):
+    """Episodes in the shared success window: about `per_object` per object, at least `minimum`.
+
+    The window is global, so with 30 objects a 1000-episode window would hold
+    only ~33 episodes per object (a standard error near 9 points at 50%).
+    """
+    return max(minimum, per_object * num_objects)
+
+
+def format_success_summary(metrics, object_names):
+    """One log line from RollingEpisodeSuccess.metrics: the total, then each object."""
+    def rate(successes, completed):
+        share = f"{100. * successes / completed:.1f}%" if completed else "N/A"
+        return f"{share} ({successes}/{completed})"
+
+    parts = ["total " + rate(metrics.get("SuccessWindow / successes", 0),
+                             metrics.get("SuccessWindow / completed", 0))]
+    for name in object_names:
+        parts.append(f"{name} " + rate(metrics.get(f"SuccessWindow / {name} / successes", 0),
+                                       metrics.get(f"SuccessWindow / {name} / completed", 0)))
+    return " | ".join(parts)
+
+
 class RollingEpisodeSuccess:
     """Keep the most recent completed episodes across all parallel environments.
 

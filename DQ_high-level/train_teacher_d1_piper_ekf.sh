@@ -6,8 +6,18 @@ usage() {
     cat <<'EOF'
 Usage: bash DQ_high-level/train_teacher_d1_piper_ekf.sh [--dry-run] [--no-wandb] [teacher arguments...]
 
-Train the D1 + Piper-L sugar_box pose/EKF teacher with the exported ONNX low policy.
-Defaults: 8192 environments, Level03, 120000 steps, seed 43, CUDA 0, headless.
+Train the D1 + Piper-L pose/EKF teacher with the exported ONNX low policy, on
+sugar_box (default) or on several objects.
+Defaults: 8192 environments, Level03, 120000 steps, seed 44, CUDA 0, headless.
+
+Objects: the D1 YAML lists 30, each with 30 Contact-GraspNet grasp candidates.
+  OBJECTS=sugar_box (default) | OBJECTS=all | OBJECTS=green_bowl,mug,... (or --object_name ...)
+Environment i gets object i % N (8192 environments / 30 objects = 273 per object).
+One object keeps DQ_teacher/d1-piper-pick-<object>-ekf as the default output;
+all or a list uses DQ_teacher/d1-piper-pick-multi-ekf. TensorBoard then shows
+"SuccessRate / total" and "SuccessRate / <object>" (window: about 100 episodes per object).
+Resume a run with the same OBJECTS; record videos per object with
+play_teacher_sgs_ekf.sh --task-mode saved --object_name <object>.
 The baseline is ordinary PPO. SGS, TSIL, margin tokens, the margin curriculum
 and HITS are disabled. R-online (online time-to-reach T plus interception
 shaping, all off by default) is enabled with:
@@ -33,12 +43,13 @@ If the PPO update runs out of GPU memory, add --esra_checkpoint_tokens.
 Environment overrides:
   PYTHON_BIN       Python from the activated dqwbc environment (default: python)
   LOW_POLICY_PATH  Alternative D1/Piper exported policy.onnx (default: path in YAML)
+  OBJECTS          Objects: one name, a comma-separated list, or all (default: sugar_box)
   NUM_ENVS         Parallel environments (default: 8192)
   TIMESTEPS        Planned training steps (default: 120000)
-  SEED             Random seed (default: 43)
+  SEED             Random seed (default: 44)
   RL_DEVICE        Policy device (default: cuda:0)
   SIM_DEVICE       Simulation device (default: same as RL_DEVICE)
-  EXPERIMENT_DIR   Output directory (default: DQ_teacher/d1-piper-pick-sugar-box-ekf)
+  EXPERIMENT_DIR   Output directory (default: from OBJECTS, see Objects above)
   RUN_NAME         Run directory name (default: timestamped name)
   WANDB_PROJECT    W&B project (default: isaacgym)
 
@@ -47,20 +58,36 @@ Examples:
   NUM_ENVS=4 RUN_NAME=d1_smoke bash DQ_high-level/train_teacher_d1_piper_ekf.sh --no-wandb --motion_level Level00 --stop_after 24
   SEED=44 RUN_NAME=ronline_d1piper_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --reach_model new:mlp --reach_online --margin_reward
   SEED=44 RUN_NAME=esra_full_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --esra_privileged_critic --esra_supervision --margin_reward
+  OBJECTS=all SEED=44 RUN_NAME=esra_full_6d_multi30_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal pose --esra_privileged_critic --esra_supervision --margin_reward
+  NUM_ENVS=60 OBJECTS=all RUN_NAME=d1_multi_smoke bash DQ_high-level/train_teacher_d1_piper_ekf.sh --no-wandb --stop_after 24 --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal pose --esra_privileged_critic --esra_supervision --margin_reward
 EOF
 }
 
 dry_run=false
 use_wandb=true
+objects="${OBJECTS:-sugar_box}"
 teacher_args=()
-for arg in "$@"; do
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    arg="${args[i]}"
     case "$arg" in
         --help|-h) usage; exit 0 ;;
         --dry-run) dry_run=true ;;
         --no-wandb) use_wandb=false ;;
+        # The object choice also sets the default output directory below.
+        --object_name) i=$((i + 1)); objects="${args[i]:-}" ;;
+        --object_name=*) objects="${arg#*=}" ;;
         *) teacher_args+=("$arg") ;;
     esac
 done
+if [[ -z "${objects//[[:space:],]/}" ]]; then
+    echo "OBJECTS/--object_name needs an object name, a comma-separated list, or all" >&2
+    exit 2
+fi
+case "$objects" in
+    all|*,*) default_experiment_dir=DQ_teacher/d1-piper-pick-multi-ekf ;;
+    *) default_experiment_dir="DQ_teacher/d1-piper-pick-${objects//_/-}-ekf" ;;
+esac
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd -- "$script_dir"
@@ -72,14 +99,14 @@ run_name="${RUN_NAME:-d1_piper_ekf_seed${seed}_$(TZ=Asia/Shanghai date +%Y%m%d_%
 cmd=(
     "$python_bin" train_multistate_DQ_teacher.py
     --cfg_file data/cfg/DQ_teacher_d1_piper.yaml
-    --motion_level Level03 --task B1Z1PickMulti --object_name sugar_box
+    --motion_level Level03 --task B1Z1PickMulti --object_name "$objects"
     --rl_device "$rl_device" --sim_device "${SIM_DEVICE:-$rl_device}"
     --num_envs "${NUM_ENVS:-8192}" --timesteps "${TIMESTEPS:-120000}"
     --roboinfo --small_value_set_zero --rand_control --no_velocity_obs
     --action_scaling normalized --critic_time_obs --success_mode hold
     --future_pose_horizons 0.60 0.90
     --ekf_history 5 --ekf_q_scale 10.0 --ekf_r_scale 0.0001
-    --experiment_dir "${EXPERIMENT_DIR:-DQ_teacher/d1-piper-pick-sugar-box-ekf}"
+    --experiment_dir "${EXPERIMENT_DIR:-$default_experiment_dir}"
     --wandb_project "${WANDB_PROJECT:-isaacgym}" --wandb_name "$run_name"
     --seed "$seed" --headless
 )

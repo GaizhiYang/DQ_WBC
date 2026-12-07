@@ -10,7 +10,8 @@ their observation flags from teacher_run.json; no SGS flags):
 The teacher acts on the ordinary 2 m Level02 task, stochastically by default
 for coverage. Every post-step state enters a hindsight buffer; pairs
 (s_t, EE position at t+k) labeled with the elapsed time train T with a low
-expectile. Environments with id % 10 == 0 are held out for validation.
+expectile. Environments with (id // number of objects) % 10 == 0 are held out
+for validation (id % 10 == 0 for one object).
 
 Outputs in --reach_output (a new directory):
   reach_model.pt      pass to training with --reach_model

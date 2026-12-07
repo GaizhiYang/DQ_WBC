@@ -11,7 +11,8 @@ from tqdm import tqdm
 from .b1z1_base import B1Z1Base, reindex_all, reindex_feet, LIN_VEL_X_CLIP, ANG_VEL_YAW_CLIP, torch_rand_int
 from utils.low_level_model import ActorCritic
 from utils.config import load_cfg, get_params, copy_cfg, validate_reward_options
-from utils.pick_success import lifted_grasp_mask, advance_pick_hold, RollingEpisodeSuccess
+from utils.pick_success import (lifted_grasp_mask, advance_pick_hold, RollingEpisodeSuccess,
+                                success_window_size, format_success_summary)
 from utils.table_collision import read_chassis_box, table_chassis_contact
 from modules.pose_prediction import RollingSE3Predictor
 from utils.margin_task import InterceptionMarginMixin
@@ -571,7 +572,7 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self.pick_success_recorded = torch.zeros_like(self.lifted_object)
         self.pick_hold_progress = torch.zeros_like(self.lifted_object)
         self.best_pick_counter = torch.zeros_like(self.pick_counter)
-        self.success_window = RollingEpisodeSuccess(window_size=1000)
+        self.success_window = RollingEpisodeSuccess(window_size=success_window_size(len(self.obj_list)))
         self.episode_outcome_recorded = torch.zeros_like(self.lifted_object)
         
         self.highest_object = -torch.ones(self.num_envs, device=self.device, dtype=torch.float)
@@ -731,7 +732,10 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
 
             
     def _record_episode_outcomes(self):
-        """Publish the last 1000 complete-task outcomes before step returns infos.
+        """Publish the latest complete-task outcomes before step returns infos.
+
+        The window holds 1000 episodes, or about 100 per object with more than
+        ten objects (utils/pick_success.py: success_window_size).
 
         A reset is not itself an outcome. Only actual terminal steps enter the
         window, once per episode, including failures and timeouts. Simultaneous
@@ -765,8 +769,22 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         # last sample leaves the global window. Logging is independent of W&B.
         metrics = self.success_window.metrics(self.obj_list)
         self.extras["success_rate"] = metrics
-        print({"success_rate": metrics, "window_size": self.success_window.window_size,
-               "scope": "full_task" if sgs_enabled else "ordinary_reset"})
+        if len(self.obj_list) == 1:
+            print({"success_rate": metrics, "window_size": self.success_window.window_size,
+                   "scope": "full_task" if sgs_enabled else "ordinary_reset"})
+        else:
+            self._print_object_success_rates(metrics)
+
+    def _print_object_success_rates(self, metrics, force=False):
+        """One line per logging interval. With many objects, the per-step metrics
+        dict (three entries per object) would flood stdout; TensorBoard keeps them all."""
+        step = self.global_step_counter
+        last_step = getattr(self, "_success_last_print_step", None)
+        if not force and last_step is not None and step - last_step < getattr(self, "sgs_log_interval", 24):
+            return
+        tqdm.write(f"[Success step={step} window={self.success_window.window_size}] "
+                   + format_success_summary(metrics, self.obj_list))
+        self._success_last_print_step = step
 
     def compute_reward(self):
         super().compute_reward()

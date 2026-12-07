@@ -22,6 +22,16 @@ SEED=44 RUN_NAME=baseline_d1piper_s44 bash DQ_high-level/train_teacher_d1_piper_
 ESRA
 SEED=44 RUN_NAME=esra_full_6d_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal pose --esra_privileged_critic --esra_supervision --margin_reward
 
+给这个训练任务添加多物体训练，我以后要针对30种物体训练抓取
+
+ESRA 多物体（30 种；OBJECTS 也可以写逗号分隔的子集，如 OBJECTS=green_bowl,potato_chip_1,plastic_banana,plastic_peach,sugar_box；输出目录默认 DQ_teacher/d1-piper-pick-multi-ekf）
+OBJECTS=all SEED=44 RUN_NAME=esra_full_6d_multi30_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal pose --esra_privileged_critic --esra_supervision --margin_reward
+
+多物体冒烟测试（60 个环境，每种物体 2 个，跑 24 步，走与上面相同的 ESRA 路径）
+NUM_ENVS=60 OBJECTS=all RUN_NAME=d1_multi_smoke bash DQ_high-level/train_teacher_d1_piper_ekf.sh --no-wandb --stop_after 24 --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal pose --esra_privileged_critic --esra_supervision --margin_reward
+
+多物体录像（每次录一种物体，--object_name 必须是该 run 训练过的物体）
+bash DQ_high-level/play_teacher_sgs_ekf.sh --run_dir DQ_high-level/DQ_teacher/d1-piper-pick-multi-ekf/esra_full_6d_multi30_s44 --task-mode saved --object_name mug --checkpoint latest --episodes 3 --seed 44 --device cuda:0
 
 **[Project Page](https://kolakivy.github.io/DQ/)** | **[arXiv](https://arxiv.org/abs/2508.08328)**
 

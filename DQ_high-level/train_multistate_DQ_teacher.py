@@ -25,7 +25,8 @@ from utils.config import (load_cfg, get_params, copy_cfg, configure_teacher_expe
                           teacher_run_end, apply_pose_prediction_config, apply_actor_history_config,
                           apply_action_scaling_config, apply_reward_options, apply_margin_config,
                           apply_ee_delta_limits, apply_critic_history_config, saved_history_frames,
-                          teacher_robot_start_pose, validate_teacher_robot_config, apply_esra_config)
+                          teacher_robot_start_pose, validate_teacher_robot_config, apply_esra_config,
+                          select_objects)
 import utils.wrapper as wrapper
 import time
 from legged_gym.envs.manip_loco.b1z1_config import B1Z1RoughCfg
@@ -587,12 +588,9 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     if esra_settings["enabled"] or esra_settings["privilegedCritic"] or esra_settings["privilegedActor"]:
         cprint("ESRA-v2: actor={enabled} supervision={supervision} privileged critic={privilegedCritic} "
                "privileged actor (upper bound)={privilegedActor}".format(**esra_settings), "yellow")
-    multi_obj = cfg["env"]["asset"]["asset_multi"]
-    if args.object_name is not None:
-        if args.object_name not in multi_obj:
-            raise ValueError(f"Unknown --object_name {args.object_name!r}. Available objects: {', '.join(multi_obj)}")
-        multi_obj = {args.object_name: multi_obj[args.object_name]}
-        cfg["env"]["asset"]["asset_multi"] = multi_obj
+    # One object, a comma-separated list, or all of asset_multi (also the default).
+    multi_obj = select_objects(cfg["env"]["asset"]["asset_multi"], args.object_name)
+    cfg["env"]["asset"]["asset_multi"] = multi_obj
     object_indices = [obj["dict_idx"] for obj in multi_obj.values()]
     cprint(f"Using {len(multi_obj)} object asset(s): {', '.join(multi_obj)}", "yellow")
     cfg['env']['wandb'] = args.wandb
