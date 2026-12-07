@@ -1,0 +1,200 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="950" viewBox="0 0 1400 950" font-family="&#x27;Noto Sans CJK SC&#x27;, &#x27;Noto Sans SC&#x27;, &#x27;Source Han Sans SC&#x27;, &#x27;PingFang SC&#x27;, &#x27;Microsoft YaHei&#x27;, sans-serif">
+<title>ESRA-v2 总体技术架构</title>
+<defs>
+<marker id="head-deploy" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3D77B1"/></marker>
+<marker id="head-priv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#A8841F"/></marker>
+<marker id="head-reward" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#C68035"/></marker>
+<marker id="head-value" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#438B64"/></marker>
+<marker id="head-train" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#B35A66"/></marker>
+<marker id="head-action" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4A5668"/></marker>
+</defs>
+<rect x="0" y="0" width="1400" height="950" fill="#FFFFFF"/>
+<text x="700.0" y="40" font-size="24" text-anchor="middle" font-weight="bold" fill="#1F2D3D"><tspan>ESRA-v2 总体技术架构</tspan></text>
+<text x="700.0" y="66" font-size="14" text-anchor="middle" font-weight="normal" fill="#5A6B7F"><tspan>一个拦截准则（最早可行的“抓取 × 时刻”）经三条路径进入学习；部署时只保留 actor</tspan></text>
+<rect x="250" y="86" width="1130" height="404" rx="14" fill="#FFFDF4" stroke="#D8C27D" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="264" y="108" font-size="13.5" text-anchor="start" font-weight="bold" fill="#8A6D1F"><tspan>训练期专用：只在仿真中计算，部署时全部去掉</tspan></text>
+<rect x="250" y="522" width="1130" height="198" rx="14" fill="#F5F9FF" stroke="#9DBBE0" stroke-width="1.6"/>
+<text x="264" y="544" font-size="13.5" text-anchor="start" font-weight="bold" fill="#2F5F93"><tspan>可部署 actor π</tspan><tspan dy="3.51" font-size="9.72">θ</tspan><tspan dy="-3.51">：训练与部署是同一个网络</tspan></text>
+<line x1="250" y1="506" x2="1380" y2="506" stroke="#C2626B" stroke-width="2" stroke-dasharray="10 6"/>
+<rect x="379.8" y="497.5" width="520.5" height="17.5" rx="3" fill="#FFFFFF"/><text x="640" y="510" font-size="12.5" text-anchor="middle" font-weight="bold" fill="#A1404C"><tspan>信息权限边界：</tspan><tspan font-family="&#x27;DejaVu Sans&#x27;, &#x27;Segoe UI&#x27;, &#x27;Helvetica Neue&#x27;, Arial, sans-serif">T̄</tspan><tspan>、特权拦截量和小车速度只进入奖励、critic 与损失，不进入 actor 的输入</tspan></text>
+<rect x="30" y="100" width="190" height="500" rx="8" fill="#F0F2F5" stroke="#7C8795" stroke-width="1.4"/>
+<text x="125.0" y="122" font-size="14" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>仿真环境</tspan></text>
+<text x="40" y="142" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>Isaac Gym 并行仿真</tspan></text>
+<text x="40" y="160" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>D1 轮腿四足</tspan></text>
+<text x="40" y="178" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>+ Piper-L 机械臂</tspan></text>
+<text x="40" y="196" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>Level03 运动小车</tspan></text>
+<text x="40" y="214" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>30 种物体，</tspan></text>
+<text x="40" y="232" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>每种 30 个抓取候选</tspan></text>
+<text x="40" y="268" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>完整状态</tspan></text>
+<text x="40" y="286" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>x</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25"> = (s</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25">, X</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25">, ξ</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25">)</tspan></text>
+<text x="40" y="304" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>s</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25">  本体状态</tspan></text>
+<text x="40" y="322" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>X</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25">  物体位姿</tspan></text>
+<text x="40" y="340" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>ξ</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25">  小车平面速度与偏航率</tspan></text>
+<text x="40" y="376" font-size="12.5" text-anchor="start" font-weight="normal" fill="#66768A"><tspan>小车指令每 0.2–0.65 s 切换</tspan></text>
+<text x="40" y="394" font-size="12.5" text-anchor="start" font-weight="normal" fill="#66768A"><tspan>小车最快约 0.6 m/s</tspan></text>
+<text x="40" y="412" font-size="12.5" text-anchor="start" font-weight="normal" fill="#66768A"><tspan>D1 底盘最快 0.8 m/s</tspan></text>
+<text x="40" y="430" font-size="12.5" text-anchor="start" font-weight="normal" fill="#66768A"><tspan>高层控制周期约 0.15 s</tspan></text>
+<rect x="30" y="630" width="190" height="88" rx="8" fill="#F0F2F5" stroke="#7C8795" stroke-width="1.4"/>
+<text x="125.0" y="652" font-size="14" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>低层执行</tspan></text>
+<text x="40" y="672" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>冻结的 ONNX 运动策略</tspan></text>
+<text x="40" y="690" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>末端增量 → IK；夹爪驱动</tspan></text>
+<rect x="275" y="126" width="285" height="136" rx="8" fill="#E9F6EE" stroke="#438B64" stroke-width="1.4"/>
+<text x="417.5" y="148" font-size="14" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>具身到达时间 </tspan><tspan font-family="&#x27;DejaVu Sans&#x27;, &#x27;Segoe UI&#x27;, &#x27;Helvetica Neue&#x27;, Arial, sans-serif">T̄</tspan><tspan>(s, g)</tspan></text>
+<text x="285" y="168" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>后见标签：s</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25"> 与 t+k 时刻的末端位姿</tspan></text>
+<text x="285" y="186" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>y = 经过时间 ≥ 最短时间 T</tspan><tspan dy="-4.75" font-size="9.00">*</tspan></text>
+<text x="285" y="204" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>expectile 0.1 回归 → 能力的下包络</tspan></text>
+<text x="285" y="222" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>T = min(8 s, ℓ(s, g) + softplus(f</tspan><tspan dy="3.25" font-size="9.00">ω</tspan><tspan dy="-3.25">))</tspan></text>
+<text x="285" y="240" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>EMA 目标 </tspan><tspan font-family="&#x27;DejaVu Sans&#x27;, &#x27;Segoe UI&#x27;, &#x27;Helvetica Neue&#x27;, Arial, sans-serif">T̄</tspan><tspan>，训练到 50% 时冻结</tspan></text>
+<rect x="275" y="282" width="285" height="104" rx="8" fill="#F0F2F5" stroke="#7C8795" stroke-width="1.4"/>
+<text x="417.5" y="304" font-size="14" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>特权未来：常速度外推</tspan></text>
+<text x="285" y="324" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>按小车当前 (v</tspan><tspan dy="3.25" font-size="9.00">x</tspan><tspan dy="-3.25">, v</tspan><tspan dy="3.25" font-size="9.00">y</tspan><tspan dy="-3.25">, ω) 闭式外推</tspan></text>
+<text x="285" y="342" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>X</tspan><tspan dy="-4.75" font-size="9.00">priv</tspan><tspan dy="4.75">(t+h)，h ≤ 4.5 s</tspan></text>
+<text x="285" y="360" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>与 EKF 同一模型类 → 标签可从观测推断</tspan></text>
+<rect x="605" y="126" width="270" height="350" rx="8" fill="#F0F2F5" stroke="#7C8795" stroke-width="1.4"/>
+<text x="740.0" y="148" font-size="14" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>特权拦截搜索</tspan></text>
+<text x="615" y="168" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>时域 h</tspan><tspan dy="3.25" font-size="9.00">k</tspan><tspan dy="-3.25"> = 0.3k s，k = 0…15</tspan></text>
+<text x="615" y="186" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>候选 c = 1…30，共 16 × 30 次查询</tspan></text>
+<text x="615" y="204" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>T</tspan><tspan dy="3.25" font-size="9.00">k,c</tspan><tspan dy="-3.25"> = </tspan><tspan font-family="&#x27;DejaVu Sans&#x27;, &#x27;Segoe UI&#x27;, &#x27;Helvetica Neue&#x27;, Arial, sans-serif">T̄</tspan><tspan>(s</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25">, G</tspan><tspan dy="-4.75" font-size="9.00">priv</tspan><tspan dy="8.00" font-size="9.00">k,c</tspan><tspan dy="-3.25">)</tspan></text>
+<text x="615" y="222" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>6D：夹爪绕接近轴转 π，取较小者</tspan></text>
+<text x="615" y="240" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>m</tspan><tspan dy="3.25" font-size="9.00">k</tspan><tspan dy="-3.25"> = max</tspan><tspan dy="3.25" font-size="9.00">c</tspan><tspan dy="-3.25"> (h</tspan><tspan dy="3.25" font-size="9.00">k</tspan><tspan dy="-3.25"> − T</tspan><tspan dy="3.25" font-size="9.00">k,c</tspan><tspan dy="-3.25">)</tspan></text>
+<text x="615" y="258" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>τ</tspan><tspan dy="-4.75" font-size="9.00">*</tspan><tspan dy="4.75">：m</tspan><tspan dy="3.25" font-size="9.00">k</tspan><tspan dy="-3.25"> 首次过零（线性插值）</tspan></text>
+<text x="615" y="276" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>c</tspan><tspan dy="-4.75" font-size="9.00">*</tspan><tspan dy="4.75">：首个可行时域上裕度最大者</tspan></text>
+<text x="615" y="294" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>不过零时 τ</tspan><tspan dy="-4.75" font-size="9.00">*</tspan><tspan dy="4.75"> = min</tspan><tspan dy="3.25" font-size="9.00">c</tspan><tspan dy="-3.25"> T</tspan><tspan dy="3.25" font-size="9.00">L,c</tspan></text>
+<rect x="617" y="318" width="246" height="146" rx="8" fill="#FFF7CC" stroke="#B79A35" stroke-width="1.4"/>
+<text x="740.0" y="340" font-size="13" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>特权拦截量 x</tspan><tspan dy="-4.94" font-size="9.36">priv</tspan><tspan dy="8.32" font-size="9.36">t</tspan><tspan dy="-3.38">（11 维）</tspan></text>
+<text x="627" y="360" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>τ</tspan><tspan dy="-4.75" font-size="9.00">*</tspan><tspan dy="4.75">  最早拦截时间</tspan></text>
+<text x="627" y="378" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>c</tspan><tspan dy="-4.75" font-size="9.00">*</tspan><tspan dy="4.75">、h</tspan><tspan dy="-4.75" font-size="9.00">*</tspan><tspan dy="4.75">  拦截候选与所在时域</tspan></text>
+<text x="627" y="396" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>p</tspan><tspan dy="-4.75" font-size="9.00">*</tspan><tspan dy="4.75">  拦截点（坐标系 A）</tspan></text>
+<text x="627" y="414" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>M  剩余时间内的最大裕度</tspan></text>
+<text x="627" y="432" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>小车速度、4.5 s 内是否可行</tspan></text>
+<rect x="915" y="126" width="245" height="92" rx="8" fill="#FFF0DF" stroke="#C68035" stroke-width="1.4"/>
+<text x="1037.5" y="148" font-size="14" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>奖励通道：拦截塑形</tspan></text>
+<text x="925" y="168" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>Φ = 1 − τ</tspan><tspan dy="-4.75" font-size="9.00">*</tspan><tspan dy="4.75">/T</tspan><tspan dy="3.25" font-size="9.00">max</tspan><tspan dy="-3.25">（举起后为 1）</tspan></text>
+<text x="925" y="186" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>F</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25"> = γΦ(x</tspan><tspan dy="3.25" font-size="9.00">t+1</tspan><tspan dy="-3.25">) − Φ(x</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25">)</tspan></text>
+<text x="925" y="204" font-size="12.5" text-anchor="start" font-weight="normal" fill="#66768A"><tspan>2×2 因素一：塑形 开 / 关</tspan></text>
+<rect x="915" y="232" width="245" height="100" rx="8" fill="#E9F6EE" stroke="#438B64" stroke-width="1.4"/>
+<text x="1037.5" y="254" font-size="14" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>价值通道：特权 critic</tspan></text>
+<text x="925" y="274" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>V</tspan><tspan dy="3.25" font-size="9.00">φ</tspan><tspan dy="-3.25">(o</tspan><tspan dy="3.25" font-size="9.00">t−3:t</tspan><tspan dy="-3.25">, x</tspan><tspan dy="-4.75" font-size="9.00">priv</tspan><tspan dy="8.00" font-size="9.00">t</tspan><tspan dy="-3.25">)</tspan></text>
+<text x="925" y="292" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>有塑形时 V′ = V − Φ，降低方差</tspan></text>
+<text x="925" y="310" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>观测编码沿用原 GFM</tspan></text>
+<rect x="915" y="346" width="245" height="130" rx="8" fill="#FDEBEC" stroke="#C2626B" stroke-width="1.4"/>
+<text x="1037.5" y="368" font-size="14" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>表示通道：特权拦截监督</tspan></text>
+<text x="925" y="388" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>L</tspan><tspan dy="3.25" font-size="9.00">sel</tspan><tspan dy="-3.25">：β 与 α 对 c</tspan><tspan dy="-4.75" font-size="9.00">*</tspan><tspan dy="4.75"> 的交叉熵</tspan></text>
+<text x="925" y="406" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>L</tspan><tspan dy="3.25" font-size="9.00">τ</tspan><tspan dy="-3.25">、L</tspan><tspan dy="3.25" font-size="9.00">p</tspan><tspan dy="-3.25">：τ̂、p̂ 回归 τ</tspan><tspan dy="-4.75" font-size="9.00">*</tspan><tspan dy="4.75">、p</tspan><tspan dy="-4.75" font-size="9.00">*</tspan></text>
+<text x="925" y="424" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>L</tspan><tspan dy="3.25" font-size="9.00">cons</tspan><tspan dy="-3.25">：β</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25"> 贴近 sg(β</tspan><tspan dy="3.25" font-size="9.00">t−1</tspan><tspan dy="-3.25">)</tspan></text>
+<text x="925" y="442" font-size="12.5" text-anchor="start" font-weight="normal" fill="#66768A"><tspan>（L</tspan><tspan dy="3.25" font-size="9.00">cons</tspan><tspan dy="-3.25"> 不使用特权信息）</tspan></text>
+<text x="925" y="460" font-size="12.5" text-anchor="start" font-weight="normal" fill="#66768A"><tspan>2×2 因素二：监督 开 / 关</tspan></text>
+<rect x="1185" y="126" width="185" height="350" rx="8" fill="#FDEBEC" stroke="#C2626B" stroke-width="1.4"/>
+<text x="1277.5" y="148" font-size="14" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>PPO 更新</tspan></text>
+<text x="1195" y="168" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>r</tspan><tspan dy="3.12" font-size="8.64">t</tspan><tspan dy="-3.12"> = r</tspan><tspan dy="3.12" font-size="8.64">task</tspan><tspan dy="-3.12"> + F</tspan><tspan dy="3.12" font-size="8.64">t</tspan></text>
+<text x="1195" y="186" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>优势：GAE，基于 V</tspan><tspan dy="3.12" font-size="8.64">φ</tspan></text>
+<text x="1195" y="222" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>L = L</tspan><tspan dy="3.12" font-size="8.64">PPO</tspan><tspan dy="-3.12"> + w</tspan><tspan dy="3.12" font-size="8.64">cons</tspan><tspan dy="-3.12"> L</tspan><tspan dy="3.12" font-size="8.64">cons</tspan></text>
+<text x="1195" y="240" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>      + λ(t) w</tspan><tspan dy="3.12" font-size="8.64">aux</tspan><tspan dy="-3.12"> L</tspan><tspan dy="3.12" font-size="8.64">sup</tspan></text>
+<text x="1195" y="258" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>L</tspan><tspan dy="3.12" font-size="8.64">sup</tspan><tspan dy="-3.12"> = L</tspan><tspan dy="3.12" font-size="8.64">sel</tspan><tspan dy="-3.12"> + L</tspan><tspan dy="3.12" font-size="8.64">τ</tspan><tspan dy="-3.12"> + L</tspan><tspan dy="3.12" font-size="8.64">p</tspan></text>
+<text x="1195" y="294" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>λ(t)：</tspan><tspan font-family="&#x27;DejaVu Sans&#x27;, &#x27;Segoe UI&#x27;, &#x27;Helvetica Neue&#x27;, Arial, sans-serif">T̄</tspan><tspan> 验证误差 ≤ 0.3 s</tspan></text>
+<text x="1195" y="312" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>后开启，0.5N→0.8N 退火到 0</tspan></text>
+<text x="1195" y="348" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>辅助梯度先单独裁剪到 0.5，</tspan></text>
+<text x="1195" y="366" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>再与 PPO 梯度一起裁剪到 1.0</tspan></text>
+<text x="1195" y="384" font-size="12" text-anchor="start" font-weight="normal" fill="#66768A"><tspan>不开监督时与 PPO 完全相同</tspan></text>
+<rect x="270" y="560" width="196" height="150" rx="8" fill="#EAF3FF" stroke="#3D77B1" stroke-width="1.4"/>
+<text x="368.0" y="582" font-size="14" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>可部署观测 o</tspan><tspan dy="3.64" font-size="10.08">t−3:t</tspan></text>
+<text x="280" y="602" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>物体位姿 X̂</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25">（视觉估计）</tspan></text>
+<text x="280" y="620" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>相对 EKF X̂</tspan><tspan dy="3.25" font-size="9.00">t+h</tspan><tspan dy="-3.25">，h ≤ 0.9 s</tspan></text>
+<text x="280" y="638" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>30 个候选 G</tspan><tspan dy="3.25" font-size="9.00">c</tspan><tspan dy="-3.25">(t)（坐标系 A）</tspan></text>
+<text x="280" y="656" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>末端位姿、关节、控制器量</tspan></text>
+<text x="280" y="674" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>点云特征；最近 4 帧</tspan></text>
+<rect x="486" y="550" width="676" height="164" rx="10" fill="#F4FBF6" stroke="#438B64" stroke-width="1.3" stroke-dasharray="5 4"/>
+<text x="498" y="569" font-size="13" text-anchor="start" font-weight="bold" fill="#2F6B4B"><tspan>ESRA 选择器（只在最新一帧上计算）</tspan></text>
+<rect x="496" y="580" width="154" height="126" rx="8" fill="#F0F2F5" stroke="#7C8795" stroke-width="1.4"/>
+<text x="573.0" y="602" font-size="13.5" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>① 候选推到未来</tspan></text>
+<text x="506" y="622" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>G</tspan><tspan dy="3.12" font-size="8.64">h,c</tspan><tspan dy="-3.12"> = X̂(t+h)</tspan></text>
+<text x="506" y="640" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>      X̂(t)</tspan><tspan dy="-4.56" font-size="8.64">−1</tspan><tspan dy="4.56"> G</tspan><tspan dy="3.12" font-size="8.64">c</tspan><tspan dy="-3.12">(t)</tspan></text>
+<text x="506" y="658" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>h ∈ {0, 0.3, 0.6, 0.9} s</tspan></text>
+<text x="506" y="676" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>4 × 30 = 120 个 token</tspan></text>
+<rect x="664" y="580" width="154" height="126" rx="8" fill="#F0F2F5" stroke="#7C8795" stroke-width="1.4"/>
+<text x="741.0" y="602" font-size="13.5" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>② 相对身体的特征</tspan></text>
+<text x="674" y="622" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>末端系中的相对位姿</tspan></text>
+<text x="674" y="640" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>R</tspan><tspan dy="3.12" font-size="8.64">E</tspan><tspan dy="-7.68" font-size="8.64">T</tspan><tspan dy="4.56">(p − p</tspan><tspan dy="3.12" font-size="8.64">E</tspan><tspan dy="-3.12">)，R</tspan><tspan dy="3.12" font-size="8.64">E</tspan><tspan dy="-7.68" font-size="8.64">T</tspan><tspan dy="4.56"> R</tspan></text>
+<text x="674" y="658" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>所需速度</tspan></text>
+<text x="674" y="676" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>(p − p</tspan><tspan dy="3.12" font-size="8.64">E</tspan><tspan dy="-3.12">) / max(h, ε)</tspan></text>
+<rect x="832" y="580" width="154" height="126" rx="8" fill="#E9F6EE" stroke="#438B64" stroke-width="1.4"/>
+<text x="909.0" y="602" font-size="13.5" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>③ 带身体的注意力</tspan></text>
+<text x="842" y="622" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>query：身体状态 + 物体</tspan></text>
+<text x="842" y="640" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>加性打分 s</tspan><tspan dy="3.12" font-size="8.64">h,c</tspan></text>
+<text x="842" y="658" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>α = softmax(s / T</tspan><tspan dy="3.12" font-size="8.64">att</tspan><tspan dy="-3.12">)</tspan></text>
+<text x="842" y="676" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>β(c) = Σ</tspan><tspan dy="3.12" font-size="8.64">h</tspan><tspan dy="-3.12"> α</tspan><tspan dy="3.12" font-size="8.64">h,c</tspan></text>
+<rect x="1000" y="580" width="154" height="126" rx="8" fill="#E9F6EE" stroke="#438B64" stroke-width="1.4"/>
+<text x="1077.0" y="602" font-size="13.5" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>④ 非线性读出</tspan></text>
+<text x="1010" y="622" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>z = MLP</tspan><tspan dy="3.12" font-size="8.64">o</tspan><tspan dy="-3.12">(Σ α MLP</tspan><tspan dy="3.12" font-size="8.64">v</tspan><tspan dy="-3.12">(k))</tspan></text>
+<text x="1010" y="640" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>z ∈ ℝ</tspan><tspan dy="-4.56" font-size="8.64">32</tspan></text>
+<text x="1010" y="658" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>辅助头 τ̂、p̂</tspan></text>
+<text x="1010" y="676" font-size="12" text-anchor="start" font-weight="normal" fill="#66768A"><tspan>只用于训练损失</tspan></text>
+<rect x="1185" y="580" width="185" height="126" rx="8" fill="#E9F6EE" stroke="#438B64" stroke-width="1.4"/>
+<text x="1277.5" y="602" font-size="13.5" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>⑤ 策略 MLP</tspan></text>
+<text x="1195" y="622" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>μ</tspan><tspan dy="3.25" font-size="9.00">θ</tspan><tspan dy="-3.25">(ψ(o</tspan><tspan dy="3.25" font-size="9.00">t−3:t</tspan><tspan dy="-3.25">), z)</tspan></text>
+<text x="1195" y="640" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>a</tspan><tspan dy="3.25" font-size="9.00">t</tspan><tspan dy="-3.25">：底盘速度指令、</tspan></text>
+<text x="1195" y="658" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>末端位姿增量、夹爪</tspan></text>
+<rect x="250" y="772" width="1130" height="86" rx="8" fill="#EAF3FF" stroke="#3D77B1" stroke-width="1.4"/>
+<text x="815.0" y="794" font-size="14" text-anchor="middle" font-weight="bold" fill="#233247"><tspan>部署（真机）：只保留上面这条 actor 链</tspan></text>
+<text x="260" y="814" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>相机 + 6D 位姿估计 → 相对 EKF（0.3 / 0.6 / 0.9 s）+ 30 个候选 + 本体感知 → 同一个 π</tspan><tspan dy="3.25" font-size="9.00">θ</tspan><tspan dy="-3.25"> → 低层执行 → D1 + Piper-L</tspan></text>
+<text x="260" y="832" font-size="12.5" text-anchor="start" font-weight="normal" fill="#233247"><tspan>沿用训练时的状态标准化统计量（几何通道不截断）；不需要 </tspan><tspan font-family="&#x27;DejaVu Sans&#x27;, &#x27;Segoe UI&#x27;, &#x27;Helvetica Neue&#x27;, Arial, sans-serif">T̄</tspan><tspan>、特权拦截搜索与 x</tspan><tspan dy="-4.75" font-size="9.00">priv</tspan><tspan dy="4.75">、critic、小车速度、里程计、世界坐标</tspan></text>
+<path d="M220,190 L275,190" fill="none" stroke="#A8841F" stroke-width="1.7" marker-end="url(#head-priv)"/>
+<rect x="220.5" y="170.5" width="54.0" height="16.5" rx="3" fill="#FFFFFF"/><text x="247.5" y="182" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#A8841F"><tspan>后见缓冲</tspan></text>
+<path d="M220,334 L275,334" fill="none" stroke="#A8841F" stroke-width="1.7" marker-end="url(#head-priv)"/>
+<rect x="228.7" y="314.5" width="37.6" height="16.5" rx="3" fill="#FFFFFF"/><text x="247.5" y="326" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#A8841F"><tspan>X</tspan><tspan dy="2.99" font-size="8.28">t</tspan><tspan dy="-2.99">, ξ</tspan><tspan dy="2.99" font-size="8.28">t</tspan></text>
+<path d="M220,452 L605,452" fill="none" stroke="#A8841F" stroke-width="1.7" marker-end="url(#head-priv)"/>
+<text x="412" y="444" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#A8841F" paint-order="stroke" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"><tspan>s</tspan><tspan dy="2.99" font-size="8.28">t</tspan><tspan dy="-2.99">（查询 </tspan><tspan font-family="&#x27;DejaVu Sans&#x27;, &#x27;Segoe UI&#x27;, &#x27;Helvetica Neue&#x27;, Arial, sans-serif">T̄</tspan><tspan>）</tspan></text>
+<path d="M560,194 L605,194" fill="none" stroke="#A8841F" stroke-width="1.7" marker-end="url(#head-priv)"/>
+<text x="582.5" y="186" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#A8841F" paint-order="stroke" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"><tspan font-family="&#x27;DejaVu Sans&#x27;, &#x27;Segoe UI&#x27;, &#x27;Helvetica Neue&#x27;, Arial, sans-serif">T̄</tspan></text>
+<path d="M560,334 L605,334" fill="none" stroke="#A8841F" stroke-width="1.7" marker-end="url(#head-priv)"/>
+<text x="582.5" y="326" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#A8841F" paint-order="stroke" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"><tspan>X</tspan><tspan dy="-4.37" font-size="8.28">priv</tspan></text>
+<path d="M875,172 L915,172" fill="none" stroke="#A8841F" stroke-width="1.7" marker-end="url(#head-priv)"/>
+<text x="895" y="164" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#A8841F" paint-order="stroke" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"><tspan>τ</tspan><tspan dy="-4.37" font-size="8.28">*</tspan></text>
+<path d="M875,282 L915,282" fill="none" stroke="#A8841F" stroke-width="1.7" marker-end="url(#head-priv)"/>
+<text x="895" y="274" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#A8841F" paint-order="stroke" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"><tspan>x</tspan><tspan dy="-4.37" font-size="8.28">priv</tspan></text>
+<path d="M875,410 L915,410" fill="none" stroke="#A8841F" stroke-width="1.7" marker-end="url(#head-priv)"/>
+<text x="895" y="402" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#A8841F" paint-order="stroke" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"><tspan>标签</tspan></text>
+<path d="M1160,172 L1185,172" fill="none" stroke="#C68035" stroke-width="1.7" marker-end="url(#head-reward)"/>
+<path d="M1160,282 L1185,282" fill="none" stroke="#438B64" stroke-width="1.7" marker-end="url(#head-value)"/>
+<path d="M1160,410 L1185,410" fill="none" stroke="#B35A66" stroke-width="1.7" stroke-dasharray="7 5" marker-end="url(#head-train)"/>
+<path d="M1277.5,476 L1277.5,580" fill="none" stroke="#B35A66" stroke-width="1.7" stroke-dasharray="7 5" marker-end="url(#head-train)"/>
+<text x="1286" y="552" font-size="11.5" text-anchor="start" font-weight="normal" fill="#B35A66" paint-order="stroke" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"><tspan>更新 θ</tspan></text>
+<path d="M1077,580 L1077,476" fill="none" stroke="#B35A66" stroke-width="1.7" stroke-dasharray="7 5" marker-end="url(#head-train)"/>
+<text x="1086" y="540" font-size="11.5" text-anchor="start" font-weight="normal" fill="#B35A66" paint-order="stroke" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"><tspan>α、β、τ̂、p̂（训练时）</tspan></text>
+<path d="M220,592 L270,592" fill="none" stroke="#3D77B1" stroke-width="1.7" marker-end="url(#head-deploy)"/>
+<rect x="235.7" y="572.5" width="18.7" height="16.5" rx="3" fill="#FFFFFF"/><text x="245" y="584" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#3D77B1"><tspan>o</tspan><tspan dy="2.99" font-size="8.28">t</tspan></text>
+<path d="M466,643 L496,643" fill="none" stroke="#3D77B1" stroke-width="1.7" marker-end="url(#head-deploy)"/>
+<path d="M650,643 L664,643" fill="none" stroke="#3D77B1" stroke-width="1.7" marker-end="url(#head-deploy)"/>
+<path d="M818,643 L832,643" fill="none" stroke="#3D77B1" stroke-width="1.7" marker-end="url(#head-deploy)"/>
+<path d="M986,643 L1000,643" fill="none" stroke="#3D77B1" stroke-width="1.7" marker-end="url(#head-deploy)"/>
+<path d="M1154,643 L1185,643" fill="none" stroke="#3D77B1" stroke-width="1.7" marker-end="url(#head-deploy)"/>
+<text x="1169.5" y="635" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#3D77B1" paint-order="stroke" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"><tspan>z</tspan></text>
+<path d="M1277.5,706 L1277.5,745 L125,745 L125,718" fill="none" stroke="#4A5668" stroke-width="1.7" marker-end="url(#head-action)"/>
+<text x="700" y="740" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#4A5668" paint-order="stroke" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"><tspan>a</tspan><tspan dy="2.99" font-size="8.28">t</tspan><tspan dy="-2.99">：底盘速度指令、末端位姿增量、夹爪开合</tspan></text>
+<path d="M125,630 L125,600" fill="none" stroke="#4A5668" stroke-width="1.7" marker-end="url(#head-action)"/>
+<text x="133" y="620" font-size="11.5" text-anchor="start" font-weight="normal" fill="#4A5668" paint-order="stroke" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"><tspan>关节力矩</tspan></text>
+<rect x="40" y="882" width="24" height="15" rx="3" fill="#EAF3FF" stroke="#3D77B1" stroke-width="1.3"/>
+<text x="72" y="894" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>可部署的观测与模块</tspan></text>
+<rect x="192.0" y="882" width="24" height="15" rx="3" fill="#E9F6EE" stroke="#438B64" stroke-width="1.3"/>
+<text x="224.0" y="894" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>学习的网络</tspan></text>
+<rect x="296.0" y="882" width="24" height="15" rx="3" fill="#F0F2F5" stroke="#7C8795" stroke-width="1.3"/>
+<text x="328.0" y="894" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>几何计算与固定模块</tspan></text>
+<rect x="448.0" y="882" width="24" height="15" rx="3" fill="#FFF7CC" stroke="#B79A35" stroke-width="1.3"/>
+<text x="480.0" y="894" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>只在训练中使用的特权量</tspan></text>
+<rect x="624.0" y="882" width="24" height="15" rx="3" fill="#FFF0DF" stroke="#C68035" stroke-width="1.3"/>
+<text x="656.0" y="894" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>奖励</tspan></text>
+<rect x="692.0" y="882" width="24" height="15" rx="3" fill="#FDEBEC" stroke="#C2626B" stroke-width="1.3"/>
+<text x="724.0" y="894" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>损失与参数更新</tspan></text>
+<path d="M40,920 L74,920" fill="none" stroke="#3D77B1" stroke-width="1.7" marker-end="url(#head-deploy)"/>
+<text x="82" y="924" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>可部署数据流</tspan></text>
+<path d="M170.0,920 L204.0,920" fill="none" stroke="#A8841F" stroke-width="1.7" marker-end="url(#head-priv)"/>
+<text x="212.0" y="924" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>特权数据流（只在训练中）</tspan></text>
+<path d="M372.0,920 L406.0,920" fill="none" stroke="#C68035" stroke-width="1.7" marker-end="url(#head-reward)"/>
+<text x="414.0" y="924" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>塑形奖励</tspan></text>
+<path d="M478.0,920 L512.0,920" fill="none" stroke="#438B64" stroke-width="1.7" marker-end="url(#head-value)"/>
+<text x="520.0" y="924" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>价值与优势</tspan></text>
+<path d="M596.0,920 L630.0,920" fill="none" stroke="#B35A66" stroke-width="1.7" stroke-dasharray="7 5" marker-end="url(#head-train)"/>
+<text x="638.0" y="924" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>损失、梯度与参数更新（只在训练中）</tspan></text>
+<path d="M858.0,920 L892.0,920" fill="none" stroke="#4A5668" stroke-width="1.7" marker-end="url(#head-action)"/>
+<text x="900.0" y="924" font-size="12" text-anchor="start" font-weight="normal" fill="#233247"><tspan>动作与执行</tspan></text>
+</svg>

@@ -18,7 +18,11 @@ all or a list uses DQ_teacher/d1-piper-pick-multi-ekf. TensorBoard then shows
 "SuccessRate / total" and "SuccessRate / <object>" (window: about 100 episodes per object).
 Resume a run with the same OBJECTS; record videos per object with
 play_teacher_sgs_ekf.sh --task-mode saved --object_name <object>.
-The baseline is ordinary PPO. SGS, TSIL, margin tokens, the margin curriculum
+Without method flags this trains the EKF teacher with ordinary PPO. The DQ-Net
+baseline for comparisons is train_teacher_d1_piper_baseline.sh (velocity
+observations, no EKF forecasts, no critic progress input, every method off).
+--velocity_obs keeps the velocity observations here too (default: removed).
+SGS, TSIL, margin tokens, the margin curriculum
 and HITS are disabled. R-online (online time-to-reach T plus interception
 shaping, all off by default) is enabled with:
   --reach_model new:mlp --reach_online --margin_reward
@@ -65,6 +69,7 @@ EOF
 
 dry_run=false
 use_wandb=true
+velocity_obs=false
 objects="${OBJECTS:-sugar_box}"
 teacher_args=()
 args=("$@")
@@ -74,6 +79,8 @@ for ((i = 0; i < ${#args[@]}; i++)); do
         --help|-h) usage; exit 0 ;;
         --dry-run) dry_run=true ;;
         --no-wandb) use_wandb=false ;;
+        # Replaces the default --no_velocity_obs below (the two contradict each other).
+        --velocity_obs) velocity_obs=true ;;
         # The object choice also sets the default output directory below.
         --object_name) i=$((i + 1)); objects="${args[i]:-}" ;;
         --object_name=*) objects="${arg#*=}" ;;
@@ -102,7 +109,7 @@ cmd=(
     --motion_level Level03 --task B1Z1PickMulti --object_name "$objects"
     --rl_device "$rl_device" --sim_device "${SIM_DEVICE:-$rl_device}"
     --num_envs "${NUM_ENVS:-8192}" --timesteps "${TIMESTEPS:-120000}"
-    --roboinfo --small_value_set_zero --rand_control --no_velocity_obs
+    --roboinfo --small_value_set_zero --rand_control
     --action_scaling normalized --critic_time_obs --success_mode hold
     --future_pose_horizons 0.60 0.90
     --ekf_history 5 --ekf_q_scale 10.0 --ekf_r_scale 0.0001
@@ -110,6 +117,11 @@ cmd=(
     --wandb_project "${WANDB_PROJECT:-isaacgym}" --wandb_name "$run_name"
     --seed "$seed" --headless
 )
+if "$velocity_obs"; then
+    cmd+=(--velocity_obs)
+else
+    cmd+=(--no_velocity_obs)
+fi
 if [[ -n "${LOW_POLICY_PATH:-}" ]]; then
     cmd+=(--low_policy_path "$LOW_POLICY_PATH")
 fi

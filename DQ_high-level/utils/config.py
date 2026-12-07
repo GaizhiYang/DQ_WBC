@@ -395,6 +395,21 @@ def select_objects(asset_multi, spec=None):
     return selected
 
 
+def apply_velocity_obs_config(cfg, args):
+    """--no_velocity_obs / --velocity_obs override env.noVelocityObs; returns whether velocities are observed.
+
+    The velocity observations are the robot's local linear velocity (3) and the
+    object's planar velocity relative to it (2), DQ-Net's velocity input.
+    Without either flag the (saved) YAML decides.
+    """
+    remove, keep = getattr(args, "no_velocity_obs", False), getattr(args, "velocity_obs", False)
+    if remove and keep:
+        raise ValueError("--velocity_obs and --no_velocity_obs contradict each other")
+    if remove or keep:
+        cfg["env"]["noVelocityObs"] = bool(remove)
+    return not cfg["env"].get("noVelocityObs", False)
+
+
 def apply_pose_prediction_config(cfg, args):
     """Apply only explicit CLI overrides, preserving saved experiment settings."""
     settings = cfg["env"].setdefault("posePrediction", {})
@@ -1013,6 +1028,9 @@ def get_parser():
                         help="Critic frames including current. Defaults to saved YAML or 1.")
     parser.add_argument("--no_velocity_obs", action="store_true",
                         help="Remove robot local linear velocity (3D) and object-relative planar velocity (2D) from B1Z1PickMulti teacher observations.")
+    parser.add_argument("--velocity_obs", action="store_true",
+                        help="Keep those velocity observations even if the YAML sets env.noVelocityObs "
+                             "(the DQ-Net teacher input; the D1 YAML removes them).")
     # Not a mutually exclusive group: the last flag wins, so launcher defaults
     # can be overridden by appending the opposite flag.
     parser.add_argument("--critic_time_obs", dest="critic_time_obs", action="store_true",

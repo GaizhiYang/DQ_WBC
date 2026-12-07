@@ -26,7 +26,7 @@ from utils.config import (load_cfg, get_params, copy_cfg, configure_teacher_expe
                           apply_action_scaling_config, apply_reward_options, apply_margin_config,
                           apply_ee_delta_limits, apply_critic_history_config, saved_history_frames,
                           teacher_robot_start_pose, validate_teacher_robot_config, apply_esra_config,
-                          select_objects)
+                          select_objects, apply_velocity_obs_config)
 import utils.wrapper as wrapper
 import time
 from legged_gym.envs.manip_loco.b1z1_config import B1Z1RoughCfg
@@ -58,7 +58,8 @@ def restore_eval_arguments(args):
     for name in ("roboinfo", "observe_gait_commands", "small_value_set_zero", "no_feature",
                  "mask_arm", "pitch_control", "rand_control", "arm_delay", "rand_cmd_scale",
                  "rand_depth_clip", "stop_pick", "use_tanh", "last_commands", "no_velocity_obs",
-                 "critic_time_obs", "actor_history_frames", "action_scaling", "critic_reward_state"):
+                 "velocity_obs", "critic_time_obs", "actor_history_frames", "action_scaling",
+                 "critic_reward_state"):
         if name in saved:
             setattr(args, name, saved[name])
     # Frame counts come from the run itself (its saved YAML for older runs, which
@@ -559,9 +560,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         raise ValueError("TSIL evaluation requires a checkpoint with matching temporal state and normalization")
     prediction_cfg = apply_pose_prediction_config(cfg, args)
     cprint(f"Teacher future pose observations: {prediction_cfg}", "yellow")
-    if args.no_velocity_obs:
-        cfg["env"]["noVelocityObs"] = True
-    cprint(f"Teacher velocity observations: {'disabled' if cfg['env'].get('noVelocityObs', False) else 'enabled'}", "yellow")
+    velocity_obs = apply_velocity_obs_config(cfg, args)
+    cprint(f"Teacher velocity observations: {'enabled' if velocity_obs else 'disabled'}", "yellow")
     if args.critic_time_obs is not None:
         cfg["env"]["criticTimeObs"] = args.critic_time_obs
     cprint(f"Teacher critic episode-progress input: {'enabled' if cfg['env'].get('criticTimeObs', False) else 'disabled'}", "yellow")
