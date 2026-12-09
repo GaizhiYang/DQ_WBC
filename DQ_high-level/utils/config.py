@@ -246,6 +246,7 @@ def validate_teacher_robot_config(cfg, args):
     env_cfg = cfg["env"]
     if env_cfg.get("robotProfile", "b1z1") != "d1_piper_l":
         return
+    _d1_arm_control_settings(env_cfg)
     if args.task not in ("", "B1Z1PickMulti"):
         raise ValueError("D1/Piper teacher requires --task B1Z1PickMulti")
     args.task = "B1Z1PickMulti"
@@ -274,6 +275,56 @@ def validate_teacher_robot_config(cfg, args):
         raise ValueError("D1/Piper env.low_policy_path must point to the exported .onnx policy")
 
 
+def _d1_arm_control_settings(env_cfg):
+    from utils.d1_piper_robot import resolve_arm_target_frame
+    settings = {"armTargetFrame": resolve_arm_target_frame(env_cfg)}
+    for key, default in (("armIkDamping", .02), ("armMaxJointTargetVelocity", 1.)):
+        value = env_cfg.get(key, default)
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0):
+            raise ValueError("env.%s must be finite and positive" % key)
+        settings[key] = float(value)
+    return settings
+
+
+def validate_d1_resume_arm_control(cfg, run_dir):
+    """Prevent a new template from silently changing an existing run's IK.
+
+    The launcher passes --cfg_file explicitly, so --resume does not otherwise
+    reload the saved YAML. Existing snapshots are not overwritten by training;
+    accepting a different controller would make the recorded run misleading.
+    """
+    env_cfg = cfg["env"]
+    if env_cfg.get("robotProfile", "b1z1") != "d1_piper_l":
+        return
+    run_dir = Path(run_dir)
+    metadata_path = run_dir / "teacher_run.json"
+    metadata = json.loads(metadata_path.read_text()) if metadata_path.is_file() else {}
+    name = metadata.get("config_file")
+    if name:
+        saved_path = run_dir / Path(name).name
+        if not saved_path.is_file():
+            raise ValueError("Cannot verify D1/Piper resume: saved config is missing: %s" % saved_path)
+    else:
+        candidates = sorted(set(run_dir.glob("*.yaml")) | set(run_dir.glob("*.yml")))
+        if len(candidates) != 1:
+            raise ValueError("Cannot verify D1/Piper resume: expected one saved YAML in %s; "
+                             "teacher_run.json must identify config_file when multiple snapshots exist" % run_dir)
+        saved_path = candidates[0]
+    saved_cfg = load_cfg(str(saved_path.resolve()))
+    saved_env = saved_cfg.get("env", {})
+    if saved_env.get("robotProfile", "b1z1") != "d1_piper_l":
+        raise ValueError("Cannot resume D1/Piper with a different saved robot profile: %s" % saved_path)
+    saved = _d1_arm_control_settings(saved_env)
+    requested = _d1_arm_control_settings(env_cfg)
+    differences = ["%s: saved=%r, requested=%r" % (key, value, requested[key])
+                   for key, value in saved.items() if value != requested[key]]
+    if differences:
+        raise ValueError("Cannot --resume D1/Piper with different arm control settings (%s). "
+                         "Use a new RUN_NAME for changed control, or pass --cfg_file %s "
+                         "to keep the original behavior." % ("; ".join(differences), saved_path))
+
+
 def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     """Apply entrypoint overrides without changing the planned reward horizon."""
     if args.timesteps <= 0:
@@ -284,8 +335,12 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     apply_teacher_robot_config(cfg, args)
     if getattr(args, "motion_level", None) is not None:
         env_cfg["D1_bench_task_level"] = args.motion_level
-    env_cfg["level03Motion"] = level03_motion_config(env_cfg)
-    reset_cfg = level03_reset_config(env_cfg)
+    reference_baseline = env_cfg.get("referenceBaseline", False)
+    if type(reference_baseline) is not bool:
+        raise ValueError("env.referenceBaseline must be Boolean")
+    if not reference_baseline:
+        env_cfg["level03Motion"] = level03_motion_config(env_cfg)
+    reset_cfg = None if reference_baseline else level03_reset_config(env_cfg)
     if reset_cfg is not None:
         env_cfg["level03Reset"] = reset_cfg
     apply_actor_history_config(cfg, args)

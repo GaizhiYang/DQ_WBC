@@ -4,34 +4,34 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: bash DQ_high-level/train_teacher_d1_piper_baseline.sh [--dry-run] [--no-wandb] [--velocity_obs] [teacher arguments...]
+Usage: bash DQ_high-level/train_teacher_d1_piper_baseline.sh [--dry-run] [--wandb|--no-wandb] [--velocity_obs] [teacher arguments...]
 
-Baseline for experiment comparisons: the DQ-Net teacher (doc/papers/DQ-NET.pdf) on
-D1 + Piper-L. By default its actor reads one frame without velocity observations,
-like the paper's "DQ-Net w/o vel." variant: the object features, the object pose,
-proprioception and the GFM output (attention over the 30 grasp candidates with a
-query from the object features and the current pose only).
+Level03 teacher aligned with /root/gpufree-data/DQ_WBC on D1 + Piper-L.
+The dedicated data/cfg/DQ_teacher_d1_piper_baseline.yaml restores the reference
+motion, resets, rewards, termination, legacy RPY actions and PPO settings.
+Piper uses its original body-attached EE goal and caches one complete IK solve
+per teacher action (env.armTargetFrame=body), as requested for training speed.
+This controller behavior differs from the reference's fixed world target.
+The default actor and critic read one frame without the five robot/object
+linear-velocity observation channels. D1's ONNX controller has no B1 gait inputs.
   --velocity_obs   adds the velocity observations, robot local linear velocity 3 +
                    object planar velocity relative to the robot 2: the full DQ-Net
                    teacher input. (The paper's w/o vel. drops the object velocity;
                    the default here also drops the robot's linear velocity.)
   --actor_history_frames 4 --critic_history_frames 4
-                   the method launcher's frames, for a control with equal history.
+                   an explicit history ablation (not the reference default).
 
-Compared with train_teacher_d1_piper_ekf.sh only the teacher inputs and the methods
-differ; the YAML, robot, Level03 task, rewards, PPO settings, normalized action
-scaling, hold success rule and every other default are shared:
-                                        here   train_teacher_d1_piper_ekf.sh
-  history frames, actor + critic        1+1    4+4 (from the YAML)
-  velocity observations                 off    off (--velocity_obs turns them on in both)
-  EKF future object poses               off    on
-  critic episode-progress input         off    on
-  R-online, ESRA-v2                     off    by flag
-  HITS, SGS, TSIL                       off    off
-Flags for EKF forecasts, critic inputs and these methods are rejected here.
-Differences from the paper that remain: the robot and its rotation6d EE actions,
-this repository's Level03 task and rewards, and 8192 environments x 120000 steps
-(the paper: 6000 x 80000).
+Defaults match the reference YAML/README, not the paper: 5000 environments,
+120000 steps, pick_up=3.5, lift threshold=0.35 m and holdSteps=25. Level03 is
+selected explicitly (the reference YAML currently says Level04). SEED is honored
+instead of copying the reference entrypoint's hardcoded seed 43.
+The reference pays pick_up on counter >=15. SuccessRate keeps this repository's
+completed-episode rolling window and strict continuous-hold success criterion;
+its passive metric counter does not alter the reference reward counter.
+Terrain stays plane, as requested, rather than the reference trimesh + plane.
+EKF forecasts, extra critic inputs, R-online, ESRA, HITS, SGS and TSIL are off.
+W&B upload is on by default; use --no-wandb to disable it.
+Local TensorBoard logs are written in either case.
 
 Objects, as in train_teacher_d1_piper_ekf.sh: the D1 YAML lists 30.
   OBJECTS=sugar_box (default) | OBJECTS=all | OBJECTS=green_bowl,mug,... (or --object_name ...)
@@ -45,7 +45,7 @@ Environment overrides:
   PYTHON_BIN       Python from the activated dqwbc environment (default: python)
   LOW_POLICY_PATH  Alternative D1/Piper exported policy.onnx (default: path in YAML)
   OBJECTS          Objects: one name, a comma-separated list, or all (default: sugar_box)
-  NUM_ENVS         Parallel environments (default: 8192)
+  NUM_ENVS         Parallel environments (default: 5000)
   TIMESTEPS        Planned training steps (default: 120000)
   SEED             Random seed (default: 44)
   RL_DEVICE        Policy device (default: cuda:0)
@@ -66,6 +66,7 @@ EOF
 dry_run=false
 use_wandb=true
 velocity_obs=false
+resume_requested=false
 objects="${OBJECTS:-sugar_box}"
 teacher_args=()
 args=("$@")
@@ -74,7 +75,9 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     case "$arg" in
         --help|-h) usage; exit 0 ;;
         --dry-run) dry_run=true ;;
+        --wandb) use_wandb=true ;;
         --no-wandb) use_wandb=false ;;
+        --resume) resume_requested=true; teacher_args+=("$arg") ;;
         # Replaces the default --no_velocity_obs below (the two contradict each other).
         --velocity_obs) velocity_obs=true ;;
         # The object choice also sets the default output directory below.
@@ -105,17 +108,16 @@ seed="${SEED:-44}"
 rl_device="${RL_DEVICE:-cuda:0}"
 run_name="${RUN_NAME:-d1_piper_dqnet_seed${seed}_$(TZ=Asia/Shanghai date +%Y%m%d_%H%M%S)}"
 
-# Same base command as train_teacher_d1_piper_ekf.sh without its observation choices
-# (--critic_time_obs and the EKF settings), plus DQ-Net's single frame; frame
-# counts passed as teacher arguments come later and replace it.
+# Explicit overrides are useful for smoke checks and labeled ablations.
+# The command without overrides follows the reference Level03 configuration.
 cmd=(
     "$python_bin" train_multistate_DQ_teacher.py
-    --cfg_file data/cfg/DQ_teacher_d1_piper.yaml
+    --cfg_file data/cfg/DQ_teacher_d1_piper_baseline.yaml
     --motion_level Level03 --task B1Z1PickMulti --object_name "$objects"
     --rl_device "$rl_device" --sim_device "${SIM_DEVICE:-$rl_device}"
-    --num_envs "${NUM_ENVS:-8192}" --timesteps "${TIMESTEPS:-120000}"
+    --num_envs "${NUM_ENVS:-5000}" --timesteps "${TIMESTEPS:-120000}"
     --roboinfo --small_value_set_zero --rand_control
-    --action_scaling normalized --success_mode hold
+    --action_scaling legacy --success_mode hold
     --actor_history_frames 1 --critic_history_frames 1
     --experiment_dir "${EXPERIMENT_DIR:-$default_experiment_dir}"
     --wandb_project "${WANDB_PROJECT:-isaacgym}" --wandb_name "$run_name"
@@ -148,8 +150,16 @@ printf '\n'
 if "$dry_run"; then
     exit 0
 fi
+run_directory="${EXPERIMENT_DIR:-$default_experiment_dir}/$run_name"
+if ! "$resume_requested" && [[ -f "$run_directory/teacher_run.json" || -d "$run_directory/checkpoints" ]]; then
+    echo "Run directory already contains training data: $run_directory" >&2
+    echo "Choose a new RUN_NAME to keep the reference-aligned experiment separate from existing logs/checkpoints." >&2
+    exit 2
+fi
 python_lib_dir="$("$python_bin" -c 'import sys; print(sys.prefix + "/lib")')"
 python_executable="$("$python_bin" -c 'import sys; print(sys.executable)')"
+torch_lib_dir="$("$python_bin" -c 'import importlib.util, pathlib; print(pathlib.Path(importlib.util.find_spec("torch").origin).parent / "lib")')"
 export PATH="$(dirname -- "$python_executable"):$PATH"
-export LD_LIBRARY_PATH="${python_lib_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+# CUDA linear algebra is lazily dlopened when Piper's IK uses its fallback.
+export LD_LIBRARY_PATH="${python_lib_dir}:${torch_lib_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 exec "${cmd[@]}"

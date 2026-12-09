@@ -28,14 +28,33 @@ ESRA 多物体（30 种；OBJECTS 也可以写逗号分隔的子集，如 OBJECT
 OBJECTS=all SEED=44 RUN_NAME=esra_full_6d_multi30_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal pose --esra_privileged_critic --esra_supervision --margin_reward
 
 
-DQ-Net 教师 baseline（默认单帧、无速度观测，对应论文的 DQ-Net w/o vel.；无 EKF、无 critic 时间输入、R-online/ESRA 全关，其余设置与上面的脚本相同；上面那条 baseline 是 4+4 帧、带 EKF 和 critic 时间输入的 EKF 教师，不是 DQ-Net 教师；输出目录 DQ_teacher/d1-piper-pick-sugar-box-dqnet）
+DQ-Net 教师 baseline（对齐 `/root/gpufree-data/DQ_WBC` 的原始教师源码，指定 Level03；D1/Piper 本体适配，默认单帧、无机器人/物体线速度观测；独立配置 `DQ_high-level/data/cfg/DQ_teacher_d1_piper_baseline.yaml`。默认 5000 环境 × 120000 步、legacy RPY 动作、二值夹爪、原始分段随机桌面运动。EKF/R-online 脚本仍使用原有任务配置，不能再视为仅观测不同的对照；输出目录 DQ_teacher/d1-piper-pick-sugar-box-dqnet）
 SEED=44 RUN_NAME=dqnet_d1piper_s44 bash DQ_high-level/train_teacher_d1_piper_baseline.sh
 
-DQ-Net 教师 baseline 加速度观测（论文完整 DQ-Net 教师的输入）
+DQ-Net 教师 baseline 加入机器人/物体线速度观测（显式观测消融）
 SEED=44 RUN_NAME=dqnet_vel_d1piper_s44 bash DQ_high-level/train_teacher_d1_piper_baseline.sh --velocity_obs
 
 DQ-Net 教师 baseline 多物体（输出目录 DQ_teacher/d1-piper-pick-multi-dqnet）
-OBJECTS=all SEED=44 RUN_NAME=dqnet_multi30_s44 bash DQ_high-level/train_teacher_d1_piper_baseline.sh
+OBJECTS=all SEED=44 RUN_NAME=dqnet_multi30_s44_aligned bash DQ_high-level/train_teacher_d1_piper_baseline.sh
+
+该命令遵从显式 `SEED=44`，不沿用参考入口硬编码的 43。参考 YAML 当前是 Level04，本命令按实验要求使用 Level03；30 个物体条目、奖励权重（pick_up=3.5）、PPO 和物体运动来自参考实现。按用户要求地形保持纯平面，成功率沿用本仓库的完成回合滑动窗口（30 个物体时最近 3000 回合）及严格连续保持判定，不使用参考首次抬升/累计成功率。统计使用独立计数器，不改变参考训练奖励：pick_counter>=15 后逐步发放 pick_up，达到 holdSteps=25 时终止。抬升阈值仍与参考配置一致为 0.35 米。D1 保留自身站立高度、关节/驱动/IK、TCP 坐标修正和 ONNX 控制器；不伪造 B1 专属 gait 观测，常规关节速度本体感知仍保留。
+
+参考代码中未写进 YAML 的随机化也启用：机身总附加质量 `U[0,15] kg` 按原质量比例分配到 D1 前后机身，两个机身 COM 同时偏移各轴 `U[-0.1,0.1] m`，惯性按质量比缩放。参考夹爪刚度 `U[2,5]` 转成相对系数 `/3.5`，乘 Piper 名义刚度 `50 N/m`；重置采用参考近全开随机分布，按开度比例映射到对称两指，并截断参考超限位置。Piper 的动力学、解析 IK、1 rad/s 关节目标限速及控制器参数仍属本体适配，不与 B1 数值相同。输入只包含真实关节位置，不额外加入派生夹爪开度，默认总观测维度为 1280。
+
+按用户选择恢复原 Piper 控制方式：`env.armTargetFrame: body`，末端目标随底盘移动，每个高层动作只计算一次完整 IK，在后续 28/32 个物理步复用解并执行关节目标限速。这是相对参考固定世界系目标的明确例外。旧 v2/v3 保存的 YAML 缺少此字段时仍按原来的 `world` 方式回放；普通 D1 配置缺字段则保持 `body`。切换控制方式应使用新 `RUN_NAME`，不与旧 v3 日志混合。
+
+按要求开启 W&B 默认上传，项目默认为 `isaacgym`，运行名为 `RUN_NAME`；本地 TensorBoard 同时保留，使用 `--no-wandb` 可关闭上传。这是相对参考 README 命令保留的日志配置差异。验证使用 `dqwbc` 环境；可先 `conda activate dqwbc`，或设置 `PYTHON_BIN=/opt/conda/envs/dqwbc/bin/python`。参考仓库没有锁定完整历史依赖版本，因此不能据源码相同宣称历史运行环境逐项相同。
+
+未开启 W&B 的已有训练可用 `python DQ_high-level/sync_teacher_wandb.py --run_dir <训练目录> --once` 补传 TensorBoard 标量日志。若训练仍在运行，将 `--once` 换成 `--train_pid <训练进程PID>`，同步程序会持续跟踪并在训练退出后上传最后一批。它保留原始 `iteration` 横轴，并在训练目录的 `wandb_sync.json` 保存运行链接和上传进度，重复执行会接续同一个 W&B run。
+
+仅检查命令：在上面命令末尾加 `--dry-run --no-wandb`。小规模验证可显式设置 `NUM_ENVS=60` 并加 `--stop_after 24`，不会把 120000 步的奖励日程缩短成 24 步。
+新实验必须使用新 `RUN_NAME`；启动脚本拒绝把从头训练的日志和检查点写进已有运行目录。
+
+
+
+OBJECTS=all NUM_ENVS=8192 SEED=44 RUN_NAME=dqnet_multi30_s44_8192_aligned_v2 bash DQ_high-level/train_teacher_d1_piper_baseline.sh
+
+这里对齐的是训练入口。兼容模式仍保留参考代码的旧式 eval（首次抬升即终止），不能直接用它测量连续保持成功率。
 
 多物体录像（每次录一种物体，--object_name 必须是该 run 训练过的物体）
 bash DQ_high-level/play_teacher_sgs_ekf.sh --run_dir DQ_high-level/DQ_teacher/d1-piper-pick-multi-ekf/esra_full_6d_multi30_s44 --task-mode saved --object_name mug --checkpoint latest --episodes 3 --seed 44 --device cuda:0

@@ -25,6 +25,19 @@ ASSET_FILE = "d1_piper_l/d1_piper_l.xml"  # Native PhysX tendon is imported via 
 ASSET_PATH = Path(__file__).resolve().parents[1] / "data" / "asset" / "d1_piper_l/d1_piper_l.urdf"
 
 
+def resolve_arm_target_frame(env_cfg):
+    """Resolve the target/caching contract without changing old saved runs.
+
+    Aligned v2/v3 snapshots predate armTargetFrame and used world targets with
+    IK recomputed every physics tick. Ordinary D1 snapshots used body targets
+    with one IK solve per high-level action. New runs select body explicitly.
+    """
+    frame = env_cfg.get("armTargetFrame", "world" if env_cfg.get("referenceBaseline", False) else "body")
+    if not isinstance(frame, str) or frame not in ("body", "world"):
+        raise ValueError("env.armTargetFrame must be body or world")
+    return frame
+
+
 def _triple(text):
     values = tuple(float(value) for value in text.split())
     if len(values) != 3 or not all(math.isfinite(value) for value in values):

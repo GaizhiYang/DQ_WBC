@@ -1,11 +1,8 @@
 """CPU checks for the DQ-Net teacher baseline on D1 + Piper-L (train_teacher_d1_piper_baseline.sh).
 
-By default the baseline is the paper's teacher with one frame and no velocity
-observations (its "DQ-Net w/o vel." variant); --velocity_obs adds them. It must
-differ from train_teacher_d1_piper_ekf.sh only in what the teacher observes (one
-history frame, EKF forecasts off, critic progress input off) and in the methods
-switched off, so the two launchers make a controlled comparison. Isaac Gym
-itself is not needed.
+The default matches the supplied reference repository's Level03 teacher with
+D1 hardware and without the five linear-velocity channels. EKF method runs
+retain their existing configuration. Isaac Gym itself is not needed.
 """
 
 import ast
@@ -31,7 +28,10 @@ BASELINE = ROOT / "train_teacher_d1_piper_baseline.sh"
 METHOD = ROOT / "train_teacher_d1_piper_ekf.sh"
 FEATURES, ACTIONS, CANDIDATE_OBS = 1024, 9, 180
 ROBOT = 74  # D1 _compute_robot_obs (rotation6d) without the velocities and the world pose
-BASELINE_FRAME = FEATURES + ROBOT + CANDIDATE_OBS + ACTIONS  # no velocities, no EKF, no time channel
+# The reference interface adds 9 physical joint channels over B1 (5 positions +
+# 4 velocities), not the existing D1 interface's 10 including derived aperture.
+# Drop that aperture and the 6 extra rotation6d channels for the RPY baseline.
+BASELINE_FRAME = FEATURES + (ROBOT - 1 - 6) + CANDIDATE_OBS + ACTIONS
 VELOCITY_FRAME = BASELINE_FRAME + 5  # --velocity_obs: robot linear velocity 3 + object relative planar 2
 EKF_FRAME = FEATURES + ROBOT + 1 + 13 + CANDIDATE_OBS + ACTIONS  # time channel, 2 EKF poses + validity
 TEACHER_INPUTS = {"env.criticTimeObs", "env.posePrediction.enabled"}
@@ -43,7 +43,7 @@ def dry_run(script, *argv, **environment):
            if key not in ("OBJECTS", "EXPERIMENT_DIR", "NUM_ENVS", "SEED", "TIMESTEPS")}
     env.update(environment)
     env.setdefault("RUN_NAME", "run")
-    return subprocess.run(["bash", str(script), "--dry-run", "--no-wandb", *argv],
+    return subprocess.run(["bash", str(script), "--dry-run", *argv],
                           cwd="/tmp", text=True, capture_output=True, env=env)
 
 
@@ -92,14 +92,29 @@ def differing_keys(left, right):
 
 
 class BaselineLauncherTests(unittest.TestCase):
+    def test_existing_training_directory_is_not_overwritten_by_a_fresh_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory) / 'existing'
+            (run / 'checkpoints').mkdir(parents=True)
+            checkpoint = run / 'checkpoints' / 'best_agent.pt'
+            checkpoint.write_bytes(b'existing experiment')
+            env = dict(os.environ, EXPERIMENT_DIR=directory, RUN_NAME='existing',
+                       PYTHON_BIN='/bin/false')
+            result = subprocess.run(['bash', str(BASELINE), '--no-wandb'], cwd='/tmp',
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('Choose a new RUN_NAME', result.stderr)
+            self.assertEqual(checkpoint.read_bytes(), b'existing experiment')
+
     def test_defaults_are_one_frame_without_velocities_and_every_method_off(self):
         args = launcher_args(BASELINE)
         self.assertEqual((args.object_name, args.experiment_dir, args.wandb_name),
                          ("sugar_box", "DQ_teacher/d1-piper-pick-sugar-box-dqnet", "run"))
         self.assertEqual((args.num_envs, args.timesteps, args.seed, args.motion_level),
-                         (8192, 120000, 44, "Level03"))
+                         (5000, 120000, 44, "Level03"))
+        self.assertTrue(args.wandb)
         self.assertEqual((args.robot_profile, args.action_scaling, args.success_mode, args.sgs_mode, args.hits),
-                         ("d1_piper_l", "normalized", "hold", "disabled", "off"))
+                         ("d1_piper_l", "legacy", "hold", "disabled", "off"))
         self.assertEqual((args.actor_history_frames, args.critic_history_frames), (1, 1))
         self.assertTrue(args.no_velocity_obs)
         self.assertFalse(args.velocity_obs)
@@ -110,6 +125,9 @@ class BaselineLauncherTests(unittest.TestCase):
                 self.assertIs(getattr(args, name), False)
         self.assertEqual(args.reach_model, "")
         env = resolved_config(args)["env"]
+        self.assertTrue(env["referenceBaseline"])
+        self.assertEqual(env["armOrientationRepresentation"], "rpy")
+        self.assertEqual(env["armTargetFrame"], "body")
         self.assertEqual((env["noVelocityObs"], env["criticTimeObs"], env["criticRewardStateObs"]),
                          (True, False, False))
         self.assertFalse(env["posePrediction"]["enabled"])
@@ -118,28 +136,53 @@ class BaselineLauncherTests(unittest.TestCase):
         self.assertFalse(env["esra"]["enabled"] or env["esra"]["supervision"] or env["esra"]["privilegedCritic"])
         self.assertEqual((env["actorHistoryFrames"], env["criticHistoryFrames"]), (1, 1))
 
-    def test_only_the_teacher_inputs_differ_from_the_method_launcher(self):
+    def test_wandb_is_enabled_by_default_and_the_last_explicit_flag_wins(self):
+        for flags, enabled in ((("--wandb",), True), (("--no-wandb",), False),
+                               (("--wandb", "--no-wandb"), False),
+                               (("--no-wandb", "--wandb"), True)):
+            with self.subTest(flags=flags):
+                self.assertIs(launcher_args(BASELINE, *flags).wandb, enabled)
+
+    def test_reference_task_is_separate_from_existing_ekf_task(self):
         for objects in ("sugar_box", "all"):
             with self.subTest(objects=objects):
                 baseline = launcher_args(BASELINE, OBJECTS=objects)
                 method = launcher_args(METHOD, OBJECTS=objects)
-                self.assertEqual(differing_keys(resolved_config(method), resolved_config(baseline)),
-                                 TEACHER_INPUTS | FRAMES)
-                for name in ("cfg_file", "object_name", "num_envs", "timesteps", "seed", "motion_level",
-                             "roboinfo", "small_value_set_zero", "rand_control", "action_scaling",
-                             "success_mode", "robot_profile", "headless", "task", "no_velocity_obs"):
+                ref_cfg, method_cfg = resolved_config(baseline), resolved_config(method)
+                self.assertNotEqual(baseline.cfg_file, method.cfg_file)
+                self.assertFalse(method_cfg["env"].get("referenceBaseline", False))
+                self.assertEqual(method_cfg["env"]["actionScaling"], "normalized")
+                self.assertEqual(method_cfg["env"]["successMode"], "hold")
+                self.assertEqual(ref_cfg["env"]["successMode"], "hold")
+                self.assertEqual(ref_cfg["env"]["terrainType"], "plane")
+                self.assertEqual((ref_cfg["env"]["liftedSuccessThreshold"], ref_cfg["env"]["holdSteps"]), (.35, 25))
+                self.assertEqual(ref_cfg["reward"]["scales"]["pick_up"], 3.5)
+                for name in ("object_name", "timesteps", "seed", "motion_level",
+                             "roboinfo", "small_value_set_zero", "rand_control",
+                             "robot_profile", "headless", "task", "no_velocity_obs"):
                     self.assertEqual(getattr(baseline, name), getattr(method, name), name)
                 self.assertTrue(baseline.experiment_dir.endswith("-dqnet"))
                 self.assertTrue(method.experiment_dir.endswith("-ekf"))
-        # The variants: velocities on one or both sides, and the method's frames for the baseline.
-        for baseline_argv, method_argv, expected in (
-                (("--velocity_obs",), (), TEACHER_INPUTS | FRAMES | {"env.noVelocityObs"}),
-                (("--velocity_obs",), ("--velocity_obs",), TEACHER_INPUTS | FRAMES),
-                (("--actor_history_frames", "4", "--critic_history_frames", "4"), (), TEACHER_INPUTS)):
-            with self.subTest(baseline=baseline_argv, method=method_argv):
-                self.assertEqual(differing_keys(resolved_config(launcher_args(METHOD, *method_argv)),
-                                                resolved_config(launcher_args(BASELINE, *baseline_argv))),
-                                 expected)
+
+    def test_reference_configuration_matches_supplied_source(self):
+        source = Path('/root/gpufree-data/DQ_WBC/DQ_high-level/data/cfg/DQ_teacher.yaml')
+        if not source.is_file():
+            self.skipTest('Supplied reference checkout is not available')
+        reference = yaml.safe_load(source.read_text())
+        actual = resolved_config(launcher_args(BASELINE, OBJECTS='all'))
+        self.assertEqual(actual['sim'], reference['sim'])
+        self.assertEqual(actual['sensor'], reference['sensor'])
+        self.assertEqual(actual['env']['asset']['asset_multi'], reference['env']['asset']['asset_multi'])
+        self.assertEqual(actual['env']['plane'], reference['env']['plane'])
+        for key in ('numEnvs', 'envSpacing', 'maxEpisodeLength', 'controlFrequencyInv',
+                    'controlFrequencyLow', 'imgDelayFrame', 'liftedSuccessThreshold',
+                    'liftedInitThreshold', 'baseObjectDisThreshold', 'holdSteps'):
+            self.assertEqual(actual['env'][key], reference['env'][key], key)
+        for key, value in reference['reward']['scales'].items():
+            self.assertEqual(actual['reward']['scales'][key], value, key)
+        self.assertEqual(actual['reward']['base_height_target'], .45)  # D1 body height
+        self.assertEqual(actual['env']['D1_bench_task_level'], 'Level03')
+        self.assertEqual(actual['seed'], 44)  # User's seed, not the reference's hardcoded 43
 
     def test_methods_and_other_inputs_are_rejected(self):
         for argv in (("--esra",), ("--esra_supervision",), ("--reach_model", "new:mlp"), ("--reach_online",),
@@ -167,7 +210,7 @@ class BaselineLauncherTests(unittest.TestCase):
         self.assertEqual(dry_run(BASELINE, "--object_name").returncode, 2)
 
     def test_a_custom_yaml_cannot_change_the_inputs_or_switch_the_methods_on(self):
-        cfg = yaml.safe_load((ROOT / "data/cfg/DQ_teacher_d1_piper.yaml").read_text())
+        cfg = resolved_config(launcher_args(BASELINE))
         env = cfg["env"]
         env.update(noVelocityObs=False, criticTimeObs=True, criticRewardStateObs=True,
                    actorHistoryFrames=4, criticHistoryFrames=4)
@@ -315,7 +358,7 @@ class BaselineObservationLayoutTests(unittest.TestCase):
             with self.subTest(frames=frames, width=width):
                 kwargs = dict(num_future_pose_obs=0, actor_history_frames=frames, critic_history_frames=frames)
                 policy = Policy(frames * width, ACTIONS, "cpu", FEATURES, 128, None, None, None,
-                                action_scaling="normalized", **kwargs)
+                                action_scaling="legacy", **kwargs)
                 critic = Value(frames * width, ACTIONS, "cpu", FEATURES, 128, None, None, None, **kwargs)
                 # DQ-Net's GFM query: object features (128) and the current object pose (6), Linear(134 -> 64).
                 self.assertEqual((policy.query_proj.in_features, policy.query_proj.out_features), (134, 64))

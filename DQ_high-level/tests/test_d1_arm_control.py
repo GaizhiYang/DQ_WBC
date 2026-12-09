@@ -18,7 +18,7 @@ import torch
 import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from utils.d1_piper_robot import ASSET_PATH, load_d1_piper_spec
+from utils.d1_piper_robot import ASSET_PATH, load_d1_piper_spec, resolve_arm_target_frame
 
 
 def quat_mul(a, b):
@@ -59,6 +59,7 @@ def production_methods():
     if {node.name for node in methods} != names:
         raise AssertionError('D1 production control methods changed; update the CPU harness')
     namespace = dict(torch=torch, F=F, gymapi=SimpleNamespace(DOF_MODE_EFFORT=3),
+                     resolve_arm_target_frame=resolve_arm_target_frame,
                      quat_mul=quat_mul, quat_apply=quat_apply,
                      quat_conjugate=quat_conjugate, quat_from_euler_xyz=quat_from_euler_xyz)
     exec(compile(ast.Module(body=methods, type_ignores=[]), str(path), 'exec'), namespace)
@@ -72,7 +73,7 @@ class D1ActuatorUnitsTests(unittest.TestCase):
     def test_sim5_static_effort_is_never_written_as_gym_load_scaled_friction(self):
         spec = load_d1_piper_spec()
         names = tuple(reversed(spec.dof_names))
-        env = SimpleNamespace(robot_spec=spec, dof_names=names)
+        env = SimpleNamespace(robot_spec=spec, dof_names=names, reference_baseline=False)
         properties = np.ones(len(spec.dof_names), dtype=[('driveMode', 'i4')] +
                              [(field, 'f4') for field in
                               ('stiffness', 'damping', 'effort', 'velocity', 'friction', 'armature')])

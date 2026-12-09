@@ -1,0 +1,459 @@
+# DQ-Net Level03 compatibility with /root/gpufree-data/DQ_WBC (2026-12-09).
+# This is a separate experiment configuration, not the EKF/R-online task.
+# Reference YAML/README defaults: 5000 envs, 120000 steps, all 30 objects.
+# The launcher selects Level03 and honors SEED (the reference hardcodes 43).
+# D1/Piper hardware/control/proprioception and the removal of the five
+# robot/object linear-velocity observation channels differ intentionally.
+# Per user request, keep plane terrain and the existing strict-hold rolling
+# success metric; its passive counter is separate from the reference reward.
+# RPY actions/observations, binary gripper, original random-table motion,
+# reset distribution, termination and reward timing
+# are restored by referenceBaseline. holdSteps=25 is the episode counter limit;
+# the source reward starts paying pick_up at counter 15, not only at success.
+# Keep even plate_holder.height=0.052 exactly as in the reference object list.
+# referenceBaseline also restores the hardcoded robot randomizations: total
+# chassis payload U[0,15] kg and COM offsets U[-.1,.1] m per axis, mapped to
+# D1's front/rear chassis. Piper aperture Kp is multiplied by U[2,5]/3.5;
+# reset opening maps the source -1.57+U[-.5,.5] rad to the coupled finger range
+# and clamps at the open stop. Its actuator units/nominal gains remain Piper's.
+# Per user request, retain the original Piper body-attached goal and cache one
+# complete analytic IK solution per high-level action. This is an intentional
+# controller difference from the reference's fixed-world, per-physics-step IK.
+# All 24 physical joint positions are observed; no redundant aperture channel.
+env:
+  numEnvs: 5000
+  numAgents: 1
+  envSpacing: 3
+  enableDebugVis: false
+  isFlagrun: false
+  maxEpisodeLength: 100
+  pdControl: true
+  powerScale: 1.0
+  controlFrequencyInv: 4
+  controlFrequencyLow: 8
+  imgDelayFrame: 4
+  D1_bench_task_level: Level03
+  liftedSuccessThreshold: 0.35
+  liftedInitThreshold: 0.05
+  baseObjectDisThreshold: 0.2
+  holdSteps: 25
+  lastCommands: false
+  low_policy_path: data/low_model/policy.onnx
+  taskddescription: '023'
+  asset:
+    assetRoot: data/asset
+    assetFileRobot: d1_piper_l/d1_piper_l.xml
+    assetFileObj: obj_set/
+    asset_multi:
+      green_bowl:
+        dict_idx: 0
+        height: 0.026
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      sugar_box:
+        dict_idx: 1
+        height: 0.045
+        orientation:
+        - 0.707
+        - 0
+        - 0
+        - 0.707
+        scale: 1.0
+      potato_chip_1:
+        dict_idx: 2
+        height: 0.086
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 0.8
+      plastic_peach:
+        dict_idx: 3
+        height: 0.0
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      plastic_banana:
+        dict_idx: 4
+        height: 0.019
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      green_cup:
+        dict_idx: 5
+        height: 0.031
+        orientation:
+        - 0.0
+        - 0.0
+        - 1.0
+        - 0.0
+        scale: 1.0
+      magic_clean:
+        dict_idx: 6
+        height: 0.127
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      power_drill:
+        dict_idx: 7
+        height: 0.094
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      soap_dish:
+        dict_idx: 8
+        height: 0.021
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      yellow_bowl:
+        dict_idx: 9
+        height: 0.026
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      pitcher:
+        dict_idx: 10
+        height: 0.12
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      blue_tea_box:
+        dict_idx: 11
+        height: 0.037
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      mug:
+        dict_idx: 12
+        height: 0.042
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      lipton_tea:
+        dict_idx: 13
+        height: 0.043
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      plastic_lemon:
+        dict_idx: 14
+        height: 0.0
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      plastic_apple:
+        dict_idx: 15
+        height: 0.0
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      plate_holder:
+        dict_idx: 16
+        height: 0.052
+        orientation:
+        - 0.7071
+        - 0.0
+        - 0.0
+        - 0.7071
+        scale: 1.0
+      book_holder_3:
+        dict_idx: 17
+        height: 0.078
+        orientation:
+        - 0
+        - 0
+        - 0.7071
+        - 0.7071
+        scale: 1.0
+      blue_moon:
+        dict_idx: 18
+        height: 0.124
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      plastic_orange:
+        dict_idx: 19
+        height: 0.0
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      pink_tea_box:
+        dict_idx: 20
+        height: 0.038
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      bleach_cleanser:
+        dict_idx: 21
+        height: 0.124
+        orientation:
+        - 0
+        - 0
+        - 0.7071
+        - 0.7071
+        scale: 0.5
+      phillips_screwdriver:
+        dict_idx: 22
+        height: 0.016
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      doraemon_bowl:
+        dict_idx: 23
+        height: 0.027
+        orientation:
+        - 0.0
+        - 0.0
+        - 1.0
+        - 0.0
+        scale: 1.0
+      orange_cup:
+        dict_idx: 24
+        height: 0.031
+        orientation:
+        - 0.0
+        - 0.0
+        - 1.0
+        - 0.0
+        scale: 1.0
+      blue_cup:
+        dict_idx: 25
+        height: 0.031
+        orientation:
+        - 0.0
+        - 0.0
+        - 1.0
+        - 0.0
+        scale: 1.0
+      cleanser:
+        dict_idx: 26
+        height: 0.088
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      bowl:
+        dict_idx: 27
+        height: 0.029
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      clear_box:
+        dict_idx: 28
+        height: 0.051
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+      suger_1:
+        dict_idx: 29
+        height: 0.04
+        orientation:
+        - 0.0
+        - 0.0
+        - 0.0
+        - 1.0
+        scale: 1.0
+    control:
+      stiffness:
+        joint: 80
+        z1: 5
+      damping:
+        joint: 2.0
+        z1: 0.5
+  plane:
+    staticFriction: 0.0
+    dynamicFriction: 0.0
+    restitution: 0.0
+  robotProfile: d1_piper_l
+  robotStartHeight: 0.45
+  robotStartPose:
+  - -2.0
+  - 0.0
+  - 0.45
+  armIkDamping: 0.02
+  armTargetFrame: body
+  armMaxJointTargetVelocity: 1.0
+  gripperControl:
+    kp: 50.0
+    kd: 1.5
+    effortLimit: 40.0
+    couplingStiffness: 100000.0
+    couplingDamping: 100.0
+  referenceBaseline: true
+  terrainType: plane
+  armOrientationRepresentation: rpy
+  noVelocityObs: true
+  actorHistoryFrames: 1
+  criticHistoryFrames: 1
+  criticTimeObs: false
+  criticRewardStateObs: false
+  actionScaling: legacy
+  successMode: hold
+  eeDeltaPositionLimit: 0.02
+  eeDeltaRotationLimit: 0.06
+  eeGoalZRange:
+  - -0.6
+  - 0.6
+  baseCommandVelocityLimit: 0.45
+  sgs:
+    mode: disabled
+  tsil:
+    enabled: false
+  posePrediction:
+    enabled: false
+physics_engine: physx
+sim:
+  substeps: 1
+  use_gpu_pipeline: true
+  up_axis: z
+  gravity:
+  - 0.0
+  - 0.0
+  - -9.81
+  dt: 0.005
+  physx:
+    use_gpu: true
+    num_threads: 4
+    solver_type: 1
+    num_position_iterations: 8
+    num_velocity_iterations: 0
+    contact_offset: 0.04
+    rest_offset: 0.0
+    bounce_threshold_velocity: 0.2
+    max_depenetration_velocity: 50.0
+    default_buffer_size_multiplier: 100.0
+    max_gpu_contact_pairs: 1000000
+reward:
+  base_height_target: 0.45
+  only_positive_rewards: false
+  scales:
+    approaching: 0.5
+    lifting: 0.8
+    pick_up: 3.5
+    acc_penalty: -0.001
+    command_reward: 0.05
+    action_rate: -0.001
+    ee_orn: 0.01
+    base_dir: 0.05
+    rad_penalty: 0.0
+    base_ang_pen: 0.0
+    base_approaching: 0.01
+    grasp_base_height: 0.5
+    gripper_rate: 0.0
+    limit_yaw_rotation_penalty: 0.4
+sensor:
+  depth_clip_lower: 0.15
+  depth_clip_rand_range:
+  - 0.18
+  - 0.25
+  enableCamera: false
+  resized_resolution:
+  - 96
+  - 54
+  onboard_camera:
+    horizontal_fov: 69
+    resolution:
+    - 96
+    - 54
+    position:
+    - 0.425
+    - 0.04
+    - 0.12
+    rotation:
+    - 0.0
+    - 0.0
+    - 0.0
+  wrist_camera:
+    horizontal_fov:
+    - 63
+    - 65
+    resolution:
+    - 96
+    - 54
+    position:
+    - 0.0955
+    - 0.22
+    - -0.03175
+    rotation:
+    - -1.57
+    - 0.0
+    - -0.87
+    rand_position:
+    - 0.005
+    - 0.005
+    - 0.005
+  fix_camera:
+    horizontal_fov: 69
+    resolution:
+    - 2
+    - 3
+    position:
+    - 0.0
+    - -0.3
+    - 0.8
+    rotation:
+    - 0.0
+    - 0.7
+    - 1.57

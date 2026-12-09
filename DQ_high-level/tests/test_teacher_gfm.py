@@ -118,6 +118,9 @@ class StudentTeacherGFMConfigurationTests(unittest.TestCase):
             expected = deepcopy(cfg)
             expected["env"]["posePrediction"] = prediction
             expected["env"]["noVelocityObs"] = True
+            # Old saved teachers without explicit action limits keep their
+            # original 2 cm / 0.06 rad contract when restored by a student.
+            expected["env"].update(eeDeltaPositionLimit=.02, eeDeltaRotationLimit=.06)
             self.assertEqual(config_utils.restore_student_teacher_observation_config(cfg, checkpoint),
                              selected.resolve())
             self.assertEqual(cfg, expected)

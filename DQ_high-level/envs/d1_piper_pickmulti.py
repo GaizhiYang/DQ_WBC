@@ -8,13 +8,14 @@ import torch.nn.functional as F
 from pathlib import Path
 from isaacgym import gymapi
 from isaacgym.torch_utils import (quat_apply, quat_rotate_inverse, quat_mul,
-                                 quat_conjugate, euler_from_quat, quat_from_euler_xyz)
+                                 quat_conjugate, euler_from_quat, quat_from_euler_xyz,
+                                 quat_to_euler_zyx)
 
 from .b1z1_pickmulti import B1Z1PickMulti
 from modules.esra import validate_esra_layout
 from utils.object_pose import object_pose_in_arm_frame, pose_to_rpy_observation
 from utils.table_collision import read_chassis_boxes, table_chassis_contact
-from utils.d1_piper_robot import ASSET_PATH, load_d1_piper_spec
+from utils.d1_piper_robot import ASSET_PATH, load_d1_piper_spec, resolve_arm_target_frame
 from utils.d1_piper_asset import (read_urdf_body_properties, restore_urdf_body_properties,
                                  validate_mjcf_source)
 from utils.d1_piper_gripper import (gripper_motor_effort, gripper_control_settings,
@@ -63,8 +64,11 @@ class D1PiperPickMulti(B1Z1PickMulti):
     def __init__(self, *args, **kwargs):
         self.robot_spec = load_d1_piper_spec()
         self._source_body_properties = read_urdf_body_properties(ASSET_PATH)
+        self._reference_chassis_randomization = []
+        self._reference_gripper_kp_scales = []
         cfg = kwargs['cfg']
         settings = cfg['env']
+        resolve_arm_target_frame(settings)
         self.arm_orientation_representation = settings.get('armOrientationRepresentation', 'rpy')
         if self.arm_orientation_representation not in ('rpy', 'rotation6d'):
             raise ValueError('armOrientationRepresentation must be rpy or rotation6d')
@@ -96,10 +100,12 @@ class D1PiperPickMulti(B1Z1PickMulti):
         if not self.use_roboinfo:
             raise ValueError('D1/Piper teacher requires --roboinfo')
         super()._setup_obs_and_action_info()
-        # B1: 19 positions + 18 velocities. D1: 24 physical positions plus
-        # measured aperture, and 22 velocities. Preserve teacher input layout.
+        # Reference B1 observes every physical joint position. D1 has five
+        # additional positions and four additional nongripper velocities.
+        # Keep the derived aperture only in the existing D1/ESRA interface.
+        joint_extra = 9 if self.cfg['env'].get('referenceBaseline', False) else 10
         for key in ('numObservations', 'img_numObservations'):
-            self.cfg['env'][key] += 10 + (6 if self.arm_orientation_representation == 'rotation6d' else 0)
+            self.cfg['env'][key] += joint_extra + (6 if self.arm_orientation_representation == 'rotation6d' else 0)
 
     def _set_default_joint_angles_dict(self):
         return dict(zip(self.robot_spec.dof_names, self.robot_spec.default_q))
@@ -107,7 +113,12 @@ class D1PiperPickMulti(B1Z1PickMulti):
     def _process_rigid_body_props(self, props, i):
         # Gym's MJCF importer ignores the inertial-frame quaternion. Restore
         # full URDF tensors before simulation; keep recomputeInertia=False.
-        return restore_urdf_body_properties(props, self.body_names, self._source_body_properties)
+        props = restore_urdf_body_properties(props, self.body_names, self._source_body_properties)
+        if self.reference_baseline:
+            from utils.reference_baseline import randomize_chassis_properties
+            self._reference_chassis_randomization.append(randomize_chassis_properties(
+                props, self.body_names, self._source_body_properties, self.robot_spec.chassis_body_links))
+        return props
 
     def _load_robot_asset(self, asset_root, asset_file, asset_options):
         validate_mjcf_source(Path(asset_root) / asset_file, ASSET_PATH)
@@ -119,6 +130,10 @@ class D1PiperPickMulti(B1Z1PickMulti):
 
     def _configure_robot_dof_properties(self, properties):
         spec = self.robot_spec
+        if self.reference_baseline:
+            # The parent already drew U[2,5] for the reference revolute gripper.
+            # Preserve its relative gain variation around 3.5, in Piper's N/m.
+            self._reference_gripper_kp_scales.append(float(properties['stiffness'][-1]) / 3.5)
         properties['driveMode'][:] = gymapi.DOF_MODE_EFFORT
         properties['stiffness'][:] = 0.
         properties['damping'][:] = 0.
@@ -168,7 +183,15 @@ class D1PiperPickMulti(B1Z1PickMulti):
             self.curr_ee_goal_orn_quat = quat_from_euler_xyz(rpy[:, 0], rpy[:, 1], rpy[:, 2])
         self.init_ee_goal_cart = self.curr_ee_goal_cart.clone()
         self.torque_limits[:] = self.torque_limits.new_tensor(self.robot_spec.ordered('effort', self.dof_names))
+        if self.cfg['env'].get('referenceBaseline', False):
+            # The reference's first reset observes zero goal buffers before
+            # restoring its robot-specific initial pose in _reset_envs.
+            self.curr_ee_goal_cart.zero_()
+            self.curr_ee_goal_orn_rpy.zero_()
         self._init_arm_control()
+        self._gripper_kp = self.gripper_control['kp']
+        if self.reference_baseline:
+            self._gripper_kp = self._dof_pos.new_tensor(self._reference_gripper_kp_scales) * self._gripper_kp
 
     def _compute_low_level_observations(self):
         q = self._robot_root_states[:, 3:7]
@@ -201,7 +224,7 @@ class D1PiperPickMulti(B1Z1PickMulti):
         width_target = self.gripper_dof_pos[:, 0] - self.gripper_dof_pos[:, 1]
         result[:, self.finger_ids] = gripper_motor_effort(
             self._dof_pos[:, self.finger_ids], self._dof_vel[:, self.finger_ids],
-            width_target, grip['kp'], grip['kd'], grip['effortLimit'])
+            width_target, self._gripper_kp, grip['kd'], grip['effortLimit'])
         return result
 
     def _init_arm_control(self):
@@ -217,8 +240,8 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self._arm_ik_solution = self._arm_position_target.clone()
         self._arm_joint_body_ids = torch.tensor(
             [self.body_names_to_idx['link%d' % i] for i in range(1, 7)], device=self.device)
-        # The arm bodies are identical across environments: this subclass does
-        # not randomize body masses or COMs. Read properties once, never at a
+        # The arm bodies are identical across environments: only the chassis
+        # receives reference mass/COM randomization. Read once, never at a
         # simulation step. Joint/link order is taken from the importer by name.
         names = ['link%d' % i for i in range(1, 7)] + [
             'flange_link', 'end_effector', 'gripper_base', 'gripper_link',
@@ -228,6 +251,11 @@ class D1PiperPickMulti(B1Z1PickMulti):
         max_mass_error = max_com_error = max_inertia_error = 0.
         for name, prop in zip(self.body_names, properties):
             mass, com, inertia = self._source_body_properties[name]
+            if self.reference_baseline and name in self.robot_spec.chassis_body_links:
+                randomization = self._reference_chassis_randomization[0]
+                mass *= randomization['mass_scale']
+                com = com + randomization['com_offset']
+                inertia = inertia * randomization['mass_scale']
             max_mass_error = max(max_mass_error, abs(prop.mass - mass))
             for i, axis in enumerate('xyz'):
                 max_com_error = max(max_com_error, abs(getattr(prop.com, axis) - com[i]))
@@ -237,6 +265,12 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self.d1_asset_verification = dict(body_count=len(properties),
             max_mass_error=float(max_mass_error), max_com_error=float(max_com_error),
             max_inertia_error=float(max_inertia_error))
+        if self.reference_baseline:
+            self.d1_asset_verification['chassis_randomization'] = dict(
+                payload_range=[0., 15.], com_offset_range=[-.1, .1],
+                bodies=list(self.robot_spec.chassis_body_links),
+                actual_payload_range=[min(r['payload'] for r in self._reference_chassis_randomization),
+                                      max(r['payload'] for r in self._reference_chassis_randomization)])
         if max_mass_error > 1e-5 or max_com_error > 1e-6 or max_inertia_error > 1e-6:
             raise ValueError('MJCF rigid-body properties do not match source URDF: %r' % self.d1_asset_verification)
         self._arm_gravity_body_ids = torch.tensor(ids, device=self.device)
@@ -277,32 +311,40 @@ class D1PiperPickMulti(B1Z1PickMulti):
         return (linear_jacobian * force[None, :, None, :]).sum(dim=(1, 3))
 
     def get_all_pos_targets(self, ee_goal_cart, ee_goal_orn_quat):
-        # Goals live in piper_base_link. Reconstruct their world pose every
-        # physics tick; the arm must follow the moving chassis, not a stale
-        # world target captured at the beginning of a teacher step.
         self.update_roboinfo()
         root_q = self._robot_root_states[:, 3:7]
-        local_quat = getattr(self, 'curr_ee_goal_orn_quat', None)
-        if local_quat is None:
-            rpy = self.curr_ee_goal_orn_rpy
-            local_quat = quat_from_euler_xyz(rpy[:, 0], rpy[:, 1], rpy[:, 2])
-        self.ee_goal_global_cart = quat_apply(root_q, self.curr_ee_goal_cart) + self.arm_base
-        self.ee_goal_global_orn_quat = quat_mul(root_q, local_quat)
+        world_target = resolve_arm_target_frame(self.cfg['env']) == 'world'
+        if world_target:
+            # Retain the previous fixed-world behavior for saved runs that
+            # selected it. A moving chassis changes the local IK target.
+            local_position = quat_rotate_inverse(root_q, ee_goal_cart - self.arm_base)
+            local_quat = quat_mul(quat_conjugate(root_q), ee_goal_orn_quat)
+            self.ee_goal_global_cart = ee_goal_cart.clone()
+            self.ee_goal_global_orn_quat = ee_goal_orn_quat.clone()
+        else:
+            # Original Piper control: one body-frame goal and IK solution per
+            # teacher action. Its world pose follows the moving chassis.
+            local_position = self.curr_ee_goal_cart
+            local_quat = getattr(self, 'curr_ee_goal_orn_quat', None)
+            if local_quat is None:
+                rpy = self.curr_ee_goal_orn_rpy
+                local_quat = quat_from_euler_xyz(rpy[:, 0], rpy[:, 1], rpy[:, 2])
+            self.ee_goal_global_cart = quat_apply(root_q, local_position) + self.arm_base
+            self.ee_goal_global_orn_quat = quat_mul(root_q, local_quat)
         q = self._dof_pos[:, self.arm_ids]
         lower, upper = self.dof_limits_lower[self.arm_ids], self.dof_limits_upper[self.arm_ids]
         fresh = self._arm_target_episode != self.episode_counter
         previous = torch.where(fresh[:, None], torch.maximum(torch.minimum(q, upper), lower),
                                self._arm_position_target)
-        # Full branch selection is needed only once per teacher action. FK/IK
-        # coordinates are attached to the base, so chassis motion does not
-        # invalidate this joint solution between physics substeps.
+        # Only body-attached goals permit a per-teacher-step IK cache. The
+        # fixed world goal has a different local pose each tick.
         step = getattr(self, 'global_step_counter', None)
-        if step is None or self._arm_ik_cache_step != step:
+        if world_target or step is None or self._arm_ik_cache_step != step:
             self._arm_ik_solution = self._piper_ik.solve(
-                self.curr_ee_goal_cart, local_quat, previous)
+                local_position, local_quat, previous)
             self._arm_ik_cache_step = step
         # The branch-aware solver never bypasses actuator limits or jumps the
-        # simulated arm to a solution: retain the source's 1 rad/s target slew.
+        # simulated arm to a solution: retain Piper's 1 rad/s target slew.
         max_step = self.cfg['env'].get('armMaxJointTargetVelocity', 1.0) * self.sim_params.dt
         target = previous + (self._arm_ik_solution - previous).clamp(-max_step, max_step)
         self._arm_position_target.copy_(torch.maximum(torch.minimum(target, upper), lower))
@@ -339,15 +381,26 @@ class D1PiperPickMulti(B1Z1PickMulti):
         return position, orientation
 
     def set_gripper(self):
-        opening = (self.actions[:, 6:7].clamp(-1., 1.) + 1.) * .5
+        if getattr(self, 'cfg', {}).get('env', {}).get('referenceBaseline', False):
+            # The reference teacher chooses open/closed by sign, including zero
+            # as open. Keep Piper's physical finger coordinates and coupling.
+            opening = (self.actions[:, 6:7] >= 0).to(self.actions.dtype)
+        else:
+            opening = (self.actions[:, 6:7].clamp(-1., 1.) + 1.) * .5
         self.gripper_dof_pos[:] = opening * opening.new_tensor(self.robot_spec.gripper_open)
 
     def _reset_actors(self, env_ids):
         super()._reset_actors(env_ids)
-        # The B1 reset jitters a revolute gripper by 0.5 rad; Piper is prismatic.
-        self._dof_pos[env_ids[:, None], self.finger_ids] = self._initial_dof_pos[env_ids[:, None], self.finger_ids]
+        if not self.reference_baseline:
+            self._dof_pos[env_ids[:, None], self.finger_ids] = self._initial_dof_pos[env_ids[:, None], self.finger_ids]
         self.gripper_dof_pos[env_ids] = self._dof_pos[env_ids[:, None], self.finger_ids]
         self.d1_history.reset(env_ids)
+
+    def _randomize_coupled_gripper_reset(self, env_ids):
+        # Called at the source reset's random-draw position, before table motion.
+        from utils.reference_baseline import reference_gripper_opening
+        opening = reference_gripper_opening(len(env_ids), self.device)
+        self._dof_pos[env_ids[:, None], self.finger_ids] = opening * opening.new_tensor(self.robot_spec.gripper_open)
 
     def _reset_envs(self, env_ids):
         super()._reset_envs(env_ids)
@@ -364,7 +417,10 @@ class D1PiperPickMulti(B1Z1PickMulti):
                 # The shared reset computed T's state and Phi(s_0) with the B1 EE
                 # goal; recompute them from Piper's initial goal.
                 self._refresh_margin_reset(env_ids)
-            self._compute_observations(env_ids)
+            if not getattr(self, 'cfg', {}).get('env', {}).get('referenceBaseline', False):
+                self._compute_observations(env_ids)
+            # Reference reset observes first, then restores the next EE goal.
+            # Retain that ordering while restoring Piper's own initial pose.
 
     def update_roboinfo(self):
         root = self._robot_root_states
@@ -384,7 +440,18 @@ class D1PiperPickMulti(B1Z1PickMulti):
         root, obj = self._robot_root_states[ids], self._cube_root_states[ids]
         q = root[:, 3:7]
         anchor = quat_apply(q, q.new_tensor(self.robot_spec.arm_base_position).expand(len(ids), -1)) + root[:, :3]
-        object_pose = pose_to_rpy_observation(object_pose_in_arm_frame(obj[:, :3], obj[:, 3:7], anchor, q))
+        if getattr(self, 'cfg', {}).get('env', {}).get('referenceBaseline', False):
+            # Original DQ-Net observes XY in the yaw-only arm-origin frame,
+            # absolute object height, and object RPY relative to robot yaw.
+            # The arm mount offset is the sole robot-specific frame change.
+            yaw_q = self.base_yaw_quat[ids]
+            object_position = quat_rotate_inverse(yaw_q, obj[:, :3] - anchor)
+            object_position[:, 2] = obj[:, 2]
+            object_quaternion = quat_mul(quat_conjugate(yaw_q), obj[:, 3:7])
+            object_pose = torch.cat((object_position,
+                torch.stack(euler_from_quat(object_quaternion), -1)), -1)
+        else:
+            object_pose = pose_to_rpy_observation(object_pose_in_arm_frame(obj[:, :3], obj[:, 3:7], anchor, q))
         ee_quat = quat_mul(quat_conjugate(q), self.ee_orn[ids])
         if self.arm_orientation_representation == 'rotation6d':
             ee_orientation = rotation_6d(ee_quat)
@@ -394,10 +461,13 @@ class D1PiperPickMulti(B1Z1PickMulti):
             goal_orientation = self.curr_ee_goal_orn_rpy[ids]
         ee = torch.cat((quat_rotate_inverse(q, self.ee_pos[ids] - anchor), ee_orientation), -1)
         physical_q = self._dof_pos[ids][:, self.robot_joint_order]
-        # The former dummy DOF is a derived measurement, never a separate motor
-        # or the commanded opening. Contact-blocked jaws remain observable.
-        width = physical_q[:, 22:23] - physical_q[:, 23:24]
-        observed_q = torch.cat((physical_q[:, :22], width, physical_q[:, 22:]), -1)
+        if getattr(self, 'cfg', {}).get('env', {}).get('referenceBaseline', False):
+            observed_q = physical_q
+        else:
+            # The ordinary D1 interface also measures aperture. Reference B1
+            # has only physical joint positions, so does not duplicate it.
+            width = physical_q[:, 22:23] - physical_q[:, 23:24]
+            observed_q = torch.cat((physical_q[:, :22], width, physical_q[:, 22:]), -1)
         blocks = [object_pose, ee, observed_q,
                   self._dof_vel[ids][:, self.robot_joint_order[:22]] * .05,
                   self.commands[ids], self.curr_ee_goal_cart[ids], goal_orientation]
@@ -442,6 +512,10 @@ class D1PiperPickMulti(B1Z1PickMulti):
             num_candidates=30, last_action=[frame - actions, actions]))
 
     def _grasp_observation_rpy(self, quaternion):
+        if getattr(self, 'cfg', {}).get('env', {}).get('referenceBaseline', False):
+            # Preserve the reference GFM's candidate [yaw, pitch, roll] order,
+            # including its normalization and singularity convention.
+            return quat_to_euler_zyx(quaternion)
         # Object/forecast/candidate features keep the shared attention layout;
         # the measured and commanded TCP use the separate continuous 6D path.
         shape = quaternion.shape[:-1]

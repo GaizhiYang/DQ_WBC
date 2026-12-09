@@ -104,6 +104,7 @@ class B1Z1Base(RewardVecTask):
         self.camera_history_len = 3
         self.table_level = "Level01"
         self.table_level = self.cfg["env"]["D1_bench_task_level"]
+        self.reference_baseline = self.cfg["env"].get("referenceBaseline", False)
         self.level03_motion_cfg = level03_motion_config(self.cfg["env"])
         self.level03_reset_cfg = level03_reset_config(self.cfg["env"])
         self.level03_linear_acceleration = self.level03_motion_cfg["linearAcceleration"]
@@ -281,7 +282,7 @@ class B1Z1Base(RewardVecTask):
         ##### DQ add #####
         self.cat_forward_camera_RGBD_flatten_tensor = torch.zeros(self.num_envs, self.one_img_features, device=self.device)
         self.table_commands = torch.zeros(self.num_envs, 6, dtype=torch.float, device=self.device, requires_grad=False) ## 1 linear , 1 angular , 1 height
-        if self.table_level == "Level03":
+        if self.table_level == "Level03" and not self.reference_baseline:
             self.level03_motion = RemoteCarMotion(self.num_envs, self.device, self.level03_motion_cfg)
         self.table_z_lower = torch.ones(self.num_envs, device=self.device)*0.2
         self.table_z_upper = torch.ones(self.num_envs, device=self.device)*0.9
@@ -1049,11 +1050,12 @@ class B1Z1Base(RewardVecTask):
     
     def _reset_actors(self, env_ids):
         visible_start = (getattr(self, "level03_reset_cfg", None)
-                         if self.table_level == "Level03" else None)
+                         if self.table_level == "Level03" and not getattr(self, "reference_baseline", False) else None)
         self._robot_root_states[env_ids] = self._initial_robot_root_states[env_ids]
         # self._robot_root_states[env_ids, :2] += torch_rand_float(-0.2, 0.2, (len(env_ids), 2), device=self.device) # small randomization
         self._robot_root_states[env_ids, :2] += torch_rand_float(-0., 0., (len(env_ids), 2), device=self.device) # small randomization
-        if self.robot_start_distance_range is not None and visible_start is None:
+        if (self.robot_start_distance_range is not None and visible_start is None
+                and not getattr(self, "reference_baseline", False)):
             min_distance, max_distance = self.robot_start_distance_range
             start_distance = torch_rand_float(min_distance, max_distance, (len(env_ids), 1), device=self.device).squeeze(1)
             # Objects are reset before the robot; align y and sample the base-to-object distance.
@@ -1066,8 +1068,11 @@ class B1Z1Base(RewardVecTask):
         # self._robot_root_states[env_ids, 1] += torch.rand(len(env_ids),device=self.device) *(0.2 - (-0.2)) + (-0.2)
         # self._robot_root_states[env_ids, 0] += torch.rand(len(env_ids),device=self.device) *(0.0 - (-4.0)) + (-4.0)
 
-        yaw_limit = np.pi / 12.0  # Ordinary reset: uniform yaw in [-15, 15] degrees.
-        rand_yaw_robot = torch_rand_float(-yaw_limit, yaw_limit, (len(env_ids), 1), device=self.device).squeeze(1)
+        if getattr(self, "reference_baseline", False):
+            rand_yaw_robot = .2 * torch_rand_float(-.8, .8, (len(env_ids), 1), device=self.device).squeeze(1)
+        else:
+            yaw_limit = np.pi / 12.0  # Ordinary reset: uniform yaw in [-15, 15] degrees.
+            rand_yaw_robot = torch_rand_float(-yaw_limit, yaw_limit, (len(env_ids), 1), device=self.device).squeeze(1)
         zero = torch.zeros_like(rand_yaw_robot)
         self._robot_root_states[env_ids, 3:7] = quat_from_euler_xyz(zero, zero, rand_yaw_robot)
 
@@ -1090,6 +1095,9 @@ class B1Z1Base(RewardVecTask):
         # Randomize arm joint
         if getattr(self, 'randomize_gripper_reset', True):
             self.dof_pos_gripper[env_ids] += torch_rand_float(-0.5, 0.5, (len(env_ids), self.num_gripper_joints), device=self.device)
+        elif (getattr(self, 'reference_baseline', False)
+              and hasattr(self, '_randomize_coupled_gripper_reset')):
+            self._randomize_coupled_gripper_reset(env_ids)
 
         # Get current ee pos local
         self.update_roboinfo()
@@ -1120,7 +1128,7 @@ class B1Z1Base(RewardVecTask):
         self._terminate_buf[env_ids] = 0
         self.num_steps_to_change_mode[env_ids] = 0 
         self.increase_to_change_step[env_ids] = 1 
-        if self.table_level == "Level03":
+        if self.table_level == "Level03" and not getattr(self, "reference_baseline", False):
             # The carrier is reset at rest. Do not reuse the previous episode's
             # velocity, or clear column 4 (the freshly sampled table height).
             self.table_commands[env_ids, :2] = 0.0
@@ -1906,6 +1914,9 @@ class B1Z1Base(RewardVecTask):
         
     def compute_table_command_level_03(self):
         """Smooth table-local translation and yaw under the Level03 motion config."""
+        if getattr(self, "reference_baseline", False):
+            from utils.reference_baseline import table_command_level03
+            return table_command_level03(self)
         # Physics dt, not the longer low-level policy period self.dt.
         velocity = self.level03_motion.step(self.sim_params.dt)
         self.table_commands[:, :2] = velocity[:, :2]
@@ -2099,6 +2110,8 @@ class B1Z1Base(RewardVecTask):
 
         # check_termination already distinguishes the actual time limit from
         # task success and other early resets; preserve that classification.
+        if self.reference_baseline:
+            self.timeout_buf = (self.progress_buf >= self.max_episode_length - 1) & (self.reset_buf != 0)
         # randomize observations
         if self.dr_randomizations.get('observations', None):
             self.obs_buf = self.dr_randomizations['observations']['noise_lambda'](self.obs_buf)
@@ -2219,7 +2232,8 @@ class B1Z1Base(RewardVecTask):
         # -------------------------receive commands----------------------------
         self.clipped_actions[:, :3] = self.delta_goal_cart[:].clone()
         self.clipped_actions[:, 3:6] = self.delta_goal_orn[:].clone()
-        self.clipped_actions[:, 6] = self.actions[:, 6].clamp(-1., 1.)
+        self.clipped_actions[:, 6] = (self.actions[:, 6] if getattr(self, "reference_baseline", False)
+                                      else self.actions[:, 6].clamp(-1., 1.))
         if self.pitch_control:
             self.clipped_actions[:, 7:] = self.commands[:].clone()
         else:

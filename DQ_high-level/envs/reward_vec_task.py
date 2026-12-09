@@ -35,6 +35,9 @@ class RewardVecTask(VecTask):
         return reward, reward
     
     def _reward_pick_up(self):
+        if getattr(self, "reference_baseline", False):
+            from utils.reference_baseline import pick_up_reward
+            return pick_up_reward(self)
         # Success/counting/termination are updated once by check_termination,
         # independently of whether this reward is enabled and in train or eval.
         reward = self.pick_success.to(dtype=torch.float)
@@ -162,7 +165,10 @@ class RewardVecTask(VecTask):
         base_x_dir = torch.tensor([1., 0., 0.], device=self.device).repeat(self.num_envs, 1)
         base_x_dir_world = quat_apply(self.base_yaw_quat, base_x_dir) 
         obj_dir = obj_pos - self._robot_root_states[:, :3]
-        obj_dir[:, 2] = 0.  # Compare heading with the horizontal direction to the object.
+        if getattr(self, "reference_baseline", False):
+            obj_dir[:, :2] = 0.  # Preserve the reference teacher's original implementation.
+        else:
+            obj_dir[:, 2] = 0.  # Compare heading with the horizontal direction to the object.
         obj_dist = torch.norm(obj_dir, dim=-1)
         
         safe_dis = obj_dist >= 0.01

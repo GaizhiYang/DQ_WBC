@@ -562,7 +562,8 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self._cube_actor_ids = self.num_actors * torch.arange(self.num_envs, device=self.device, dtype=torch.long) + 2
         
         self.table_idx = self.gym.find_actor_rigid_body_index(self.envs[0], self.table_handles[0], "box", gymapi.DOMAIN_ENV)
-        self._init_table_chassis_collision()
+        if not self.reference_baseline:
+            self._init_table_chassis_collision()
         
         self.lifted_success_threshold = self.cfg["env"]["liftedSuccessThreshold"]
         self.lifted_init_threshold = self.cfg["env"]["liftedInitThreshold"]
@@ -572,6 +573,10 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self.pick_success_recorded = torch.zeros_like(self.lifted_object)
         self.pick_hold_progress = torch.zeros_like(self.lifted_object)
         self.best_pick_counter = torch.zeros_like(self.pick_counter)
+        if self.reference_baseline:
+            self._metric_pick_counter = torch.zeros_like(self.pick_counter)
+            self._metric_best_pick_counter = torch.zeros_like(self.pick_counter)
+            self._metric_pick_failure = torch.zeros_like(self.lifted_object)
         self.success_window = RollingEpisodeSuccess(window_size=success_window_size(len(self.obj_list)))
         self.episode_outcome_recorded = torch.zeros_like(self.lifted_object)
         
@@ -788,6 +793,9 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
 
     def compute_reward(self):
         super().compute_reward()
+        if getattr(self, "reference_baseline", False):
+            from utils.reference_baseline import update_hold_statistics
+            update_hold_statistics(self)
         # Some optional rewards can also terminate an episode. Record the final
         # done state, after all rewards, and before the trainer receives infos.
         self._record_episode_outcomes()
@@ -822,12 +830,17 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self._cube_root_states[env_ids,7:13] = 0.0
         self._cube_root_states[env_ids,2] = self.table_heights[env_ids] + self.init_height[env_ids]
         
-        yaw_limit = np.pi / 12.0  # World-z yaw offset in [-15, 15] degrees.
-        rand_yaw_box = torch_rand_float(-yaw_limit, yaw_limit, (len(env_ids), 1), device=self.device).squeeze(1)
-        zero = torch.zeros_like(rand_yaw_box)
-        # Left multiplication rotates about world z, preserving the object's support face.
-        self._cube_root_states[env_ids, 3:7] = quat_mul(
-            quat_from_euler_xyz(zero, zero, rand_yaw_box), self.init_quat[env_ids])
+        if getattr(self, "reference_baseline", False):
+            # The reference consumes a yaw draw but keeps the configured support pose.
+            torch_rand_float(-1.2, 1.2, (len(env_ids), 1), device=self.device)
+            self._cube_root_states[env_ids, 3:7] = self.init_quat[env_ids]
+        else:
+            yaw_limit = np.pi / 12.0  # World-z yaw offset in [-15, 15] degrees.
+            rand_yaw_box = torch_rand_float(-yaw_limit, yaw_limit, (len(env_ids), 1), device=self.device).squeeze(1)
+            zero = torch.zeros_like(rand_yaw_box)
+            # Left multiplication rotates about world z, preserving the object's support face.
+            self._cube_root_states[env_ids, 3:7] = quat_mul(
+                quat_from_euler_xyz(zero, zero, rand_yaw_box), self.init_quat[env_ids])
         self._cube_root_states[env_ids, 7:13] = 0.
         
     def _reset_table(self, env_ids):
@@ -842,7 +855,7 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self._table_root_states[env_ids,5] = self.table_start_pose.r.z
         self._table_root_states[env_ids,6] = self.table_start_pose.r.w
         visible_start = (getattr(self, "level03_reset_cfg", None)
-                         if self.table_level == "Level03" else None)
+                         if self.table_level == "Level03" and not getattr(self, "reference_baseline", False) else None)
         if visible_start is not None:
             low, high = visible_start["tableYawRangeDeg"]
             yaw = torch_rand_float(low * np.pi / 180., high * np.pi / 180.,
@@ -854,7 +867,8 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         # else:
         #     rand_heights = torch.ones((len(env_ids), 1), device=self.device, dtype=torch.float)*self.table_heights_fix - self.table_dimz / 2
         
-        self.table_commands[env_ids,4] = torch_rand_float(0.5, 0.6, (len(env_ids), 1), device=self.device).squeeze(1) - self.table_dimz / 2.0
+        height_range = (.2, .7) if getattr(self, "reference_baseline", False) else (.5, .6)
+        self.table_commands[env_ids,4] = torch_rand_float(*height_range, (len(env_ids), 1), device=self.device).squeeze(1) - self.table_dimz / 2.0
         self._table_root_states[env_ids, 2] = self.table_commands[env_ids,4]
 
         self.table_heights[env_ids] = self.table_commands[env_ids,4] + self.table_dimz / 2.0
@@ -878,6 +892,10 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self.episode_outcome_recorded[env_ids] = False
         self.pick_hold_progress[env_ids] = False
         self.best_pick_counter[env_ids] = 0
+        if hasattr(self, "_metric_pick_counter"):
+            self._metric_pick_counter[env_ids] = 0
+            self._metric_best_pick_counter[env_ids] = 0
+            self._metric_pick_failure[env_ids] = False
         self.curr_height[env_ids] = 0.
         self.highest_object[env_ids] = -1.
 
@@ -1127,6 +1145,21 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
     
     def check_termination(self):
         super().check_termination()
+        if getattr(self, "reference_baseline", False):
+            from utils.reference_baseline import check_pick_termination
+            check_pick_termination(self)
+            if self.enable_camera:
+                robot_head_dir = quat_apply(self.base_yaw_quat, self._cube_root_states.new_tensor([1., 0., 0.]).repeat(self.num_envs, 1))
+                cube_dir = self._cube_root_states[:, :3] - self._robot_root_states[:, :3]
+                cube_dir[:, 2] = 0.
+                cube_dir = cube_dir / torch.norm(cube_dir, dim=-1).unsqueeze(-1)
+                deviate_much = torch.sum(robot_head_dir * cube_dir, dim=-1) < 0.
+                camera_pos = self._robot_root_states[:, :3] + quat_apply(
+                    self._robot_root_states[:, 3:7], self._cube_root_states.new_tensor(
+                        self.cfg["sensor"]["onboard_camera"]["position"]).repeat(self.num_envs, 1))
+                self.reset_buf[:] |= deviate_much | (camera_pos[:, 0] > 0.)
+                self._metric_pick_failure[:] |= deviate_much | (camera_pos[:, 0] > 0.)
+            return
 
         # One grasp/lift definition for shaping, holding and evaluation.
         cube_height = self._cube_root_states[:, 2]
@@ -1184,6 +1217,9 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
 
     def _reward_limit_yaw_rotation_penalty(self):
         delta_yaw = self._yaw_deviation()
+        if getattr(self, "reference_baseline", False):
+            self.reset_buf[delta_yaw > np.deg2rad(70.)] = 1
+            self._metric_pick_failure[:] |= delta_yaw > np.deg2rad(70.)
         reward = torch.where(delta_yaw > np.deg2rad(60.0),
                              -torch.tanh(delta_yaw), torch.zeros_like(delta_yaw))
         return reward, reward
@@ -1204,7 +1240,7 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
     def _reward_grasp_base_height(self):
         reward, _ = self._reward_base_height()
         # Repeating an interrupted hold must not earn its shaping reward again.
-        reward *= self.pick_hold_progress
+        reward *= (self.lifted_now if getattr(self, "reference_baseline", False) else self.pick_hold_progress)
         
         return reward, reward
     

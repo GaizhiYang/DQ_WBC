@@ -26,7 +26,7 @@ from utils.config import (load_cfg, get_params, copy_cfg, configure_teacher_expe
                           apply_action_scaling_config, apply_reward_options, apply_margin_config,
                           apply_ee_delta_limits, apply_critic_history_config, saved_history_frames,
                           teacher_robot_start_pose, validate_teacher_robot_config, apply_esra_config,
-                          select_objects, apply_velocity_obs_config)
+                          select_objects, apply_velocity_obs_config, validate_d1_resume_arm_control)
 import utils.wrapper as wrapper
 import time
 from legged_gym.envs.manip_loco.b1z1_config import B1Z1RoughCfg
@@ -551,6 +551,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         # Offscreen rollout cameras need a graphics context even without a viewer.
         cfg["enableCameraSensors"] = True
     configure_teacher_experiment(cfg, args, is_eval=is_eval, strict_eval=strict_eval)
+    if args.resume:
+        validate_d1_resume_arm_control(cfg, Path(args.experiment_dir) / args.wandb_name)
     # Record the resolved frame counts in teacher_run.json, not only the CLI values.
     args.actor_history_frames = cfg["env"]["actorHistoryFrames"]
     args.critic_history_frames = cfg["env"]["criticHistoryFrames"]
@@ -691,8 +693,11 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     cfg_ppo["value_preprocessor"] = RunningStandardScaler
     cfg_ppo["value_preprocessor_kwargs"] = {"size": 1, "device": device}
     cfg_ppo["tsil"] = deepcopy(cfg["env"]["tsil"])
-    # Log to TensorBoard/W&B every 10 PPO iterations (one rollout per iteration).
-    cfg_ppo["experiment"]["write_interval"] = 10 * cfg_ppo["rollouts"]
+    # The reference DQ-Net teacher writes every rollout (24 vector steps).
+    # Keep the method launchers' existing 10-rollout logging interval.
+    cfg_ppo["experiment"]["write_interval"] = (
+        cfg_ppo["rollouts"] if cfg["env"].get("referenceBaseline", False)
+        else 10 * cfg_ppo["rollouts"])
     cfg_ppo["experiment"]["steps_per_iteration"] = cfg_ppo["rollouts"]
     env._env.sgs_log_interval = cfg_ppo["experiment"]["write_interval"]
     cfg_ppo["experiment"]["checkpoint_interval"] = 5000 ## my change
