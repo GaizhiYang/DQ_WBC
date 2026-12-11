@@ -26,7 +26,7 @@ from utils.config import (load_cfg, get_params, copy_cfg, configure_teacher_expe
                           apply_action_scaling_config, apply_reward_options, apply_margin_config,
                           apply_ee_delta_limits, apply_critic_history_config, saved_history_frames,
                           teacher_robot_start_pose, validate_teacher_robot_config, apply_esra_config,
-                          select_objects, apply_velocity_obs_config)
+                          select_objects, apply_velocity_obs_config, apply_perception_config)
 import utils.wrapper as wrapper
 import time
 from legged_gym.envs.manip_loco.b1z1_config import B1Z1RoughCfg
@@ -163,7 +163,8 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
                  num_future_pose_obs=0, num_tsil_obs=0, critic_time_index=None, actor_history_frames=1,
                  action_scaling="legacy", critic_state_index=None, critic_state_width=0,
                  margin_index=None, margin_tokens=0, margin_token_dim=0, margin_scalars=0,
-                 critic_history_frames=1, esra=None, esra_index=None, esra_width=0):
+                 critic_history_frames=1, esra=None, esra_index=None, esra_width=0,
+                 critic_truth_index=None, critic_truth_width=0):
         Model.__init__(self, observation_space, action_space, device)
         self.stacked_history_frames = stacked_history_frames(
             self.num_observations, actor_history_frames, critic_history_frames)
@@ -238,9 +239,19 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
             # Raw channels of the newest frame in the stacked state (utils/esra_ppo.py).
             start = (self.stacked_history_frames - 1) * self.frame_observations + self.num_features + position
             self.esra_label_channels = slice(start, start + esra_width)
+        # env.perception: the true object pose, for the critic only.
+        self.critic_truth_position = None
+        if critic_truth_index is not None:
+            position = body_width + critic_truth_index + self.notrain_obs_num + self.num_actions
+            if (num_features <= 0 or type(critic_truth_width) is not int or critic_truth_width <= 0
+                    or position < 6 or position + critic_truth_width > body_width):
+                raise ValueError("critic_truth_index/width must point inside the teacher state block")
+            self.critic_truth_position = position
         # (position, width), removed from the highest position down so that each
         # cut leaves the earlier positions unchanged.
         blocks = []
+        if self.critic_truth_position is not None:
+            blocks.append((self.critic_truth_position, critic_truth_width))
         if self.critic_time_position is not None:
             blocks.append((self.critic_time_position, 1))
         if self.critic_state_position is not None:
@@ -412,9 +423,11 @@ class Value(DeterministicMixin, Model, PredictAttentionSelector):
                  num_future_pose_obs=0, num_tsil_obs=0, critic_time_index=None, actor_history_frames=1,
                  critic_state_index=None, critic_state_width=0,
                  margin_index=None, margin_tokens=0, margin_token_dim=0, margin_scalars=0,
-                 critic_history_frames=1, esra=None, esra_index=None, esra_width=0):
+                 critic_history_frames=1, esra=None, esra_index=None, esra_width=0,
+                 critic_truth_index=None, critic_truth_width=0):
         # The critic-only indices need no handling here: the value MLP consumes
-        # the whole state block, including the progress and reward-state channels.
+        # the whole state block, including the progress and reward-state channels
+        # and the true object pose of env.perception.
         # The exception is the ESRA privileged block without esra.privilegedCritic.
         # The critic keeps the GFM even with the ESRA-v2 actor.
         Model.__init__(self, observation_space, action_space, device)
@@ -562,6 +575,15 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     cprint(f"Teacher future pose observations: {prediction_cfg}", "yellow")
     velocity_obs = apply_velocity_obs_config(cfg, args)
     cprint(f"Teacher velocity observations: {'enabled' if velocity_obs else 'disabled'}", "yellow")
+    perception = apply_perception_config(cfg, args)
+    if perception["enabled"]:
+        cprint("Teacher perception (simulated D435 cameras): front {} | wrist {} | in-hand tracking {} | "
+               "lost timeout {} s | staleness clip {} s | critic true pose {}".format(
+                   perception["frontCamera"], perception["wristCamera"] if perception["wristCamera"]["enabled"]
+                   else "off", perception["inHandTracking"], perception["lostTimeout"],
+                   perception["stalenessClip"], perception["criticTruePose"]), "yellow")
+    else:
+        cprint("Teacher perception: ground-truth object pose at every step", "yellow")
     if args.critic_time_obs is not None:
         cfg["env"]["criticTimeObs"] = args.critic_time_obs
     cprint(f"Teacher critic episode-progress input: {'enabled' if cfg['env'].get('criticTimeObs', False) else 'disabled'}", "yellow")

@@ -29,6 +29,9 @@ scaling, hold success rule and every other default are shared:
   R-online, ESRA-v2                     off    by flag
   HITS, SGS, TSIL                       off    off
 Flags for EKF forecasts, critic inputs and these methods are rejected here.
+--perception (and --perception_lost_timeout, --perception_invisible_penalty) applies
+the same simulated cameras as in train_teacher_d1_piper_ekf.sh; without an EKF the
+actor keeps the last measured pose during a dropout. Pass it to both launchers.
 Differences from the paper that remain: the robot and its rotation6d EE actions,
 this repository's Level03 task and rewards, and 8192 environments x 120000 steps
 (the paper: 6000 x 80000).

@@ -15,6 +15,8 @@ from utils.pick_success import (lifted_grasp_mask, advance_pick_hold, RollingEpi
                                 success_window_size, format_success_summary)
 from utils.table_collision import read_chassis_box, table_chassis_contact
 from modules.pose_prediction import RollingSE3Predictor
+from utils.camera_model import perception_config
+from utils.perception import PerceptionTracker
 from utils.margin_task import InterceptionMarginMixin
 from utils.object_pose import (
     object_pose_in_arm_frame, object_pose_in_teacher_frame, pose_to_rpy_observation,
@@ -341,6 +343,7 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
             self.object_pose_predictor.reset(env_ids)
             self.object_pose_predictor.push(
                 self._current_object_pose_in_arm_frame(env_ids), self.gym.get_sim_time(self.sim), env_ids)
+        self._reset_perception(env_ids)
         if getattr(self, "tsil_enabled", False):
             self._reset_tsil_state(env_ids)
         # After every restored cache: T's state, margins, tokens and Phi(s_0).
@@ -467,9 +470,20 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         else:
             self.num_margin_obs = 0
             self.num_esra_obs = 0
+        # Simulated cameras (env.perception, utils/perception.py): an actor channel with
+        # the time since the last pose measurement, and a critic-only true object pose.
+        self.perception_cfg = perception_config(self.cfg["env"])
+        self.perception_enabled = self.perception_cfg["enabled"]
+        if self.perception_enabled:
+            if self.no_feature or self.cfg["env"].get("lastCommands", False):
+                raise ValueError("env.perception requires object features and lastCommands=False")
+            if self.cfg["env"].get("robotProfile", "b1z1") != "d1_piper_l":
+                raise ValueError("env.perception is implemented for the D1/Piper teacher")
+        self.num_perception_obs = 1 if self.perception_enabled else 0
+        self.num_truth_obs = 6 if self.perception_enabled and self.perception_cfg["criticTruePose"] else 0
         teacher_extra_obs = (self.num_future_pose_obs + self.num_tsil_obs + self.num_critic_time_obs
                              + self.num_critic_state_obs + self.num_margin_obs
-                             + getattr(self, "num_esra_obs", 0))
+                             + getattr(self, "num_esra_obs", 0) + self.num_perception_obs + self.num_truth_obs)
         # Student states already exclude both velocities, so their size stays fixed.
         super()._setup_obs_and_action_info(
             removed_dim=9+30*6+2-removed_velocity_dim+teacher_extra_obs,
@@ -497,6 +511,15 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
             -(self.cfg["env"]["numActions"] + 30*6 + self.num_tsil_obs + self.num_future_pose_obs
               + self.num_critic_time_obs + self.num_critic_state_obs + self.num_margin_obs + esra_width)
             if esra_width else None)
+        # Perception blocks, before the ESRA block (same reason): the actor's
+        # staleness channel, then (further front) the critic-only true pose.
+        perception_tail = (self.cfg["env"]["numActions"] + 30*6 + self.num_tsil_obs + self.num_future_pose_obs
+                           + self.num_critic_time_obs + self.num_critic_state_obs + self.num_margin_obs
+                           + esra_width)
+        self.perception_obs_index = (-(perception_tail + self.num_perception_obs)
+                                     if self.num_perception_obs else None)
+        self.critic_truth_obs_index = (-(perception_tail + self.num_perception_obs + self.num_truth_obs)
+                                       if self.num_truth_obs else None)
 
         
     def _extra_env_settings(self):
@@ -557,6 +580,11 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
                 q_scale=self.pose_prediction_cfg.get("qScale", 1.0),
                 r_scale=self.pose_prediction_cfg.get("rScale", 0.01),
             )
+        # Simulated cameras: measurement dropouts bridged by the EKF (or the last
+        # measurement without it); see utils/perception.py.
+        self.perception = (PerceptionTracker(self.num_envs, self.device, self.perception_cfg)
+                           if self.perception_enabled else None)
+        self.perception_lost = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         
         self._table_actor_ids = self.num_actors * torch.arange(self.num_envs, device=self.device, dtype=torch.long) + 1
         self._cube_actor_ids = self.num_actors * torch.arange(self.num_envs, device=self.device, dtype=torch.long) + 2
@@ -909,9 +937,29 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
             self.object_pose_predictor.reset(env_ids)
             self.object_pose_predictor.push(
                 self._current_object_pose_in_arm_frame(env_ids), self.gym.get_sim_time(self.sim), env_ids)
+        self._reset_perception(env_ids)
         if getattr(self, "tsil_enabled", False):
             self._reset_tsil_state(env_ids)
         return
+
+    def _reset_perception(self, env_ids):
+        """New episode: the object is acquired at the reset (the initial measurement)."""
+        if getattr(self, "perception", None) is None:
+            return
+        self.perception.reset(env_ids, self._current_object_pose_in_arm_frame(env_ids),
+                              self.gym.get_sim_time(self.sim))
+        self.perception_lost[env_ids] = False
+
+    def _update_perception(self):
+        """Camera visibility, dropout-aware EKF update and the actor's pose estimate."""
+        root = self._robot_root_states
+        front, wrist = self.perception.visibility(self._cube_root_states[:, :3], root[:, :3], root[:, 3:7],
+                                                  self.ee_pos, self.ee_orn)
+        # The env's grasp proxy (lifted_grasp_mask without the height): the gripper is
+        # commanded closed within 0.2 m, so the pose follows the gripper (inHandTracking).
+        holding = (self.actions[:, 6] < 0) & (self.curr_dist < 0.2)
+        self.perception.update(self.gym.get_sim_time(self.sim), self._current_object_pose_in_arm_frame(),
+                               front, wrist, holding, self.object_pose_predictor)
     
     def _refresh_sim_tensors(self):
         super()._refresh_sim_tensors()
@@ -939,7 +987,11 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         return object_pose_in_arm_frame(obj[:, :3], obj[:, 3:7], arm_base, robot[:, 3:7])
 
     def _update_object_pose_prediction(self):
-        if self.object_pose_predictor is not None:
+        if getattr(self, "perception", None) is not None:
+            # Only camera (or in-hand) measurements reach the EKF; forecasts count
+            # from the current time, also during a dropout.
+            self._update_perception()
+        elif self.object_pose_predictor is not None:
             # Fit relative object motion from A-frame measurements at each sample,
             # including changes caused by the robot's own translation and rotation.
             self.object_pose_predictor.push(
@@ -1018,7 +1070,15 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
                 # ESRA-v2 privileged interception block (critic-only), before the margin block.
                 esra_obs = (self._esra_observations(env_ids, obs) if getattr(self, "num_esra_obs", 0)
                             else obs.new_empty((len(env_ids), 0)))
-                obs_new = torch.cat([obs[...,:-6],esra_obs,margin_obs,critic_state_obs,critic_time_obs,future_obs,temporal_obs,grasp_predict_world_pos_flat,grasp_predict_world_rpy_flat],dim = -1)
+                # Perception: the actor's staleness channel before the ESRA block and,
+                # in front of it, the critic-only true object pose in frame A.
+                tracker = getattr(self, "perception", None)
+                perception_obs = (tracker.staleness(env_ids).to(obs.dtype)
+                                  if tracker is not None and self.num_perception_obs
+                                  else obs.new_empty((len(env_ids), 0)))
+                truth_obs = (pose_to_rpy_observation(self._current_object_pose_in_arm_frame(env_ids)).to(obs.dtype)
+                             if getattr(self, "num_truth_obs", 0) else obs.new_empty((len(env_ids), 0)))
+                obs_new = torch.cat([obs[...,:-6],truth_obs,perception_obs,esra_obs,margin_obs,critic_state_obs,critic_time_obs,future_obs,temporal_obs,grasp_predict_world_pos_flat,grasp_predict_world_rpy_flat],dim = -1)
 
                 self.obs_buf[env_ids] = torch.cat([self.feature_obs[env_ids, :], obs_new, self.action_history_buf[env_ids, -1]], dim=-1) # self.action_history_buf: [num_env,3,9], obs: [num_env, 61]
 
@@ -1141,6 +1201,10 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         # cube_falls = (z_cube < (self.table_heights + 0.03 / 2 - 0.05))
         cube_falls = z_cube+0.015 < self.table_heights # Fall or model glitch
         self._terminate_buf[:] |= cube_falls
+        if getattr(self, "perception", None) is not None:
+            # Lost track: no camera or in-hand measurement for longer than lostTimeout.
+            self.perception_lost[:] = self.perception.lost()
+            self._terminate_buf[:] |= self.perception_lost
         
         if self.enable_camera and self.cfg["env"].get("cameraVisibilityReset", True):
             robot_head_dir = quat_apply(self.base_yaw_quat, torch.tensor([1., 0., 0.], device=self.device).repeat(self.num_envs, 1))
@@ -1208,6 +1272,14 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         
         return reward, reward
     
+    def _reward_object_invisible(self):
+        """1 while the object pose is unmeasured (env.perception); a negative scale penalizes it."""
+        if getattr(self, "perception", None) is None:
+            reward = torch.zeros(self.num_envs, device=self.device)
+        else:
+            reward = (~self.perception.measured).float()
+        return reward, reward
+
     def _reward_approaching(self):
         """Reward approaching until the object is grasped at the target height."""
         if getattr(self, "approach_shaping", "record") == "potential":

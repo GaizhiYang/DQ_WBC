@@ -384,7 +384,17 @@ class D1PiperPickMulti(B1Z1PickMulti):
         root, obj = self._robot_root_states[ids], self._cube_root_states[ids]
         q = root[:, 3:7]
         anchor = quat_apply(q, q.new_tensor(self.robot_spec.arm_base_position).expand(len(ids), -1)) + root[:, :3]
-        object_pose = pose_to_rpy_observation(object_pose_in_arm_frame(obj[:, :3], obj[:, 3:7], anchor, q))
+        tracker = getattr(self, 'perception', None)
+        if tracker is None:
+            object_pose = pose_to_rpy_observation(object_pose_in_arm_frame(obj[:, :3], obj[:, 3:7], anchor, q))
+            world_pose = obj[:, :7]
+        else:
+            # env.perception: the measured pose or, during a dropout, the EKF estimate
+            # (frame A). Mapping it back through the current base pose makes the
+            # candidates (get_grasp_world) follow the estimate too.
+            estimate = tracker.estimate[ids]
+            object_pose = pose_to_rpy_observation(estimate)
+            world_pose = torch.cat((anchor + quat_apply(q, estimate[:, :3]), quat_mul(q, estimate[:, 3:7])), -1)
         ee_quat = quat_mul(quat_conjugate(q), self.ee_orn[ids])
         if self.arm_orientation_representation == 'rotation6d':
             ee_orientation = rotation_6d(ee_quat)
@@ -405,7 +415,7 @@ class D1PiperPickMulti(B1Z1PickMulti):
             velocity = quat_rotate_inverse(self.base_yaw_quat[ids], root[:, 7:10])
             relative = quat_rotate_inverse(self.base_yaw_quat[ids], obj[:, 7:10]) - velocity
             blocks.extend((velocity, relative[:, :2]))
-        blocks.append(pose_to_rpy_observation(obj[:, :7]))  # Used only to transform grasp candidates.
+        blocks.append(pose_to_rpy_observation(world_pose))  # Used only to transform grasp candidates.
         return torch.cat(blocks, -1)
 
     # Width of _compute_robot_obs without the velocities and the world pose:
@@ -429,7 +439,8 @@ class D1PiperPickMulti(B1Z1PickMulti):
         env = self.cfg['env']
         start, actions, frame = self.num_features, env['numActions'], env['numObservations']
         extras = (getattr(self, 'num_esra_obs', 0) + self.num_margin_obs + self.num_critic_state_obs
-                  + self.num_critic_time_obs + self.num_future_pose_obs + self.num_tsil_obs)
+                  + self.num_critic_time_obs + self.num_future_pose_obs + self.num_tsil_obs
+                  + getattr(self, 'num_perception_obs', 0) + getattr(self, 'num_truth_obs', 0))
         if start + self.ROBOT_OBS_WIDTH + self.num_velocity_obs + extras + 180 + actions != frame:
             raise ValueError('ESRA-v2 frame layout does not match the D1 observation width')
         horizons = [float(value) for value in self.pose_prediction_horizons]

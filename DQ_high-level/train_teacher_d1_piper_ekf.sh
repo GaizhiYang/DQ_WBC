@@ -44,6 +44,18 @@ Loss weights: --esra_aux_weight, --esra_sel_weight, --esra_tau_weight,
 --esra_pos_weight, --esra_cons_weight (0 removes a term); --esra_gate_mae.
 If the PPO update runs out of GPU memory, add --esra_checkpoint_tokens.
 
+Camera perception (off by default: the actor sees the true object pose at every step).
+  --perception    two simulated D435s, on the chassis front face and beside the gripper
+                  (env.perception in data/cfg/DQ_teacher_d1_piper.yaml): the actor's object
+                  pose is measured only while a camera sees the object or the gripper holds
+                  it; the EKF bridges dropouts from the current time; the actor also reads the
+                  time since the last measurement (clipped at 1.5 s); the critic keeps the true
+                  pose; 1.5 s without a measurement fails the episode; Level03 starts keep the
+                  object inside the front camera's view.
+  --perception_lost_timeout SECONDS    that failure time (0: never)
+  --perception_invisible_penalty P     optional reward -P per step without a measurement
+eval_level03_multi.sh evaluates such a run with its own cameras (outcome lost_track).
+
 Environment overrides:
   PYTHON_BIN       Python from the activated dqwbc environment (default: python)
   LOW_POLICY_PATH  Alternative D1/Piper exported policy.onnx (default: path in YAML)
@@ -64,6 +76,7 @@ Examples:
   SEED=44 RUN_NAME=esra_full_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --esra_privileged_critic --esra_supervision --margin_reward
   OBJECTS=all SEED=44 RUN_NAME=esra_full_6d_multi30_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal pose --esra_privileged_critic --esra_supervision --margin_reward
   NUM_ENVS=60 OBJECTS=all RUN_NAME=d1_multi_smoke bash DQ_high-level/train_teacher_d1_piper_ekf.sh --no-wandb --stop_after 24 --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal pose --esra_privileged_critic --esra_supervision --margin_reward
+  NUM_ENVS=60 OBJECTS=all RUN_NAME=d1_perception_smoke bash DQ_high-level/train_teacher_d1_piper_ekf.sh --no-wandb --stop_after 24 --perception --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal pose --esra_privileged_critic --margin_reward
 EOF
 }
 

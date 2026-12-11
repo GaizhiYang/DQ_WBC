@@ -136,6 +136,8 @@ class RollingSE3Predictor:
         self.count = torch.zeros(num_envs, dtype=torch.long, device=device)
         self.env_ids = torch.arange(num_envs, device=device)
         self.future_poses = self.poses[:, -1:, :].repeat(1, len(horizons), 1)
+        # Estimate at the query time of predict(offsets); otherwise the latest measurement.
+        self.current_poses = self.poses[:, -1, :].clone()
         self.valid = torch.zeros(num_envs, dtype=torch.bool, device=device)
         self.eye12 = torch.eye(12, dtype=dtype, device=device)
         self.q = torch.diag(torch.tensor([1e-4]*9 + [5e-4]*3, dtype=dtype, device=device)) * q_scale
@@ -152,6 +154,8 @@ class RollingSE3Predictor:
         self.poses[env_ids, :, 6] = 1
         self.future_poses[env_ids] = 0
         self.future_poses[env_ids, :, 6] = 1
+        self.current_poses[env_ids] = 0
+        self.current_poses[env_ids, 6] = 1
 
     @torch.no_grad()
     def push(self, measured_poses, timestamp, env_ids=None):
@@ -183,11 +187,20 @@ class RollingSE3Predictor:
         self.times[ids, -1] = now
         self.count[ids] = (self.count[ids] + 1).clamp_max(self.history)
         self.future_poses[ids] = poses[:, None, :]
+        self.current_poses[ids] = poses
         self.valid[ids] = False
 
     @torch.no_grad()
-    def predict(self):
-        """Refit on the window, then extrapolate without measurement updates."""
+    def predict(self, offsets=None):
+        """Refit on the window, then extrapolate without measurement updates.
+
+        offsets [num_envs] (seconds, optional): the query time after each
+        environment's last measurement, e.g. its age during a camera dropout.
+        Forecasts are then taken at offset + horizon and current_poses holds the
+        estimate at the offset. Without offsets the horizons count from the last
+        measurement and current_poses stays the last measured pose. Environments
+        with a short history keep their last measured pose either way.
+        """
         ready = self.count >= self.history
         ids = self.env_ids[ready]
         if ids.numel() == 0:
@@ -223,11 +236,20 @@ class RollingSE3Predictor:
             covariance = covariance - gain @ covariance[:, :6, :]
             transform = transform @ se3_exp_batch(dx[:, :6])
             twist = twist + dx[:, 6:]
-        future_twist = twist[:, None, :] * self.horizon_tensor[None, :, None]
+        if offsets is None:
+            future_twist = twist[:, None, :] * self.horizon_tensor[None, :, None]
+        else:
+            lead = offsets[ids].to(device=self.device, dtype=self.dtype).clamp_min(0.)
+            future_twist = twist[:, None, :] * (self.horizon_tensor[None, :] + lead[:, None])[..., None]
         future = transform[:, None] @ se3_exp_batch(future_twist.reshape(-1, 6)).reshape(-1, len(self.horizons), 4, 4)
         prediction = torch.cat((future[..., :3, 3] + origin,
                                 matrix_to_quaternion(future[..., :3, :3].reshape(-1, 3, 3)).reshape(-1, len(self.horizons), 4)), dim=-1)
         finite = torch.isfinite(prediction).all(-1).all(-1) & torch.isfinite(covariance).all(-1).all(-1)
         self.future_poses[ids] = torch.where(finite[:, None, None], prediction, self.poses[ids, -1:, :])
         self.valid[ids] = finite
+        if offsets is not None:
+            now = transform @ se3_exp_batch(twist * lead[:, None])
+            current = torch.cat((now[:, :3, 3] + origin[:, 0], matrix_to_quaternion(now[:, :3, :3])), dim=-1)
+            current_finite = torch.isfinite(current).all(-1) & finite
+            self.current_poses[ids] = torch.where(current_finite[:, None], current, self.poses[ids, -1])
         return self.future_poses, self.valid

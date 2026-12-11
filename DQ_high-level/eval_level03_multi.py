@@ -25,6 +25,7 @@ Per episode (episodes.csv):
               chassis_collision     the chassis touched the table (terminates; revokes success)
               object_fell           object below the table top: it fell or was swept off
               robot_fell            base roll or pitch above 0.8 rad, or base below 0.1 m
+              lost_track            env.perception runs only: no measurement for lostTimeout s
               arm_tracking_fail     any other early termination (the env's EE-height check)
               timeout_dropped       lifted at least once, never held for holdSteps steps
               timeout_knocked_over  never lifted; the object tipped more than --tip_deg
@@ -42,17 +43,22 @@ Per episode (episodes.csv):
             base path length / net base displacement (only when the net
             displacement is at least 0.2 m).
 
-Camera visibility (statistics only; the policy still observes the simulator's
-object pose, as in training):
+Camera visibility:
   Each step checks whether the object origin lies inside a pinhole frustum
   (horizontal/vertical FOV) and depth range of
     - a front camera fixed to the robot base, and
     - a wrist camera fixed to the Piper end_effector (TCP, +z = approach);
   the object counts as visible if either camera sees it (--no_wrist_camera:
   front only). Camera frames use +x as the optical axis, +y left and +z up;
-  positive pitch tilts the optical axis down. The default mounts and lenses
-  are placeholders (a D435-like front camera, a D405-like wrist camera): set
-  them to the real robot's with the --front_camera_* / --wrist_camera_* options.
+  positive pitch tilts the optical axis down. The defaults are the assumed
+  D435 mounts of env.perception (utils/camera_model.py): one on the chassis
+  front face, one beside the gripper. Set the real ones with the
+  --front_camera_* / --wrist_camera_* options.
+  For an ordinary run these are statistics only: its policy observes the
+  simulator's object pose, as in training. A run trained with env.perception
+  (--perception) uses its own saved cameras instead (the options are ignored):
+  its policy sees the simulated measurements, and the episode fails as
+  lost_track after lostTimeout seconds without one.
   Arm self-occlusion, detector failures, latency and noise are not modeled.
   Per episode:
     vis_fraction (also _front/_wrist)  share of steps with the object visible
@@ -60,6 +66,11 @@ object pose, as in training):
     first_lost_s                       first step without visibility
     max_gap_s                          longest continuous loss of view, also
                                        split before/after the first closing
+    max_unmeasured_s, lost_track       env.perception runs only: the longest
+                                       time without a measurement (in-hand
+                                       tracking counts as one), as the env's
+                                       own loss rule, and whether it ended the
+                                       episode
   The summary reports, for each --lost_thresholds value T, the share of
   episodes losing the object for at least T seconds and the success rate if
   such a loss had ended the episode as a failure.
@@ -84,11 +95,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from play_teacher_sgs_ekf import resolve_checkpoint
+from utils.camera_model import (FRONT_CAMERA_DEFAULTS, WRIST_CAMERA_DEFAULTS,  # noqa: F401 (re-exported)
+                                camera_coordinates, camera_settings, cameras_from_perception, in_frustum,
+                                make_camera, perception_config, rotate, rpy_matrix)
 from utils.config import select_objects
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
-OUTCOMES = ("success", "chassis_collision", "object_fell", "robot_fell", "arm_tracking_fail",
+OUTCOMES = ("success", "chassis_collision", "object_fell", "robot_fell", "lost_track", "arm_tracking_fail",
             "timeout_dropped", "timeout_knocked_over", "timeout_no_grasp", "other")
 # Thresholds of the env's own terminations (check_termination in
 # envs/b1z1_base.py and envs/b1z1_pickmulti.py).
@@ -106,21 +120,29 @@ RECORD_FIELDS = (
     "chassis_collision", "object_fell", "robot_fell",
     "vis_fraction", "vis_front_fraction", "vis_wrist_fraction", "visible_at_start",
     "visible_at_closure", "first_lost_s", "max_gap_s", "max_gap_before_closure_s",
-    "max_gap_after_closure_s")
-# Placeholder cameras until the real mounts are known: a D435-like front camera
-# (colour FOV 69 x 42 deg, matching the Level03 start sector) on the base, and a
-# D405-like wrist camera behind the TCP looking along the approach axis.
-DEFAULT_FRONT_CAMERA = {"position": (0.30, 0.0, 0.10), "rpy_deg": (0., 0., 0.),
-                        "fov_deg": (69., 42.), "range_m": (0.25, 3.0)}
-DEFAULT_WRIST_CAMERA = {"position": (0.0, 0.0, -0.10), "rpy_deg": (0., -90., 0.),
-                        "fov_deg": (87., 58.), "range_m": (0.07, 0.50)}
+    "max_gap_after_closure_s", "max_unmeasured_s", "lost_track")
+# The assumed D435 mounts of env.perception (utils/camera_model.py): one on the
+# chassis front face, one beside the Piper gripper. A run trained with
+# --perception is evaluated with its own saved cameras instead (see evaluate()).
+DEFAULT_FRONT_CAMERA = {"position": tuple(FRONT_CAMERA_DEFAULTS["position"]),
+                        "rpy_deg": tuple(FRONT_CAMERA_DEFAULTS["rpyDeg"]),
+                        "fov_deg": tuple(FRONT_CAMERA_DEFAULTS["fovDeg"]),
+                        "range_m": tuple(FRONT_CAMERA_DEFAULTS["rangeM"])}
+DEFAULT_WRIST_CAMERA = {"position": tuple(WRIST_CAMERA_DEFAULTS["position"]),
+                        "rpy_deg": tuple(WRIST_CAMERA_DEFAULTS["rpyDeg"]),
+                        "fov_deg": tuple(WRIST_CAMERA_DEFAULTS["fovDeg"]),
+                        "range_m": tuple(WRIST_CAMERA_DEFAULTS["rangeM"])}
 DEFAULT_LOST_THRESHOLDS = (0.5, 1.0, 1.5)
 
 
 # ------------------------------------------------------------- pure helpers
 def classify_outcome(success, hard_failure, timeout, chassis_collision, object_fell, robot_fell,
-                     ever_lifted, tipped):
-    """Outcome of one finished episode. As in the env, hard failures win over timeouts."""
+                     ever_lifted, tipped, lost_track=False):
+    """Outcome of one finished episode. As in the env, hard failures win over timeouts.
+
+    lost_track: env.perception ended the episode (no measurement for lostTimeout);
+    physical failures seen at the same step take precedence.
+    """
     if success:
         return "success"
     if hard_failure or chassis_collision:
@@ -130,6 +152,8 @@ def classify_outcome(success, hard_failure, timeout, chassis_collision, object_f
             return "object_fell"
         if robot_fell:
             return "robot_fell"
+        if lost_track:
+            return "lost_track"
         return "arm_tracking_fail"
     if timeout:
         if ever_lifted:
@@ -164,71 +188,6 @@ def tilt_cosine(quaternion, reference):
 
     a, b = world_up_in_object(quaternion), world_up_in_object(reference)
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-def rpy_matrix(rpy_deg):
-    """Rows of R = Rz(yaw) Ry(pitch) Rx(roll), angles in degrees; positive pitch turns +x down."""
-    roll, pitch, yaw = (math.radians(value) for value in rpy_deg)
-    cr, sr, cp, sp = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch)
-    cy, sy = math.cos(yaw), math.sin(yaw)
-    return ((cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr),
-            (sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr),
-            (-sp, cp * sr, cp * cr))
-
-
-def make_camera(parent, position, rpy_deg, fov_deg, range_m):
-    """A validated camera mounted on parent ("base" or "end_effector")."""
-    if parent not in ("base", "end_effector"):
-        raise ValueError("cameras mount on the base or the end_effector")
-    position, rpy_deg = tuple(float(v) for v in position), tuple(float(v) for v in rpy_deg)
-    fov_deg, range_m = tuple(float(v) for v in fov_deg), tuple(float(v) for v in range_m)
-    if len(position) != 3 or len(rpy_deg) != 3 or not all(map(math.isfinite, position + rpy_deg)):
-        raise ValueError("camera position and rpy need three finite values")
-    if len(fov_deg) != 2 or not all(0 < value < 180 for value in fov_deg):
-        raise ValueError("camera FOV needs horizontal and vertical angles in (0, 180) degrees")
-    if len(range_m) != 2 or not 0 <= range_m[0] < range_m[1] or not math.isfinite(range_m[1]):
-        raise ValueError("camera range needs 0 <= near < far (metres)")
-    return {"parent": parent, "position": position, "rpy_deg": rpy_deg, "fov_deg": fov_deg,
-            "range_m": range_m, "matrix": rpy_matrix(rpy_deg),
-            "tan_half_fov": tuple(math.tan(math.radians(value) / 2) for value in fov_deg)}
-
-
-def camera_settings(camera):
-    """The user-facing parameters of a camera (or None)."""
-    if camera is None:
-        return None
-    return {key: list(camera[key]) if isinstance(camera[key], tuple) else camera[key]
-            for key in ("parent", "position", "rpy_deg", "fov_deg", "range_m")}
-
-
-def rotate(quaternion, vector, inverse=False):
-    """Rotate vector components (vx, vy, vz) by xyzw unit quaternions [..., 4] (NumPy or torch)."""
-    x, y, z, w = quaternion[..., 0], quaternion[..., 1], quaternion[..., 2], quaternion[..., 3]
-    if inverse:
-        x, y, z = -x, -y, -z
-    vx, vy, vz = vector
-    tx, ty, tz = 2 * (y * vz - z * vy), 2 * (z * vx - x * vz), 2 * (x * vy - y * vx)
-    return vx + w * tx + y * tz - z * ty, vy + w * ty + z * tx - x * tz, vz + w * tz + x * ty - y * tx
-
-
-def camera_coordinates(point, parent_position, parent_quaternion, camera):
-    """Components of world points [..., 3] in a camera frame (+x optical axis, +y left, +z up)."""
-    offset = tuple(point[..., i] - parent_position[..., i] for i in range(3))
-    local = rotate(parent_quaternion, offset, inverse=True)
-    relative = tuple(local[i] - camera["position"][i] for i in range(3))
-    rows = camera["matrix"]
-    # R^T v gives the camera-frame components of a parent-frame vector.
-    return tuple(rows[0][j] * relative[0] + rows[1][j] * relative[1] + rows[2][j] * relative[2]
-                 for j in range(3))
-
-
-def in_frustum(coordinates, camera):
-    """Whether camera-frame points lie inside the pinhole frustum and the depth range."""
-    x, y, z = coordinates
-    near, far = camera["range_m"]
-    tan_horizontal, tan_vertical = camera["tan_half_fov"]
-    return ((x >= near) & (x <= far) & (abs(y) <= tan_horizontal * x)
-            & (abs(z) <= tan_vertical * x))
 
 
 def wilson_interval(successes, episodes, z=1.959963984540054):
@@ -289,6 +248,7 @@ def visibility_summary(records, lost_thresholds=DEFAULT_LOST_THRESHOLDS):
         "max_gap_p90_s": _quantile(_column(rows, "max_gap_s"), .9),
         "max_gap_before_closure_p90_s": _quantile(_column(rows, "max_gap_before_closure_s"), .9),
         "max_gap_after_closure_p90_s": _quantile(_column(rows, "max_gap_after_closure_s"), .9),
+        "max_unmeasured_p90_s": _quantile(_column(rows, "max_unmeasured_s"), .9),
         "lost_over_rate": {"{:g}".format(threshold): sum(
             r["max_gap_s"] >= threshold - tolerance for r in rows) / len(rows) for threshold in lost_thresholds},
         "success_without_loss_over": {"{:g}".format(threshold): sum(
@@ -363,21 +323,21 @@ def format_table(summary):
     def fraction(entry, *names):
         return sum(entry["outcome_fractions"].get(name, 0.) for name in names)
 
-    header = "{:22s} {:>4s} {:>7s} {:>13s} {:>6s} {:>7s} {:>7s} {:>7s} {:>5s} {:>7s} {:>5s} {:>6s} {:>11s}".format(
-        "object", "n", "success", "95% CI", "time", "dropped", "knocked", "nograsp", "fell",
-        "chassis", "other", "tipped", "v_close s/f")
+    layout = "{:22s} {:>4s} {:>7s} {:>13s} {:>6s} {:>7s} {:>7s} {:>7s} {:>5s} {:>5s} {:>7s} {:>5s} {:>6s} {:>11s}"
+    header = layout.format("object", "n", "success", "95% CI", "time", "dropped", "knocked", "nograsp", "fell",
+                           "lost", "chassis", "other", "tipped", "v_close s/f")
     lines = [header, "-" * len(header)]
     rows = sorted(summary["per_object"].items(),
                   key=lambda item: (item[1]["success_rate"] if item[1]["success_rate"] is not None else 2., item[0]))
     rows.append(("OVERALL", summary["overall"]))
     for name, entry in rows:
         low, high = entry["success_rate_ci95"]
-        lines.append("{:22s} {:4d} {:>7s} {:>13s} {:>6s} {:>7s} {:>7s} {:>7s} {:>5s} {:>7s} {:>5s} {:>6s} {:>11s}".format(
-            name[:22], entry["episodes"], _cell(entry["success_rate"], 3),
+        lines.append(layout.format(
+            name[:22], str(entry["episodes"]), _cell(entry["success_rate"], 3),
             "[{}, {}]".format(_cell(low), _cell(high)), _cell(entry["success_time_mean_s"]),
             _cell(fraction(entry, "timeout_dropped")), _cell(fraction(entry, "timeout_knocked_over")),
             _cell(fraction(entry, "timeout_no_grasp")), _cell(fraction(entry, "object_fell")),
-            _cell(fraction(entry, "chassis_collision")),
+            _cell(fraction(entry, "lost_track")), _cell(fraction(entry, "chassis_collision")),
             _cell(fraction(entry, "robot_fell", "arm_tracking_fail", "other")),
             _cell(entry["tipped_before_lift_rate"]),
             "{}/{}".format(_cell(entry["closure_rel_speed_median_success_mps"]),
@@ -391,8 +351,8 @@ def format_table(summary):
 def format_visibility_table(summary, lost_thresholds=DEFAULT_LOST_THRESHOLDS):
     """Per-object camera visibility, least visible first, plus an overall line."""
     keys = ["{:g}".format(threshold) for threshold in lost_thresholds]
-    header = "{:22s} {:>5s} {:>6s} {:>6s} {:>6s} {:>6s} {:>7s}".format(
-        "object", "vis", "front", "wrist", "start", "close", "gap p90")
+    layout = "{:22s} {:>5s} {:>6s} {:>6s} {:>6s} {:>6s} {:>7s} {:>8s}"
+    header = layout.format("object", "vis", "front", "wrist", "start", "close", "gap p90", "unmeas90")
     header += "".join(" {:>8s} {:>8s}".format("lost>" + key, "succ<" + key) for key in keys)
     lines = [header, "-" * len(header)]
     rows = [(name, entry) for name, entry in summary["per_object"].items() if entry.get("visibility_episodes")]
@@ -400,17 +360,19 @@ def format_visibility_table(summary, lost_thresholds=DEFAULT_LOST_THRESHOLDS):
     if summary["overall"].get("visibility_episodes"):
         rows.append(("OVERALL", summary["overall"]))
     for name, entry in rows:
-        line = "{:22s} {:>5s} {:>6s} {:>6s} {:>6s} {:>6s} {:>7s}".format(
+        line = layout.format(
             name[:22], _cell(entry["visible_fraction_mean"]), _cell(entry["visible_front_fraction_mean"]),
             _cell(entry["visible_wrist_fraction_mean"]), _cell(entry["visible_at_start_rate"]),
-            _cell(entry["visible_at_closure_rate"]), _cell(entry["max_gap_p90_s"]))
+            _cell(entry["visible_at_closure_rate"]), _cell(entry["max_gap_p90_s"]),
+            _cell(entry["max_unmeasured_p90_s"]))
         line += "".join(" {:>8s} {:>8s}".format(_cell(entry["lost_over_rate"][key]),
                                                 _cell(entry["success_without_loss_over"][key], 3))
                         for key in keys)
         lines.append(line)
     lines.append("vis/front/wrist: mean share of steps with the object visible; start/close: visible at reset "
-                 "and at the first closing; lost>T: episodes that lose the object for at least T s; "
-                 "succ<T: success rate if such a loss failed the episode.")
+                 "and at the first closing; unmeas90: p90 of the longest time without a measurement "
+                 "(env.perception runs, in-hand tracking counts); lost>T: episodes that lose the object for at "
+                 "least T s; succ<T: success rate if such a loss failed the episode.")
     return "\n".join(lines)
 
 
@@ -457,7 +419,9 @@ def load_run(run_dir, checkpoint, objects=None):
             "task_level": env_cfg.get("D1_bench_task_level"),
             "robot_profile": env_cfg.get("robotProfile", "b1z1"),
             "max_episode_length": env_cfg.get("maxEpisodeLength"),
-            "hold_steps": env_cfg.get("holdSteps")}
+            "hold_steps": env_cfg.get("holdSteps"),
+            # Resolved env.perception of the run (training stores the CLI overrides in its YAML).
+            "perception": perception_config(env_cfg)}
 
 
 def build_trainer(run, args, num_envs):
@@ -508,8 +472,13 @@ def evaluate(trainer, object_names, plan, args):
     slots = ids // num_objects
     cos_tip = math.cos(math.radians(args.tip_deg))
     collision_flag = getattr(raw, "table_chassis_collision", None)
-    front_camera = getattr(args, "front_camera", None)
-    wrist_camera = getattr(args, "wrist_camera", None) if front_camera is not None else None
+    tracker = getattr(raw, "perception", None)
+    if tracker is not None:
+        # A run trained with env.perception: its own cameras, masks and loss rule.
+        front_camera, wrist_camera = tracker.front_camera, tracker.wrist_camera
+    else:
+        front_camera = getattr(args, "front_camera", None)
+        wrist_camera = getattr(args, "wrist_camera", None) if front_camera is not None else None
 
     def visibility():
         """(front, wrist) masks: the object origin lies in each camera's frustum and range."""
@@ -561,6 +530,7 @@ def evaluate(trainer, object_names, plan, args):
             phase_gap, max_gap, max_gap_before, max_gap_after = (torch.zeros_like(gap) for _ in range(4))
             first_lost = torch.full((n,), float("nan"), dtype=torch.float64, device=device)
             visible_at_closure = torch.zeros(n, dtype=torch.bool, device=device)
+            max_unmeasured = torch.zeros_like(gap)  # env.perception: largest time since a measurement
             for _ in range(raw.max_episode_length):
                 actions = agent.act(states, timestep=steps, timesteps=trainer.timesteps)[0]
                 actions[completed.to(actions.device)] = 0
@@ -593,7 +563,13 @@ def evaluate(trainer, object_names, plan, args):
                 path += torch.where(live, (base_now - base_last).norm(dim=-1), torch.zeros_like(path))
                 base_last = base_now.clone()
                 if front_camera is not None:
-                    front, wrist = visibility()
+                    if tracker is not None:
+                        # The env's masks of this step (same cameras and object origin).
+                        front, wrist = tracker.visible_front.to(device), tracker.visible_wrist.to(device)
+                        age = tracker.age.to(device=device, dtype=max_unmeasured.dtype)
+                        max_unmeasured = torch.where(live, torch.maximum(max_unmeasured, age), max_unmeasured)
+                    else:
+                        front, wrist = visibility()
                     visible = front | wrist
                     lost = live & ~visible
                     live_steps += live.float()
@@ -652,6 +628,9 @@ def evaluate(trainer, object_names, plan, args):
                             "first_lost_s": first_lost[index], "max_gap_s": max_gap[index],
                             "max_gap_before_closure_s": max_gap_before[index],
                             "max_gap_after_closure_s": max_gap_after[index]})
+                    if tracker is not None:
+                        columns.update({"max_unmeasured_s": max_unmeasured[index],
+                                        "lost_track": raw.perception_lost[index].to(device).bool()})
                     columns = {key: value.detach().cpu().tolist() for key, value in columns.items()}
                     for row in range(len(columns["env_id"])):
                         record = {key: values[row] for key, values in columns.items()}
@@ -674,7 +653,8 @@ def evaluate(trainer, object_names, plan, args):
                         record["outcome"] = classify_outcome(
                             record["success"], record["hard_failure"], record["timeout"],
                             record["chassis_collision"], record["object_fell"], record["robot_fell"],
-                            record["ever_lifted"], record["tipped_before_lift"])
+                            record["ever_lifted"], record["tipped_before_lift"],
+                            lost_track=bool(record["lost_track"]))
                         records.append(record)
                 completed |= finished
                 if bool(completed.all()):
@@ -692,7 +672,10 @@ def evaluate(trainer, object_names, plan, args):
     facts = {"num_envs": n, "waves": len(plan), "control_steps": steps,
              "max_episode_length": int(raw.max_episode_length), "hold_steps": int(raw.hold_steps),
              "task_level": raw.table_level, "deterministic_policy": bool(agent.policy.deterministic),
-             "scalers_unchanged": True}
+             "scalers_unchanged": True,
+             "visibility_source": ("env.perception" if tracker is not None
+                                   else "command-line cameras" if front_camera is not None else None),
+             "perception": tracker.settings if tracker is not None else None}
     return records, facts
 
 
@@ -778,6 +761,11 @@ def main(argv=None):
         run = load_run(args.run_dir, args.checkpoint, args.objects)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))
+    perception = run["perception"]
+    env_perception = perception["enabled"]
+    if env_perception:
+        # The policy acted on these cameras' measurements: evaluate with them.
+        args.front_camera, args.wrist_camera = cameras_from_perception(perception)
     names = run["objects"]
     plan = wave_plan(len(names), args.envs_per_object, args.episodes_per_object)
     num_envs = len(names) * args.envs_per_object
@@ -793,13 +781,21 @@ def main(argv=None):
               args.output_dir), flush=True)
     if run["task_level"] != "Level03":
         print("Note: the saved task level is {}, not Level03.".format(run["task_level"]), flush=True)
-    placeholder = (tuple(args.front_camera_pos) == DEFAULT_FRONT_CAMERA["position"]
-                   and tuple(args.front_camera_rpy) == DEFAULT_FRONT_CAMERA["rpy_deg"])
-    print("Front camera: {}\nWrist camera: {}\nLoss-of-view thresholds: {} s{}".format(
-        describe_camera(args.front_camera), describe_camera(args.wrist_camera),
-        ", ".join("{:g}".format(value) for value in args.lost_thresholds),
-        "\nNote: the front camera mount is the placeholder default; set the real one with --front_camera_*."
-        if placeholder else ""), flush=True)
+    placeholder = (args.front_camera["position"] == DEFAULT_FRONT_CAMERA["position"]
+                   and args.front_camera["rpy_deg"] == DEFAULT_FRONT_CAMERA["rpy_deg"])
+    if env_perception:
+        source = ("the run's env.perception (its saved YAML; --front_camera_*, --wrist_camera_* and "
+                  "--no_wrist_camera are ignored): the policy sees simulated measurements, {}".format(
+                      "lost_track after {:g} s without one".format(perception["lostTimeout"])
+                      if perception["lostTimeout"] > 0 else "no lost_track termination"))
+        note = "\nNote: the run was trained with the assumed D435 mounts (utils/camera_model.py)." if placeholder else ""
+    else:
+        source = "command line (statistics only: the policy observes the simulator's object pose)"
+        note = ("\nNote: these are the assumed D435 mounts (utils/camera_model.py); set the real ones with "
+                "--front_camera_* / --wrist_camera_*." if placeholder else "")
+    print("Cameras: {}\nFront camera: {}\nWrist camera: {}\nLoss-of-view thresholds: {} s{}".format(
+        source, describe_camera(args.front_camera), describe_camera(args.wrist_camera),
+        ", ".join("{:g}".format(value) for value in args.lost_thresholds), note), flush=True)
     if args.dry_run:
         return None
     args.output_dir.mkdir(parents=True, exist_ok=False)
@@ -822,8 +818,10 @@ def main(argv=None):
                             "min_net_displacement_m": MIN_NET_DISPLACEMENT, "device": args.device,
                             "cameras": {"front": camera_settings(args.front_camera),
                                         "wrist": camera_settings(args.wrist_camera),
+                                        "source": "env.perception" if env_perception else "command line",
                                         "visibility_point": "object root origin",
                                         "placeholder_front_mount": placeholder},
+                            "perception": perception if env_perception else None,
                             "lost_thresholds_s": args.lost_thresholds},
                "environment": facts, **summary}
     write_outputs(args.output_dir, payload, records)

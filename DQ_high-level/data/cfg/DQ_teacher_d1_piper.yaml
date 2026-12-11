@@ -202,6 +202,27 @@ env:
     history: 5
     qScale: 10.0
     rScale: 0.0001
+  # Simulated cameras (--perception; utils/camera_model.py, utils/perception.py).
+  # Two Intel RealSense D435s; the mounts are assumptions until the hardware is fixed.
+  # Off: the policy sees the true object pose at every step (all earlier runs).
+  perception:
+    enabled: false
+    frontCamera:          # robot base (root) frame: on the chassis front face
+      position: [0.39, 0.0, 0.05]
+      rpyDeg: [0.0, -10.0, 0.0]   # tilted up 10 deg: the table top is above the chassis
+      fovDeg: [69.0, 42.0]   # D435 colour FOV
+      rangeM: [0.30, 3.0]
+    wristCamera:          # end_effector (TCP) frame, +z = approach: beside the jaws, 0.13 m behind the TCP
+      enabled: true
+      position: [0.065, 0.0, -0.13]
+      rpyDeg: [-90.0, -90.0, 0.0]   # optical axis along TCP +z, horizontal FOV across TCP x
+      fovDeg: [69.0, 42.0]
+      rangeM: [0.18, 1.5]
+    inHandTracking: true  # gripper closed within 0.2 m: the pose follows the gripper
+    lostTimeout: 1.5      # seconds without a measurement before the episode fails (0: never)
+    stalenessClip: 1.5    # actor input: min(time since the last measurement, clip) / clip
+    criticTruePose: true  # critic-only true object pose in frame A
+    startMarginDeg: 2.0   # Level03 starts keep the object this far inside the front camera's FOV
   low_policy_path: data/low_model/policy.onnx
   taskddescription: '023'
   asset:
@@ -313,6 +334,7 @@ reward:
     gripper_rate: 0.0
     limit_yaw_rotation_penalty: 0.0
     margin_shaping: 0.0
+    object_invisible: 0.0   # env.perception: per step while the pose is unmeasured (negative penalizes)
 sensor:
   depth_clip_lower: 0.15
   depth_clip_rand_range:

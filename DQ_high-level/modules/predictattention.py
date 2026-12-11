@@ -36,6 +36,10 @@ def teacher_gfm_kwargs(env):
         from modules.reachability import MARGIN_SCALAR_NAMES, MARGIN_TOKEN_DIM
         kwargs.update(margin_index=margin_index, margin_tokens=env.num_margin_tokens,
                       margin_token_dim=MARGIN_TOKEN_DIM, margin_scalars=len(MARGIN_SCALAR_NAMES))
+    # env.perception: the critic-only true object pose, removed by the actor.
+    critic_truth_index = getattr(env, "critic_truth_obs_index", None)
+    if critic_truth_index is not None:
+        kwargs.update(critic_truth_index=critic_truth_index, critic_truth_width=env.num_truth_obs)
     # ESRA-v2: the privileged interception block (critic-only unless the upper
     # bound) and, with env.esra.enabled, the selector settings and frame layout.
     esra_index = getattr(env, "esra_obs_index", None)

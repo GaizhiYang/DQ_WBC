@@ -31,7 +31,7 @@ if str(ROOT) not in sys.path:
 import eval_level03_multi as E  # noqa: E402
 
 FLAGS = dict(success=False, hard_failure=False, timeout=False, chassis_collision=False,
-             object_fell=False, robot_fell=False, ever_lifted=False, tipped=False)
+             object_fell=False, robot_fell=False, ever_lifted=False, tipped=False, lost_track=False)
 SAVED_RUN = ROOT / "DQ_teacher/d1-piper-pick-multi-ekf/esra_6d_nosup_multi30_s44"
 
 
@@ -80,13 +80,24 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(outcome(hard_failure=True), "arm_tracking_fail")
         self.assertEqual(outcome(hard_failure=True, timeout=True, ever_lifted=True), "arm_tracking_fail")
 
+    def test_lost_track_follows_the_physical_failures(self):
+        self.assertEqual(outcome(hard_failure=True, lost_track=True), "lost_track")
+        self.assertEqual(outcome(hard_failure=True, lost_track=True, timeout=True, ever_lifted=True), "lost_track")
+        self.assertEqual(outcome(hard_failure=True, lost_track=True, robot_fell=True), "robot_fell")
+        self.assertEqual(outcome(hard_failure=True, lost_track=True, object_fell=True), "object_fell")
+        self.assertEqual(outcome(hard_failure=True, lost_track=True, chassis_collision=True), "chassis_collision")
+        self.assertEqual(outcome(success=True, lost_track=True), "success")
+        # Older call sites without the flag keep their outcomes.
+        self.assertEqual(E.classify_outcome(False, True, False, False, False, False, False, False),
+                         "arm_tracking_fail")
+
     def test_timeouts(self):
         self.assertEqual(outcome(timeout=True, ever_lifted=True, tipped=True), "timeout_dropped")
         self.assertEqual(outcome(timeout=True, tipped=True), "timeout_knocked_over")
         self.assertEqual(outcome(timeout=True), "timeout_no_grasp")
         self.assertEqual(outcome(), "other")
         self.assertTrue(all(name in E.OUTCOMES for name in (
-            "success", "chassis_collision", "object_fell", "robot_fell", "arm_tracking_fail",
+            "success", "chassis_collision", "object_fell", "robot_fell", "lost_track", "arm_tracking_fail",
             "timeout_dropped", "timeout_knocked_over", "timeout_no_grasp", "other")))
 
 
@@ -128,13 +139,18 @@ class TiltTests(unittest.TestCase):
         np.testing.assert_allclose(E.tilt_cosine(now, rest), [0., 1.], atol=1e-9)
 
 
+# Fixed test mounts, independent of the env.perception defaults the script uses.
+TEST_FRONT = {"position": (.30, 0., .10), "rpy_deg": (0., 0., 0.), "fov_deg": (69., 42.), "range_m": (.25, 3.)}
+TEST_WRIST = {"position": (0., 0., -.10), "rpy_deg": (0., -90., 0.), "fov_deg": (87., 58.), "range_m": (.07, .50)}
+
+
 def front(**overrides):
-    spec = dict(E.DEFAULT_FRONT_CAMERA, **overrides)
+    spec = dict(TEST_FRONT, **overrides)
     return E.make_camera("base", spec["position"], spec["rpy_deg"], spec["fov_deg"], spec["range_m"])
 
 
 def wrist(**overrides):
-    spec = dict(E.DEFAULT_WRIST_CAMERA, **overrides)
+    spec = dict(TEST_WRIST, **overrides)
     return E.make_camera("end_effector", spec["position"], spec["rpy_deg"], spec["fov_deg"], spec["range_m"])
 
 
@@ -202,6 +218,8 @@ class SummaryTests(unittest.TestCase):
                         **common),
                 episode("mug", False, "timeout_no_grasp", vis_fraction=.5, max_gap_s=1.2,
                         max_gap_before_closure_s=1.2, **common)]
+        for row, unmeasured in zip(rows, (0., .32, 1.12)):
+            row["max_unmeasured_s"] = unmeasured  # env.perception runs only
         summary = E.summarize(rows, ["mug"], (.5, 1.))
         mug = summary["per_object"]["mug"]
         self.assertEqual(mug["visibility_episodes"], 3)
@@ -212,8 +230,10 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(mug["success_without_loss_over"], {"0.5": 1 / 3, "1": 2 / 3})
         self.assertAlmostEqual(mug["max_gap_median_s"], .64)
         self.assertAlmostEqual(mug["max_gap_after_closure_p90_s"], .576)
+        self.assertAlmostEqual(mug["max_unmeasured_p90_s"], .96)
         table = E.format_visibility_table(summary, (.5, 1.))
         self.assertIn("lost>0.5", table)
+        self.assertIn("unmeas90", table)
         self.assertIn("OVERALL", table)
         # Records without visibility fields leave the visibility block empty.
         self.assertEqual(E.summarize([episode("mug", True, "success")], ["mug"])["overall"]["visibility_episodes"], 0)
@@ -252,6 +272,13 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("OVERALL", table)
         self.assertLess(table.index("pitcher"), table.index("mug"))
 
+    def test_lost_track_column(self):
+        rows = [episode("mug", True, "success", 2.), episode("mug", False, "lost_track", 3.)]
+        summary = E.summarize(rows, ["mug"])
+        self.assertAlmostEqual(summary["per_object"]["mug"]["outcome_fractions"]["lost_track"], .5)
+        header, _, mug = E.format_table(summary).splitlines()[:3]
+        self.assertEqual(mug.split()[header.split().index("lost")], "0.50")
+
     def test_outputs(self):
         rows = [episode("mug", True, "success", 2., closure=.1), episode("mug", False, "timeout_no_grasp")]
         summary = E.summarize(rows, ["mug"])
@@ -266,7 +293,7 @@ class SummaryTests(unittest.TestCase):
 
 
 class CommandLineTests(unittest.TestCase):
-    def make_run(self, root, object_name="all"):
+    def make_run(self, root, object_name="all", perception=None):
         run = Path(root) / "group" / "run"
         (run / "checkpoints").mkdir(parents=True)
         for name in ("agent_5000.pt", "agent_25000.pt", "best_agent.pt"):
@@ -274,6 +301,8 @@ class CommandLineTests(unittest.TestCase):
         config = {"env": {"D1_bench_task_level": "Level03", "robotProfile": "d1_piper_l",
                           "asset": {"asset_multi": {name: {"dict_idx": index}
                                                     for index, name in enumerate(("mug", "pitcher", "bowl"))}}}}
+        if perception is not None:
+            config["env"]["perception"] = perception
         # Saved run YAMLs keep the asset order, which is the environment order.
         (run / "DQ_teacher_d1_piper.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
         (run / "teacher_run.json").write_text(json.dumps({
@@ -305,22 +334,52 @@ class CommandLineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             run = self.make_run(root)
             text = self.dry_run("--run_dir", str(run))
-            self.assertIn("Front camera: on base at (0.300, 0.000, 0.100) m, rpy (0, 0, 0) deg, "
-                          "FOV 69x42 deg, range 0.25-3 m", text)
-            self.assertIn("Wrist camera: on end_effector at (0.000, 0.000, -0.100) m, rpy (0, -90, 0) deg", text)
+            self.assertIn("Cameras: command line (statistics only", text)
+            self.assertIn("Front camera: on base at (0.390, 0.000, 0.050) m, rpy (0, -10, 0) deg, "
+                          "FOV 69x42 deg, range 0.3-3 m", text)
+            self.assertIn("Wrist camera: on end_effector at (0.065, 0.000, -0.130) m, rpy (-90, -90, 0) deg, "
+                          "FOV 69x42 deg, range 0.18-1.5 m", text)
             self.assertIn("Loss-of-view thresholds: 0.5, 1, 1.5 s", text)
-            self.assertIn("placeholder default", text)
+            self.assertIn("these are the assumed D435 mounts", text)
             text = self.dry_run("--run_dir", str(run), "--front_camera_pos", "0.2", "0", "0.35",
                                 "--front_camera_rpy", "0", "15", "0", "--no_wrist_camera",
                                 "--lost_thresholds", "1", "0.3")
             self.assertIn("Front camera: on base at (0.200, 0.000, 0.350) m, rpy (0, 15, 0) deg", text)
             self.assertIn("Wrist camera: none", text)
             self.assertIn("Loss-of-view thresholds: 0.3, 1 s", text)
-            self.assertNotIn("placeholder default", text)
+            self.assertNotIn("assumed D435 mounts", text)
             for argv in (["--front_camera_fov", "190", "40"], ["--wrist_camera_range", "0.5", "0.1"],
                          ["--lost_thresholds", "0"]):
                 with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                     E.main(["--run_dir", str(run), *argv, "--dry-run"])
+
+    def test_perception_runs_use_their_own_cameras(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.make_run(Path(root) / "custom", perception={
+                "enabled": True, "lostTimeout": 1.0, "wristCamera": {"enabled": False},
+                "frontCamera": {"position": [.4, 0., .1], "rpyDeg": [0., -5., 0.]}})
+            # The command-line cameras are ignored: the policy acted on the run's own.
+            text = self.dry_run("--run_dir", str(run), "--front_camera_pos", "0.2", "0", "0.35")
+            self.assertIn("Cameras: the run's env.perception", text)
+            self.assertIn("lost_track after 1 s without one", text)
+            self.assertIn("Front camera: on base at (0.400, 0.000, 0.100) m, rpy (0, -5, 0) deg, "
+                          "FOV 69x42 deg, range 0.3-3 m", text)
+            self.assertIn("Wrist camera: none", text)
+            self.assertNotIn("assumed D435 mounts", text)
+            run = self.make_run(Path(root) / "default", perception={"enabled": True, "lostTimeout": 0})
+            text = self.dry_run("--run_dir", str(run), "--no_wrist_camera")
+            self.assertIn("Front camera: on base at (0.390, 0.000, 0.050) m, rpy (0, -10, 0) deg", text)
+            self.assertIn("Wrist camera: on end_effector at (0.065, 0.000, -0.130) m", text)
+            self.assertIn("no lost_track termination", text)
+            self.assertIn("trained with the assumed D435 mounts", text)
+            # Disabled perception keeps the command-line cameras; invalid saved settings are errors.
+            run = self.make_run(Path(root) / "off", perception={"enabled": False, "lostTimeout": 1.0})
+            self.assertIn("Cameras: command line", self.dry_run("--run_dir", str(run)))
+            for perception in ({"enabled": True, "lostTimeout": -1}, {"enabled": "yes"}, {"fps": 30}):
+                run = self.make_run(Path(root) / "bad" / str(len(perception)) / str(sorted(perception)[0]),
+                                    perception=perception)
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                    E.main(["--run_dir", str(run), "--dry-run"])
 
     def test_saved_objects_and_errors(self):
         with tempfile.TemporaryDirectory() as root:
@@ -356,9 +415,11 @@ class FakeTask:
              at steps 3-4 (moved to y = 5 m) and times out at step 5;
       2 (a): the chassis touches the table at step 3;
       3 (b): the object drops below the table top at step 2.
+    With lost_timeout, a FakeTracker stands in for env.perception: environment 1
+    then fails as lost_track at step 4 (unseen for 0.32 s > 0.3 s).
     """
 
-    def __init__(self, torch):
+    def __init__(self, torch, lost_timeout=None):
         self.torch, n = torch, 4
         self.num_envs, self.eval, self.sgs_enabled = n, True, False
         self.obj_list, self.max_episode_length, self.hold_steps = ["a", "b"], 5, 2
@@ -381,6 +442,9 @@ class FakeTask:
         self.ee_orn = torch.zeros(n, 4)
         self.ee_orn[:, 3] = 1.
         self.resets = 0
+        if lost_timeout is not None:
+            self.perception = FakeTracker(torch, n, lost_timeout)
+            self.perception_lost = torch.zeros(n, dtype=torch.bool)
 
     def reset(self):
         ids = self.reset_buf.bool()
@@ -396,6 +460,9 @@ class FakeTask:
         self.progress_buf[ids] = 0
         self.curr_dist[ids] = 1.
         self.reset_buf[ids] = 0
+        if hasattr(self, "perception"):
+            self.perception.age[ids], self.perception.visible_front[ids] = 0., True
+            self.perception_lost[ids] = False
 
     def step(self, actions):
         torch = self.torch
@@ -422,9 +489,29 @@ class FakeTask:
         if k[3] == 2:
             self._cube_root_states[3, 2] = .3
             self._terminate_buf[3] = True
+        if hasattr(self, "perception"):
+            tracker, robot = self.perception, self._robot_root_states
+            seen = E.in_frustum(E.camera_coordinates(self._cube_root_states[:, :3], robot[:, :3], robot[:, 3:7],
+                                                     tracker.front_camera), tracker.front_camera)
+            tracker.visible_front[:] = seen
+            tracker.age[:] = torch.where(seen, torch.zeros_like(tracker.age),
+                                         tracker.age + self.control_freq_low * self.dt)
+            self.perception_lost[:] = tracker.age > tracker.settings["lostTimeout"]
+            self._terminate_buf |= self.perception_lost
         self.timeout_buf[:] = ((self.progress_buf >= self.max_episode_length)
                                & ~self.episode_success & ~self._terminate_buf)
         self.reset_buf[:] = (self.timeout_buf | self._terminate_buf | self.episode_success).long()
+
+
+class FakeTracker:
+    """env.perception stand-in: the TEST_FRONT camera only; FakeTask updates the masks and age."""
+
+    def __init__(self, torch, n, lost_timeout):
+        self.front_camera, self.wrist_camera = front(), None
+        self.settings = {"enabled": True, "lostTimeout": lost_timeout, "inHandTracking": True}
+        self.visible_front = torch.ones(n, dtype=torch.bool)
+        self.visible_wrist = torch.zeros(n, dtype=torch.bool)
+        self.age = torch.zeros(n)
 
 
 class FakeWrapper:
@@ -442,49 +529,55 @@ class FakeWrapper:
         return torch.zeros(self.num_envs, 3), torch.zeros(self.num_envs, 1), done, torch.zeros_like(done), {}
 
 
+def evaluation_harness(torch):
+    """sys.modules entries standing in for isaacgym.torch_utils, and a fake agent class."""
+    def euler_from_quat(q):
+        x, y, z, w = q.unbind(-1)
+        roll = torch.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
+        pitch = torch.asin((2 * (w * y - z * x)).clamp(-1, 1))
+        yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+        return roll, pitch, yaw
+
+    torch_utils = types.ModuleType("isaacgym.torch_utils")
+    torch_utils.euler_from_quat = euler_from_quat
+    isaacgym = types.ModuleType("isaacgym")
+    isaacgym.torch_utils = torch_utils
+
+    class Scaler:
+        def __init__(self):
+            self.mean, self.evaluated = torch.zeros(3), False
+
+        def eval(self):
+            self.evaluated = True
+
+        def state_dict(self):
+            return {"mean": self.mean}
+
+    class Agent:
+        def __init__(self):
+            self.policy, self._state_preprocessor, self.modes = SimpleNamespace(deterministic=False), Scaler(), []
+
+        def set_mode(self, mode):
+            self.modes.append(mode)
+
+        def act(self, states, timestep, timesteps):
+            return torch.zeros(states.shape[0], 9), None, {}
+
+    return {"isaacgym": isaacgym, "isaacgym.torch_utils": torch_utils}, Agent
+
+
 @unittest.skipUnless(importlib.util.find_spec("torch"), "the evaluation loop needs torch")
 class EvaluationLoopTests(unittest.TestCase):
     def test_scripted_episodes(self):
         import torch
 
-        def euler_from_quat(q):
-            x, y, z, w = q.unbind(-1)
-            roll = torch.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
-            pitch = torch.asin((2 * (w * y - z * x)).clamp(-1, 1))
-            yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
-            return roll, pitch, yaw
-
-        torch_utils = types.ModuleType("isaacgym.torch_utils")
-        torch_utils.euler_from_quat = euler_from_quat
-        isaacgym = types.ModuleType("isaacgym")
-        isaacgym.torch_utils = torch_utils
-
-        class Scaler:
-            def __init__(self):
-                self.mean, self.evaluated = torch.zeros(3), False
-
-            def eval(self):
-                self.evaluated = True
-
-            def state_dict(self):
-                return {"mean": self.mean}
-
-        class Agent:
-            def __init__(self):
-                self.policy, self._state_preprocessor, self.modes = SimpleNamespace(deterministic=False), Scaler(), []
-
-            def set_mode(self, mode):
-                self.modes.append(mode)
-
-            def act(self, states, timestep, timesteps):
-                return torch.zeros(states.shape[0], 9), None, {}
-
+        modules, Agent = evaluation_harness(torch)
         task, agent = FakeTask(torch), Agent()
         trainer = SimpleNamespace(env=FakeWrapper(task), agents=agent, timesteps=100)
         args = SimpleNamespace(seed=7, envs_per_object=2, episodes_per_object=3, tip_deg=45., closure_radius=.2,
                                front_camera=front(), wrist_camera=wrist())
         plan = E.wave_plan(2, 2, 3)
-        with mock.patch.dict(sys.modules, {"isaacgym": isaacgym, "isaacgym.torch_utils": torch_utils}):
+        with mock.patch.dict(sys.modules, modules):
             records, facts = E.evaluate(trainer, ["a", "b"], plan, args)
             # Without cameras the visibility fields stay empty.
             plain = SimpleNamespace(seed=7, envs_per_object=2, episodes_per_object=3, tip_deg=45.,
@@ -547,6 +640,39 @@ class EvaluationLoopTests(unittest.TestCase):
         summary = E.summarize(records, ["a", "b"])
         self.assertAlmostEqual(summary["per_object"]["a"]["success_rate"], 2 / 3)
         self.assertEqual(summary["per_object"]["b"]["success_rate"], 0.)
+        self.assertEqual(facts["visibility_source"], "command-line cameras")
+        self.assertTrue(all(r["lost_track"] is None and r["max_unmeasured_s"] is None for r in records))
+
+    def test_env_perception(self):
+        import torch
+
+        modules, Agent = evaluation_harness(torch)
+        task = FakeTask(torch, lost_timeout=.3)
+        trainer = SimpleNamespace(env=FakeWrapper(task), agents=Agent(), timesteps=100)
+        # A camera 5 m above the base never sees the objects: the env's own cameras must win.
+        args = SimpleNamespace(seed=7, envs_per_object=2, episodes_per_object=3, tip_deg=45., closure_radius=.2,
+                               front_camera=front(position=(0., 0., 5.)), wrist_camera=wrist())
+        with mock.patch.dict(sys.modules, modules):
+            records, facts = E.evaluate(trainer, ["a", "b"], E.wave_plan(2, 2, 3), args)
+        self.assertEqual(facts["visibility_source"], "env.perception")
+        self.assertEqual(facts["perception"]["lostTimeout"], .3)
+        by_env = {(r["wave"], r["env_id"]): r for r in records}
+        self.assertEqual({key: r["outcome"] for key, r in by_env.items()},
+                         {(0, 0): "success", (0, 1): "lost_track", (0, 2): "chassis_collision",
+                          (0, 3): "object_fell", (1, 0): "success", (1, 1): "lost_track"})
+        lost, success = by_env[(0, 1)], by_env[(0, 0)]
+        self.assertTrue(lost["lost_track"] and lost["hard_failure"] and lost["visible_at_start"])
+        self.assertEqual(lost["steps"], 4)
+        self.assertAlmostEqual(lost["max_unmeasured_s"], .32, places=6)
+        self.assertAlmostEqual(lost["max_gap_s"], .32, places=6)
+        self.assertIsNone(lost["vis_wrist_fraction"])  # the run has no wrist camera
+        self.assertFalse(success["lost_track"])
+        self.assertEqual((success["max_unmeasured_s"], success["vis_fraction"]), (0., 1.))
+        self.assertTrue(success["visible_at_start"])
+        summary = E.summarize(records, ["a", "b"])
+        # Object b: environment 1 twice (lost_track), environment 3 once (object_fell).
+        self.assertAlmostEqual(summary["per_object"]["b"]["outcome_fractions"]["lost_track"], 2 / 3)
+        self.assertAlmostEqual(summary["per_object"]["b"]["max_unmeasured_p90_s"], .32, places=6)
 
 
 if __name__ == "__main__":

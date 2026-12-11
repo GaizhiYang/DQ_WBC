@@ -12,6 +12,7 @@ from utils.config import (validate_action_scaling, ee_delta_limits, level03_moti
                           level03_reset_config)
 from utils.low_level_model import ActorCritic
 from utils.table_motion import RemoteCarMotion
+from utils.camera_model import camera_coordinates, in_frustum
 
 from isaacgym import gymapi
 from isaacgym import gymtorch
@@ -1046,6 +1047,32 @@ class B1Z1Base(RewardVecTask):
             env_ids = to_torch(np.arange(self.num_envs), device=self.device, dtype=torch.long)
         self._reset_envs(env_ids)
         return
+
+    def _keep_start_in_camera_view(self, env_ids, yaw, distance, half_fov, tries=16):
+        """env.perception: redraw Level03 start bearings until the front camera sees the object.
+
+        The sector is centred on the base, but the camera sits ahead of it, so an
+        object near the sector edge can start outside the camera's FOV. Distances
+        are kept; a start still unseen after the tries faces the table (bearing 0).
+        """
+        camera = self.perception.front_camera
+        margin = self.perception.settings["startMarginDeg"]
+        objects = self._cube_root_states[env_ids, :3]
+        pending = torch.ones(len(env_ids), dtype=torch.bool, device=self.device)
+        for attempt in range(tries + 1):
+            root = self._robot_root_states[env_ids]
+            seen = in_frustum(camera_coordinates(objects, root[:, :3], root[:, 3:7], camera), camera, margin)
+            pending &= ~seen
+            if not bool(pending.any()):
+                return
+            if attempt < tries:
+                bearing = torch_rand_float(-half_fov, half_fov, (len(env_ids), 1), device=self.device).squeeze(1)
+            else:
+                bearing = torch.zeros_like(yaw)
+            angle = yaw + bearing
+            offset = distance[:, None] * torch.stack((torch.cos(angle), torch.sin(angle)), -1)
+            rows = env_ids[pending]
+            self._robot_root_states[rows, :2] = (self._table_root_states[env_ids, :2] - offset)[pending]
     
     def _reset_actors(self, env_ids):
         visible_start = (getattr(self, "level03_reset_cfg", None)
@@ -1082,6 +1109,8 @@ class B1Z1Base(RewardVecTask):
             angle = rand_yaw_robot + bearing
             offset = distance[:, None] * torch.stack((torch.cos(angle), torch.sin(angle)), -1)
             self._robot_root_states[env_ids, :2] = self._table_root_states[env_ids, :2] - offset
+            if getattr(self, "perception", None) is not None:
+                self._keep_start_in_camera_view(env_ids, rand_yaw_robot, distance, half_fov)
 
         # self._dof_pos[env_ids] = self._initial_dof_pos[env_ids] * torch_rand_float(0.8, 1.2, (len(env_ids), 1), device=self.device)
         self._dof_pos[env_ids] = self._initial_dof_pos[env_ids]

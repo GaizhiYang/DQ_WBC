@@ -612,6 +612,33 @@ def validate_reward_options(reward_cfg):
     return options
 
 
+def apply_perception_config(cfg, args):
+    """Explicit CLI flags override env.perception (utils/camera_model.py); stored back validated.
+
+    --perception_invisible_penalty P sets reward.scales.object_invisible to -P.
+    """
+    from utils.camera_model import perception_config
+    supplied = cfg["env"].get("perception", {}) or {}
+    if not isinstance(supplied, dict):
+        raise ValueError("env.perception must be a mapping")
+    supplied = dict(supplied)
+    if getattr(args, "perception", None) is not None:
+        supplied["enabled"] = args.perception
+    if getattr(args, "perception_lost_timeout", None) is not None:
+        supplied["lostTimeout"] = args.perception_lost_timeout
+    cfg["env"]["perception"] = supplied
+    settings = perception_config(cfg["env"])
+    cfg["env"]["perception"] = settings
+    penalty = getattr(args, "perception_invisible_penalty", None)
+    if penalty is not None:
+        if not math.isfinite(penalty) or penalty < 0:
+            raise ValueError("--perception_invisible_penalty must be finite and non-negative")
+        cfg["reward"]["scales"]["object_invisible"] = -float(penalty)
+    if settings["enabled"] and cfg["env"].get("robotProfile", "b1z1") != "d1_piper_l":
+        raise ValueError("env.perception is implemented for the D1/Piper teacher (--robot_profile d1_piper_l)")
+    return settings
+
+
 def apply_reward_options(cfg, args):
     """Explicit CLI reward options override the YAML; the result is stored back in cfg."""
     overrides = {"commandRewardSchedule": getattr(args, "command_reward_schedule", None),
@@ -1149,6 +1176,19 @@ def get_parser():
                             help="Disable future pose observations, e.g. for an original teacher checkpoint.")
     parser.set_defaults(future_pose_obs=None)
     parser.add_argument("--future_pose_horizons", type=float, nargs="+", default=None, metavar="SECONDS")
+    perception = parser.add_mutually_exclusive_group()
+    perception.add_argument("--perception", dest="perception", action="store_true",
+                            help="env.perception: simulated D435 cameras (chassis + wrist); measurements only while "
+                                 "the object is in view (or held), EKF bridging, a time-since-measurement actor "
+                                 "input, the true pose for the critic and a lost-track termination.")
+    perception.add_argument("--no_perception", dest="perception", action="store_false",
+                            help="Ground-truth object pose at every step (the default).")
+    parser.set_defaults(perception=None)
+    parser.add_argument("--perception_lost_timeout", type=float, default=None, metavar="SECONDS",
+                        help="env.perception.lostTimeout: seconds without a measurement before failure (0: never).")
+    parser.add_argument("--perception_invisible_penalty", type=float, default=None,
+                        help="Per-step penalty while the object pose is unmeasured "
+                             "(sets reward.scales.object_invisible to minus this value).")
     parser.add_argument("--ekf_history", type=int, default=None, help="Rolling history length (default: 5 poses).")
     parser.add_argument("--ekf_q_scale", type=float, default=None)
     parser.add_argument("--ekf_r_scale", type=float, default=None)
