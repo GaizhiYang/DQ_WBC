@@ -42,12 +42,35 @@ Per episode (episodes.csv):
             base path length / net base displacement (only when the net
             displacement is at least 0.2 m).
 
+Camera visibility (statistics only; the policy still observes the simulator's
+object pose, as in training):
+  Each step checks whether the object origin lies inside a pinhole frustum
+  (horizontal/vertical FOV) and depth range of
+    - a front camera fixed to the robot base, and
+    - a wrist camera fixed to the Piper end_effector (TCP, +z = approach);
+  the object counts as visible if either camera sees it (--no_wrist_camera:
+  front only). Camera frames use +x as the optical axis, +y left and +z up;
+  positive pitch tilts the optical axis down. The default mounts and lenses
+  are placeholders (a D435-like front camera, a D405-like wrist camera): set
+  them to the real robot's with the --front_camera_* / --wrist_camera_* options.
+  Arm self-occlusion, detector failures, latency and noise are not modeled.
+  Per episode:
+    vis_fraction (also _front/_wrist)  share of steps with the object visible
+    visible_at_start / visible_at_closure
+    first_lost_s                       first step without visibility
+    max_gap_s                          longest continuous loss of view, also
+                                       split before/after the first closing
+  The summary reports, for each --lost_thresholds value T, the share of
+  episodes losing the object for at least T seconds and the success rate if
+  such a loss had ended the episode as a failure.
+
 summary.json holds the settings plus per-object and overall aggregates:
   - success rate with a Wilson 95% interval;
   - outcome fractions;
   - success time;
   - tip-over rate;
-  - closure speeds of successful vs failed episodes.
+  - closure speeds of successful vs failed episodes;
+  - camera visibility.
 """
 
 import argparse
@@ -80,7 +103,18 @@ RECORD_FIELDS = (
     "min_ee_object_distance_m", "closure_found", "closure_s", "closure_rel_speed_mps",
     "closure_rel_speed_xy_mps", "closure_object_speed_mps", "closure_distance_m",
     "base_path_m", "base_net_m", "base_path_ratio", "hard_failure", "timeout",
-    "chassis_collision", "object_fell", "robot_fell")
+    "chassis_collision", "object_fell", "robot_fell",
+    "vis_fraction", "vis_front_fraction", "vis_wrist_fraction", "visible_at_start",
+    "visible_at_closure", "first_lost_s", "max_gap_s", "max_gap_before_closure_s",
+    "max_gap_after_closure_s")
+# Placeholder cameras until the real mounts are known: a D435-like front camera
+# (colour FOV 69 x 42 deg, matching the Level03 start sector) on the base, and a
+# D405-like wrist camera behind the TCP looking along the approach axis.
+DEFAULT_FRONT_CAMERA = {"position": (0.30, 0.0, 0.10), "rpy_deg": (0., 0., 0.),
+                        "fov_deg": (69., 42.), "range_m": (0.25, 3.0)}
+DEFAULT_WRIST_CAMERA = {"position": (0.0, 0.0, -0.10), "rpy_deg": (0., -90., 0.),
+                        "fov_deg": (87., 58.), "range_m": (0.07, 0.50)}
+DEFAULT_LOST_THRESHOLDS = (0.5, 1.0, 1.5)
 
 
 # ------------------------------------------------------------- pure helpers
@@ -132,6 +166,71 @@ def tilt_cosine(quaternion, reference):
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
+def rpy_matrix(rpy_deg):
+    """Rows of R = Rz(yaw) Ry(pitch) Rx(roll), angles in degrees; positive pitch turns +x down."""
+    roll, pitch, yaw = (math.radians(value) for value in rpy_deg)
+    cr, sr, cp, sp = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    return ((cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr),
+            (sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr),
+            (-sp, cp * sr, cp * cr))
+
+
+def make_camera(parent, position, rpy_deg, fov_deg, range_m):
+    """A validated camera mounted on parent ("base" or "end_effector")."""
+    if parent not in ("base", "end_effector"):
+        raise ValueError("cameras mount on the base or the end_effector")
+    position, rpy_deg = tuple(float(v) for v in position), tuple(float(v) for v in rpy_deg)
+    fov_deg, range_m = tuple(float(v) for v in fov_deg), tuple(float(v) for v in range_m)
+    if len(position) != 3 or len(rpy_deg) != 3 or not all(map(math.isfinite, position + rpy_deg)):
+        raise ValueError("camera position and rpy need three finite values")
+    if len(fov_deg) != 2 or not all(0 < value < 180 for value in fov_deg):
+        raise ValueError("camera FOV needs horizontal and vertical angles in (0, 180) degrees")
+    if len(range_m) != 2 or not 0 <= range_m[0] < range_m[1] or not math.isfinite(range_m[1]):
+        raise ValueError("camera range needs 0 <= near < far (metres)")
+    return {"parent": parent, "position": position, "rpy_deg": rpy_deg, "fov_deg": fov_deg,
+            "range_m": range_m, "matrix": rpy_matrix(rpy_deg),
+            "tan_half_fov": tuple(math.tan(math.radians(value) / 2) for value in fov_deg)}
+
+
+def camera_settings(camera):
+    """The user-facing parameters of a camera (or None)."""
+    if camera is None:
+        return None
+    return {key: list(camera[key]) if isinstance(camera[key], tuple) else camera[key]
+            for key in ("parent", "position", "rpy_deg", "fov_deg", "range_m")}
+
+
+def rotate(quaternion, vector, inverse=False):
+    """Rotate vector components (vx, vy, vz) by xyzw unit quaternions [..., 4] (NumPy or torch)."""
+    x, y, z, w = quaternion[..., 0], quaternion[..., 1], quaternion[..., 2], quaternion[..., 3]
+    if inverse:
+        x, y, z = -x, -y, -z
+    vx, vy, vz = vector
+    tx, ty, tz = 2 * (y * vz - z * vy), 2 * (z * vx - x * vz), 2 * (x * vy - y * vx)
+    return vx + w * tx + y * tz - z * ty, vy + w * ty + z * tx - x * tz, vz + w * tz + x * ty - y * tx
+
+
+def camera_coordinates(point, parent_position, parent_quaternion, camera):
+    """Components of world points [..., 3] in a camera frame (+x optical axis, +y left, +z up)."""
+    offset = tuple(point[..., i] - parent_position[..., i] for i in range(3))
+    local = rotate(parent_quaternion, offset, inverse=True)
+    relative = tuple(local[i] - camera["position"][i] for i in range(3))
+    rows = camera["matrix"]
+    # R^T v gives the camera-frame components of a parent-frame vector.
+    return tuple(rows[0][j] * relative[0] + rows[1][j] * relative[1] + rows[2][j] * relative[2]
+                 for j in range(3))
+
+
+def in_frustum(coordinates, camera):
+    """Whether camera-frame points lie inside the pinhole frustum and the depth range."""
+    x, y, z = coordinates
+    near, far = camera["range_m"]
+    tan_horizontal, tan_vertical = camera["tan_half_fov"]
+    return ((x >= near) & (x <= far) & (abs(y) <= tan_horizontal * x)
+            & (abs(z) <= tan_vertical * x))
+
+
 def wilson_interval(successes, episodes, z=1.959963984540054):
     """Wilson score interval of a binomial rate; (None, None) without episodes."""
     if episodes <= 0:
@@ -157,7 +256,48 @@ def _mean(values):
     return sum(values) / len(values) if values else None
 
 
-def summarize_episodes(records):
+def _quantile(values, q):
+    values = sorted(_present(values))
+    if not values:
+        return None
+    position = q * (len(values) - 1)
+    low = math.floor(position)
+    high = min(low + 1, len(values) - 1)
+    return values[low] + (values[high] - values[low]) * (position - low)
+
+
+def _column(rows, key):
+    return [row.get(key) for row in rows]
+
+
+def visibility_summary(records, lost_thresholds=DEFAULT_LOST_THRESHOLDS):
+    """Camera-visibility aggregates over the records that carry visibility fields."""
+    rows = [record for record in records if record.get("vis_fraction") is not None]
+    if not rows:
+        return {"visibility_episodes": 0}
+    closures = [record for record in rows if record.get("visible_at_closure") is not None]
+    tolerance = 1e-9  # gaps are sums of step durations
+    return {
+        "visibility_episodes": len(rows),
+        "visible_fraction_mean": _mean(_column(rows, "vis_fraction")),
+        "visible_front_fraction_mean": _mean(_column(rows, "vis_front_fraction")),
+        "visible_wrist_fraction_mean": _mean(_column(rows, "vis_wrist_fraction")),
+        "visible_at_start_rate": sum(bool(r["visible_at_start"]) for r in rows) / len(rows),
+        "visible_at_closure_rate": (sum(bool(r["visible_at_closure"]) for r in closures) / len(closures)
+                                    if closures else None),
+        "max_gap_median_s": _median(_column(rows, "max_gap_s")),
+        "max_gap_p90_s": _quantile(_column(rows, "max_gap_s"), .9),
+        "max_gap_before_closure_p90_s": _quantile(_column(rows, "max_gap_before_closure_s"), .9),
+        "max_gap_after_closure_p90_s": _quantile(_column(rows, "max_gap_after_closure_s"), .9),
+        "lost_over_rate": {"{:g}".format(threshold): sum(
+            r["max_gap_s"] >= threshold - tolerance for r in rows) / len(rows) for threshold in lost_thresholds},
+        "success_without_loss_over": {"{:g}".format(threshold): sum(
+            bool(r["success"]) and r["max_gap_s"] < threshold - tolerance for r in rows) / len(rows)
+            for threshold in lost_thresholds},
+    }
+
+
+def summarize_episodes(records, lost_thresholds=DEFAULT_LOST_THRESHOLDS):
     """Aggregates of a list of episode records (see RECORD_FIELDS)."""
     episodes = len(records)
     successes = sum(bool(record["success"]) for record in records)
@@ -173,7 +313,7 @@ def summarize_episodes(records):
     def rate(key):
         return sum(bool(record[key]) for record in records) / episodes if episodes else None
 
-    return {
+    summary = {
         "episodes": episodes,
         "successes": successes,
         "success_rate": successes / episodes if episodes else None,
@@ -197,13 +337,15 @@ def summarize_episodes(records):
             column([r for r in records if not r["success"]], "min_ee_object_distance_m")),
         "base_path_ratio_median": _median(column(records, "base_path_ratio")),
     }
+    summary.update(visibility_summary(records, lost_thresholds))
+    return summary
 
 
-def summarize(records, object_names):
+def summarize(records, object_names, lost_thresholds=DEFAULT_LOST_THRESHOLDS):
     """Per-object and overall aggregates; overall adds the macro (per-object mean) success rate."""
-    per_object = {name: summarize_episodes([r for r in records if r["object"] == name])
+    per_object = {name: summarize_episodes([r for r in records if r["object"] == name], lost_thresholds)
                   for name in object_names}
-    overall = summarize_episodes(records)
+    overall = summarize_episodes(records, lost_thresholds)
     rates = [entry["success_rate"] for entry in per_object.values() if entry["success_rate"] is not None]
     overall["macro_success_rate"] = sum(rates) / len(rates) if rates else None
     overall["objects_below_0_8"] = sorted(
@@ -243,6 +385,32 @@ def format_table(summary):
     overall = summary["overall"]
     lines.append("macro success (mean over objects): {}; objects below 0.8: {}".format(
         _cell(overall["macro_success_rate"], 3), ", ".join(overall["objects_below_0_8"]) or "none"))
+    return "\n".join(lines)
+
+
+def format_visibility_table(summary, lost_thresholds=DEFAULT_LOST_THRESHOLDS):
+    """Per-object camera visibility, least visible first, plus an overall line."""
+    keys = ["{:g}".format(threshold) for threshold in lost_thresholds]
+    header = "{:22s} {:>5s} {:>6s} {:>6s} {:>6s} {:>6s} {:>7s}".format(
+        "object", "vis", "front", "wrist", "start", "close", "gap p90")
+    header += "".join(" {:>8s} {:>8s}".format("lost>" + key, "succ<" + key) for key in keys)
+    lines = [header, "-" * len(header)]
+    rows = [(name, entry) for name, entry in summary["per_object"].items() if entry.get("visibility_episodes")]
+    rows.sort(key=lambda item: (item[1]["visible_fraction_mean"], item[0]))
+    if summary["overall"].get("visibility_episodes"):
+        rows.append(("OVERALL", summary["overall"]))
+    for name, entry in rows:
+        line = "{:22s} {:>5s} {:>6s} {:>6s} {:>6s} {:>6s} {:>7s}".format(
+            name[:22], _cell(entry["visible_fraction_mean"]), _cell(entry["visible_front_fraction_mean"]),
+            _cell(entry["visible_wrist_fraction_mean"]), _cell(entry["visible_at_start_rate"]),
+            _cell(entry["visible_at_closure_rate"]), _cell(entry["max_gap_p90_s"]))
+        line += "".join(" {:>8s} {:>8s}".format(_cell(entry["lost_over_rate"][key]),
+                                                _cell(entry["success_without_loss_over"][key], 3))
+                        for key in keys)
+        lines.append(line)
+    lines.append("vis/front/wrist: mean share of steps with the object visible; start/close: visible at reset "
+                 "and at the first closing; lost>T: episodes that lose the object for at least T s; "
+                 "succ<T: success rate if such a loss failed the episode.")
     return "\n".join(lines)
 
 
@@ -340,6 +508,19 @@ def evaluate(trainer, object_names, plan, args):
     slots = ids // num_objects
     cos_tip = math.cos(math.radians(args.tip_deg))
     collision_flag = getattr(raw, "table_chassis_collision", None)
+    front_camera = getattr(args, "front_camera", None)
+    wrist_camera = getattr(args, "wrist_camera", None) if front_camera is not None else None
+
+    def visibility():
+        """(front, wrist) masks: the object origin lies in each camera's frustum and range."""
+        point = raw._cube_root_states[:, :3]
+        base_position, base_quaternion = raw._robot_root_states[:, :3], raw._robot_root_states[:, 3:7]
+        front = in_frustum(camera_coordinates(point, base_position, base_quaternion, front_camera), front_camera)
+        if wrist_camera is None:
+            return front, torch.zeros_like(front)
+        wrist = in_frustum(camera_coordinates(point, raw.ee_pos, raw.ee_orn, wrist_camera), wrist_camera)
+        return front, wrist
+
     records, steps = [], 0
     with torch.no_grad():
         for wave, active_slots in enumerate(plan):
@@ -368,13 +549,26 @@ def evaluate(trainer, object_names, plan, args):
             closure_time = torch.full((n,), float("nan"), dtype=torch.float64, device=device)
             # relative speed, its horizontal part, object speed, distance
             closure_values = torch.full((n, 4), float("nan"), device=device)
+            # Camera visibility: step counts, the current and longest losses of view
+            # (also restarted at the first closing), and the first loss.
+            visible_start = torch.zeros(n, dtype=torch.bool, device=device)
+            if front_camera is not None:
+                front, wrist = visibility()
+                visible_start = front | wrist
+            live_steps = torch.zeros(n, device=device)
+            front_steps, wrist_steps, visible_steps = (torch.zeros(n, device=device) for _ in range(3))
+            gap = torch.zeros(n, dtype=torch.float64, device=device)
+            phase_gap, max_gap, max_gap_before, max_gap_after = (torch.zeros_like(gap) for _ in range(4))
+            first_lost = torch.full((n,), float("nan"), dtype=torch.float64, device=device)
+            visible_at_closure = torch.zeros(n, dtype=torch.bool, device=device)
             for _ in range(raw.max_episode_length):
                 actions = agent.act(states, timestep=steps, timesteps=trainer.timesteps)[0]
                 actions[completed.to(actions.device)] = 0
                 states, _, terminated, truncated, _ = env.step(actions)
                 steps += 1
                 live = ~completed
-                elapsed[live] += float(raw.control_freq_low * raw.dt)
+                step_seconds = float(raw.control_freq_low * raw.dt)
+                elapsed[live] += step_seconds
                 cube = raw._cube_root_states
                 lifted = raw.lifted_object.to(device).bool() & live
                 first_lift = torch.where(lifted & ~ever_lifted, elapsed, first_lift)
@@ -393,11 +587,31 @@ def evaluate(trainer, object_names, plan, args):
                                           cube[:, 7:10].norm(dim=-1), distance), dim=-1)
                     closure_values[new_closure] = values[new_closure].to(closure_values.dtype)
                     closure_time[new_closure] = elapsed[new_closure]
-                    closure |= new_closure
+                closure |= new_closure
                 gripper_open = torch.where(live, ~closing, gripper_open)
                 base_now = raw._robot_root_states[:, :2]
                 path += torch.where(live, (base_now - base_last).norm(dim=-1), torch.zeros_like(path))
                 base_last = base_now.clone()
+                if front_camera is not None:
+                    front, wrist = visibility()
+                    visible = front | wrist
+                    lost = live & ~visible
+                    live_steps += live.float()
+                    front_steps += (live & front).float()
+                    wrist_steps += (live & wrist).float()
+                    visible_steps += (live & visible).float()
+                    first_lost = torch.where(lost & torch.isnan(first_lost), elapsed, first_lost)
+                    zero = torch.zeros_like(gap)
+                    gap = torch.where(lost, gap + step_seconds, torch.where(live, zero, gap))
+                    # The closing step starts the second phase of the split gaps.
+                    phase_gap = torch.where(new_closure, zero, phase_gap)
+                    phase_gap = torch.where(lost, phase_gap + step_seconds, torch.where(live, zero, phase_gap))
+                    max_gap = torch.where(live, torch.maximum(max_gap, gap), max_gap)
+                    max_gap_before = torch.where(live & ~closure, torch.maximum(max_gap_before, phase_gap),
+                                                 max_gap_before)
+                    max_gap_after = torch.where(live & closure, torch.maximum(max_gap_after, phase_gap),
+                                                max_gap_after)
+                    visible_at_closure = torch.where(new_closure, visible, visible_at_closure)
 
                 finished = (terminated | truncated).reshape(-1).to(device).bool()
                 counted = finished & live
@@ -427,6 +641,17 @@ def evaluate(trainer, object_names, plan, args):
                         "hard_failure": raw._terminate_buf[index].bool(),
                         "timeout": raw.timeout_buf[index].bool(),
                         "chassis_collision": chassis, "object_fell": object_fell, "robot_fell": robot_fell}
+                    if front_camera is not None:
+                        steps_live = live_steps[index].clamp_min(1.)
+                        columns.update({
+                            "vis_fraction": visible_steps[index] / steps_live,
+                            "vis_front_fraction": front_steps[index] / steps_live,
+                            "vis_wrist_fraction": wrist_steps[index] / steps_live,
+                            "visible_at_start": visible_start[index],
+                            "visible_at_closure": visible_at_closure[index],
+                            "first_lost_s": first_lost[index], "max_gap_s": max_gap[index],
+                            "max_gap_before_closure_s": max_gap_before[index],
+                            "max_gap_after_closure_s": max_gap_after[index]})
                     columns = {key: value.detach().cpu().tolist() for key, value in columns.items()}
                     for row in range(len(columns["env_id"])):
                         record = {key: values[row] for key, values in columns.items()}
@@ -434,9 +659,16 @@ def evaluate(trainer, object_names, plan, args):
                         record.update(wave=wave, env_id=env_id, slot=env_id // num_objects,
                                       object=object_names[env_id % num_objects], steps=int(record["steps"]))
                         for key in ("first_lift_s", "closure_s", "closure_rel_speed_mps", "closure_rel_speed_xy_mps",
-                                    "closure_object_speed_mps", "closure_distance_m"):
-                            if record[key] is not None and math.isnan(record[key]):
+                                    "closure_object_speed_mps", "closure_distance_m", "first_lost_s"):
+                            if record.get(key) is not None and math.isnan(record[key]):
                                 record[key] = None
+                        for key in RECORD_FIELDS:
+                            record.setdefault(key, None)  # visibility fields without cameras
+                        if front_camera is not None:
+                            if not record["closure_found"]:
+                                record["visible_at_closure"] = record["max_gap_after_closure_s"] = None
+                            if wrist_camera is None:
+                                record["vis_wrist_fraction"] = None
                         record["base_path_ratio"] = (record["base_path_m"] / record["base_net_m"]
                                                      if record["base_net_m"] >= MIN_NET_DISPLACEMENT else None)
                         record["outcome"] = classify_outcome(
@@ -486,7 +718,38 @@ def build_parser():
                         help="New directory (default: RUN/eval/level03_<checkpoint>_seed<seed>_<time>)")
     parser.add_argument("--dry-run", action="store_true",
                         help="Print the resolved run, objects and waves without loading Isaac Gym")
+    cameras = parser.add_argument_group(
+        "camera visibility (statistics only; defaults are placeholders until the real mounts are known)")
+    front, wrist = DEFAULT_FRONT_CAMERA, DEFAULT_WRIST_CAMERA
+    cameras.add_argument("--front_camera_pos", type=float, nargs=3, default=list(front["position"]),
+                         metavar=("X", "Y", "Z"), help="In the robot base frame (x forward, z up), metres")
+    cameras.add_argument("--front_camera_rpy", type=float, nargs=3, default=list(front["rpy_deg"]),
+                         metavar=("ROLL", "PITCH", "YAW"),
+                         help="Degrees relative to the base; positive pitch looks down")
+    cameras.add_argument("--front_camera_fov", type=float, nargs=2, default=list(front["fov_deg"]),
+                         metavar=("H", "V"), help="Horizontal and vertical FOV, degrees")
+    cameras.add_argument("--front_camera_range", type=float, nargs=2, default=list(front["range_m"]),
+                         metavar=("NEAR", "FAR"), help="Depth range along the optical axis, metres")
+    cameras.add_argument("--wrist_camera_pos", type=float, nargs=3, default=list(wrist["position"]),
+                         metavar=("X", "Y", "Z"), help="In the end_effector (TCP) frame, +z = approach, metres")
+    cameras.add_argument("--wrist_camera_rpy", type=float, nargs=3, default=list(wrist["rpy_deg"]),
+                         metavar=("ROLL", "PITCH", "YAW"),
+                         help="Degrees relative to the TCP; the default 0 -90 0 looks along the approach axis")
+    cameras.add_argument("--wrist_camera_fov", type=float, nargs=2, default=list(wrist["fov_deg"]),
+                         metavar=("H", "V"))
+    cameras.add_argument("--wrist_camera_range", type=float, nargs=2, default=list(wrist["range_m"]),
+                         metavar=("NEAR", "FAR"))
+    cameras.add_argument("--no_wrist_camera", action="store_true", help="Front camera only")
+    cameras.add_argument("--lost_thresholds", type=float, nargs="+", default=list(DEFAULT_LOST_THRESHOLDS),
+                         metavar="SECONDS", help="Loss-of-view durations to report (default 0.5 1.0 1.5)")
     return parser
+
+
+def describe_camera(camera):
+    if camera is None:
+        return "none"
+    return "on {} at ({:.3f}, {:.3f}, {:.3f}) m, rpy ({:g}, {:g}, {:g}) deg, FOV {:g}x{:g} deg, range {:g}-{:g} m".format(
+        camera["parent"], *camera["position"], *camera["rpy_deg"], *camera["fov_deg"], *camera["range_m"])
 
 
 def main(argv=None):
@@ -500,6 +763,17 @@ def main(argv=None):
         parser.error("--device must be a CUDA device such as cuda:0")
     if not 0 < args.tip_deg < 180 or args.closure_radius <= 0:
         parser.error("--tip_deg must be in (0, 180) and --closure_radius positive")
+    if any(not math.isfinite(value) or value <= 0 for value in args.lost_thresholds):
+        parser.error("--lost_thresholds must be positive seconds")
+    args.lost_thresholds = sorted(set(args.lost_thresholds))
+    try:
+        args.front_camera = make_camera("base", args.front_camera_pos, args.front_camera_rpy,
+                                        args.front_camera_fov, args.front_camera_range)
+        args.wrist_camera = None if args.no_wrist_camera else make_camera(
+            "end_effector", args.wrist_camera_pos, args.wrist_camera_rpy, args.wrist_camera_fov,
+            args.wrist_camera_range)
+    except ValueError as exc:
+        parser.error(str(exc))
     try:
         run = load_run(args.run_dir, args.checkpoint, args.objects)
     except (OSError, ValueError, KeyError) as exc:
@@ -519,6 +793,13 @@ def main(argv=None):
               args.output_dir), flush=True)
     if run["task_level"] != "Level03":
         print("Note: the saved task level is {}, not Level03.".format(run["task_level"]), flush=True)
+    placeholder = (tuple(args.front_camera_pos) == DEFAULT_FRONT_CAMERA["position"]
+                   and tuple(args.front_camera_rpy) == DEFAULT_FRONT_CAMERA["rpy_deg"])
+    print("Front camera: {}\nWrist camera: {}\nLoss-of-view thresholds: {} s{}".format(
+        describe_camera(args.front_camera), describe_camera(args.wrist_camera),
+        ", ".join("{:g}".format(value) for value in args.lost_thresholds),
+        "\nNote: the front camera mount is the placeholder default; set the real one with --front_camera_*."
+        if placeholder else ""), flush=True)
     if args.dry_run:
         return None
     args.output_dir.mkdir(parents=True, exist_ok=False)
@@ -532,16 +813,22 @@ def main(argv=None):
         if getattr(raw, "viewer", None) is not None:
             raw.gym.destroy_viewer(raw.viewer)
         raw.gym.destroy_sim(raw.sim)
-    summary = summarize(records, names)
+    summary = summarize(records, names, args.lost_thresholds)
     payload = {"run_dir": str(run["run_dir"]), "checkpoint": str(run["checkpoint"]),
                "checkpoint_step": run["checkpoint_step"], "objects": names,
                "settings": {"seed": args.seed, "episodes_per_object": args.episodes_per_object,
                             "envs_per_object": args.envs_per_object, "wave_seed": "seed + wave_index",
                             "tip_deg": args.tip_deg, "closure_radius_m": args.closure_radius,
-                            "min_net_displacement_m": MIN_NET_DISPLACEMENT, "device": args.device},
+                            "min_net_displacement_m": MIN_NET_DISPLACEMENT, "device": args.device,
+                            "cameras": {"front": camera_settings(args.front_camera),
+                                        "wrist": camera_settings(args.wrist_camera),
+                                        "visibility_point": "object root origin",
+                                        "placeholder_front_mount": placeholder},
+                            "lost_thresholds_s": args.lost_thresholds},
                "environment": facts, **summary}
     write_outputs(args.output_dir, payload, records)
     print(format_table(summary), flush=True)
+    print(format_visibility_table(summary, args.lost_thresholds), flush=True)
     print("Saved {} episodes: {}".format(len(records), args.output_dir), flush=True)
     return payload
 

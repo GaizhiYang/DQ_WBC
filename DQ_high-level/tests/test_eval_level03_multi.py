@@ -128,7 +128,96 @@ class TiltTests(unittest.TestCase):
         np.testing.assert_allclose(E.tilt_cosine(now, rest), [0., 1.], atol=1e-9)
 
 
+def front(**overrides):
+    spec = dict(E.DEFAULT_FRONT_CAMERA, **overrides)
+    return E.make_camera("base", spec["position"], spec["rpy_deg"], spec["fov_deg"], spec["range_m"])
+
+
+def wrist(**overrides):
+    spec = dict(E.DEFAULT_WRIST_CAMERA, **overrides)
+    return E.make_camera("end_effector", spec["position"], spec["rpy_deg"], spec["fov_deg"], spec["range_m"])
+
+
+def seen(camera, points, parent_position=(0., 0., 0.), parent_quaternion=(0., 0., 0., 1.)):
+    points = np.asarray(points, dtype=float)
+    parent_position = np.broadcast_to(np.asarray(parent_position, dtype=float), points.shape)
+    parent_quaternion = np.broadcast_to(np.asarray(parent_quaternion, dtype=float), points.shape[:-1] + (4,))
+    return E.in_frustum(E.camera_coordinates(points, parent_position, parent_quaternion, camera), camera).tolist()
+
+
+class CameraTests(unittest.TestCase):
+    def test_rpy_matrix(self):
+        # Columns are the rotated axes: positive pitch turns +x down, yaw 90 deg turns +x to +y.
+        np.testing.assert_allclose(np.array(E.rpy_matrix((0, 90, 0)))[:, 0], [0, 0, -1], atol=1e-12)
+        np.testing.assert_allclose(np.array(E.rpy_matrix((0, 0, 90)))[:, 0], [0, 1, 0], atol=1e-12)
+        np.testing.assert_allclose(np.array(E.rpy_matrix((90, 0, 0)))[:, 2], [0, -1, 0], atol=1e-12)
+
+    def test_rotate_matches_the_matrix(self):
+        q = multiply(quaternion((0, 0, 1), .4), quaternion((1, 1, 0), 1.1))
+        x, y, z, w = q
+        matrix = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                           [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                           [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+        v = np.array([.3, -1.2, .7])
+        np.testing.assert_allclose(E.rotate(q, tuple(v)), matrix @ v, atol=1e-12)
+        np.testing.assert_allclose(E.rotate(q, tuple(v), inverse=True), matrix.T @ v, atol=1e-12)
+
+    def test_front_camera_frustum_and_range(self):
+        camera = front()  # at (0.30, 0, 0.10) on the base, looking along +x, 69 x 42 deg, 0.25-3 m
+        self.assertEqual(seen(camera, [[2., 0., .1], [2., 2., .1], [.4, 0., .1], [-1., 0., .1],
+                                       [4., 0., .1], [2., 1.1, .1], [2., 0., .8]]),
+                         [True, False, False, False, False, True, False])
+
+    def test_base_yaw_and_camera_pitch(self):
+        yawed = quaternion((0, 0, 1), math.pi / 2)  # the base faces +y
+        self.assertEqual(seen(front(), [[0., 2., .1], [2., 0., .1]], parent_quaternion=yawed), [True, False])
+        below = [1.3, 0., .1 - math.tan(math.radians(30.))]  # 30 deg below the lens, 1 m ahead
+        self.assertEqual(seen(front(), [below]), [False])
+        self.assertEqual(seen(front(rpy_deg=(0., 30., 0.)), [below]), [True])
+
+    def test_wrist_camera_looks_along_the_approach_axis(self):
+        down = quaternion((1, 0, 0), math.pi)  # TCP +z points down
+        tcp = (0., 0., .8)
+        self.assertEqual(seen(wrist(), [[0., 0., .6], [0., 0., .3], [0., 0., 1.]], tcp, down),
+                         [True, False, False])
+
+    def test_invalid_cameras(self):
+        for arguments in ((("pole", (0, 0, 0), (0, 0, 0), (60, 40), (.1, 1.))),
+                          ("base", (0, 0), (0, 0, 0), (60, 40), (.1, 1.)),
+                          ("base", (0, 0, 0), (0, 0, 0), (180, 40), (.1, 1.)),
+                          ("base", (0, 0, 0), (0, 0, 0), (60, 40), (1., .1))):
+            with self.assertRaises(ValueError):
+                E.make_camera(*arguments)
+        self.assertEqual(E.camera_settings(front())["fov_deg"], [69., 42.])
+        self.assertIsNone(E.camera_settings(None))
+
+
 class SummaryTests(unittest.TestCase):
+    def test_visibility_aggregates(self):
+        common = dict(vis_front_fraction=1., vis_wrist_fraction=0., visible_at_start=True)
+        rows = [episode("mug", True, "success", closure=.1, vis_fraction=1., max_gap_s=0.,
+                        visible_at_closure=True, max_gap_before_closure_s=0., max_gap_after_closure_s=0., **common),
+                episode("mug", True, "success", closure=.2, vis_fraction=.8, max_gap_s=.64,
+                        visible_at_closure=False, max_gap_before_closure_s=.32, max_gap_after_closure_s=.64,
+                        **common),
+                episode("mug", False, "timeout_no_grasp", vis_fraction=.5, max_gap_s=1.2,
+                        max_gap_before_closure_s=1.2, **common)]
+        summary = E.summarize(rows, ["mug"], (.5, 1.))
+        mug = summary["per_object"]["mug"]
+        self.assertEqual(mug["visibility_episodes"], 3)
+        self.assertAlmostEqual(mug["visible_fraction_mean"], .7666666, places=5)
+        self.assertAlmostEqual(mug["visible_at_closure_rate"], .5)
+        self.assertEqual(mug["visible_at_start_rate"], 1.)
+        self.assertEqual(mug["lost_over_rate"], {"0.5": 2 / 3, "1": 1 / 3})
+        self.assertEqual(mug["success_without_loss_over"], {"0.5": 1 / 3, "1": 2 / 3})
+        self.assertAlmostEqual(mug["max_gap_median_s"], .64)
+        self.assertAlmostEqual(mug["max_gap_after_closure_p90_s"], .576)
+        table = E.format_visibility_table(summary, (.5, 1.))
+        self.assertIn("lost>0.5", table)
+        self.assertIn("OVERALL", table)
+        # Records without visibility fields leave the visibility block empty.
+        self.assertEqual(E.summarize([episode("mug", True, "success")], ["mug"])["overall"]["visibility_episodes"], 0)
+
     def test_wilson_interval(self):
         low, high = E.wilson_interval(5, 10)
         self.assertAlmostEqual(low, .2366, places=3)
@@ -212,6 +301,27 @@ class CommandLineTests(unittest.TestCase):
             self.assertIn("checkpoints/agent_25000.pt", text)
             self.assertIn("Objects (2): bowl, mug", text)
 
+    def test_dry_run_reports_the_cameras(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.make_run(root)
+            text = self.dry_run("--run_dir", str(run))
+            self.assertIn("Front camera: on base at (0.300, 0.000, 0.100) m, rpy (0, 0, 0) deg, "
+                          "FOV 69x42 deg, range 0.25-3 m", text)
+            self.assertIn("Wrist camera: on end_effector at (0.000, 0.000, -0.100) m, rpy (0, -90, 0) deg", text)
+            self.assertIn("Loss-of-view thresholds: 0.5, 1, 1.5 s", text)
+            self.assertIn("placeholder default", text)
+            text = self.dry_run("--run_dir", str(run), "--front_camera_pos", "0.2", "0", "0.35",
+                                "--front_camera_rpy", "0", "15", "0", "--no_wrist_camera",
+                                "--lost_thresholds", "1", "0.3")
+            self.assertIn("Front camera: on base at (0.200, 0.000, 0.350) m, rpy (0, 15, 0) deg", text)
+            self.assertIn("Wrist camera: none", text)
+            self.assertIn("Loss-of-view thresholds: 0.3, 1 s", text)
+            self.assertNotIn("placeholder default", text)
+            for argv in (["--front_camera_fov", "190", "40"], ["--wrist_camera_range", "0.5", "0.1"],
+                         ["--lost_thresholds", "0"]):
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                    E.main(["--run_dir", str(run), *argv, "--dry-run"])
+
     def test_saved_objects_and_errors(self):
         with tempfile.TemporaryDirectory() as root:
             run = self.make_run(root, object_name="pitcher")
@@ -242,7 +352,8 @@ class FakeTask:
     Scripts by environment, in steps of 0.16 s:
       0 (a): drives 0.25 m per step, closes 0.15 m from the object at step 2,
              lifts at step 3 and succeeds at step 4;
-      1 (b): the object tips 90 deg at step 2; times out at step 5;
+      1 (b): the object tips 90 deg at step 2, leaves the front camera's view
+             at steps 3-4 (moved to y = 5 m) and times out at step 5;
       2 (a): the chassis touches the table at step 3;
       3 (b): the object drops below the table top at step 2.
     """
@@ -265,6 +376,10 @@ class FakeTask:
         self.table_chassis_collision = torch.zeros(n, dtype=torch.bool)
         self.curr_dist = torch.ones(n)
         self.actions = torch.zeros(n, 9)
+        # The TCP stays at the origin pointing up: the wrist camera never sees the objects.
+        self.ee_pos = torch.zeros(n, 3)
+        self.ee_orn = torch.zeros(n, 4)
+        self.ee_orn[:, 3] = 1.
         self.resets = 0
 
     def reset(self):
@@ -301,6 +416,7 @@ class FakeTask:
         if k[1] == 2:
             half = math.sqrt(.5)
             self._cube_root_states[1, 3:7] = torch.tensor([half, 0., 0., half])
+        self._cube_root_states[1, 1] = 5. if k[1] in (3, 4) else 0.
         if k[2] == 3:
             self.table_chassis_collision[2] = self._terminate_buf[2] = True
         if k[3] == 2:
@@ -365,10 +481,18 @@ class EvaluationLoopTests(unittest.TestCase):
 
         task, agent = FakeTask(torch), Agent()
         trainer = SimpleNamespace(env=FakeWrapper(task), agents=agent, timesteps=100)
-        args = SimpleNamespace(seed=7, envs_per_object=2, episodes_per_object=3, tip_deg=45., closure_radius=.2)
+        args = SimpleNamespace(seed=7, envs_per_object=2, episodes_per_object=3, tip_deg=45., closure_radius=.2,
+                               front_camera=front(), wrist_camera=wrist())
         plan = E.wave_plan(2, 2, 3)
         with mock.patch.dict(sys.modules, {"isaacgym": isaacgym, "isaacgym.torch_utils": torch_utils}):
             records, facts = E.evaluate(trainer, ["a", "b"], plan, args)
+            # Without cameras the visibility fields stay empty.
+            plain = SimpleNamespace(seed=7, envs_per_object=2, episodes_per_object=3, tip_deg=45.,
+                                    closure_radius=.2)
+            no_camera, _ = E.evaluate(SimpleNamespace(env=FakeWrapper(FakeTask(torch)), agents=Agent(),
+                                                      timesteps=100), ["a", "b"], plan, plain)
+        self.assertTrue(all(r["vis_fraction"] is None and r["max_gap_s"] is None for r in no_camera))
+        self.assertEqual(sorted(no_camera[0]), sorted(E.RECORD_FIELDS))
 
         self.assertEqual(plan, [2, 1])
         self.assertEqual(task.resets, 2)
@@ -404,6 +528,22 @@ class EvaluationLoopTests(unittest.TestCase):
         self.assertIsNone(knocked["base_path_ratio"])  # the base did not move
         self.assertTrue(by_env[(0, 2)]["chassis_collision"])
         self.assertTrue(by_env[(0, 3)]["object_fell"] and by_env[(0, 3)]["hard_failure"])
+        # Visibility: the front camera (base at x = -2 m, 0.30 m ahead) sees the objects 1.7 m away;
+        # the wrist camera looks up from the origin and sees nothing.
+        self.assertEqual(sorted(success), sorted(E.RECORD_FIELDS))
+        self.assertEqual((success["vis_fraction"], success["vis_front_fraction"], success["vis_wrist_fraction"]),
+                         (1., 1., 0.))
+        self.assertTrue(success["visible_at_start"] and success["visible_at_closure"])
+        self.assertIsNone(success["first_lost_s"])
+        self.assertEqual((success["max_gap_s"], success["max_gap_after_closure_s"]), (0., 0.))
+        self.assertAlmostEqual(knocked["vis_fraction"], .6, places=6)
+        self.assertAlmostEqual(knocked["first_lost_s"], .48)
+        self.assertAlmostEqual(knocked["max_gap_s"], .32)
+        self.assertAlmostEqual(knocked["max_gap_before_closure_s"], .32)
+        self.assertIsNone(knocked["max_gap_after_closure_s"])
+        self.assertIsNone(knocked["visible_at_closure"])
+        self.assertEqual(by_env[(1, 1)]["max_gap_s"], knocked["max_gap_s"])
+        self.assertEqual(by_env[(0, 3)]["vis_fraction"], 1.)  # still in view while it falls
         summary = E.summarize(records, ["a", "b"])
         self.assertAlmostEqual(summary["per_object"]["a"]["success_rate"], 2 / 3)
         self.assertEqual(summary["per_object"]["b"]["success_rate"], 0.)
