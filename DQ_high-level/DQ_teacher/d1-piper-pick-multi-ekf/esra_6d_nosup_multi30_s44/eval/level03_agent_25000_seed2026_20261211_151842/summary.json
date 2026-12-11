@@ -1,0 +1,1563 @@
+{
+  "run_dir": "/home/hehui/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-multi-ekf/esra_6d_nosup_multi30_s44",
+  "checkpoint": "/home/hehui/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-multi-ekf/esra_6d_nosup_multi30_s44/checkpoints/agent_25000.pt",
+  "checkpoint_step": 25000,
+  "objects": [
+    "green_bowl",
+    "sugar_box",
+    "potato_chip_1",
+    "plastic_peach",
+    "plastic_banana",
+    "green_cup",
+    "magic_clean",
+    "power_drill",
+    "soap_dish",
+    "yellow_bowl",
+    "pitcher",
+    "blue_tea_box",
+    "mug",
+    "lipton_tea",
+    "plastic_lemon",
+    "plastic_apple",
+    "plate_holder",
+    "book_holder_3",
+    "blue_moon",
+    "plastic_orange",
+    "pink_tea_box",
+    "bleach_cleanser",
+    "phillips_screwdriver",
+    "doraemon_bowl",
+    "orange_cup",
+    "blue_cup",
+    "cleanser",
+    "bowl",
+    "clear_box",
+    "suger_1"
+  ],
+  "settings": {
+    "seed": 2026,
+    "episodes_per_object": 100,
+    "envs_per_object": 34,
+    "wave_seed": "seed + wave_index",
+    "tip_deg": 45.0,
+    "closure_radius_m": 0.2,
+    "min_net_displacement_m": 0.2,
+    "device": "cuda:0",
+    "cameras": {
+      "front": {
+        "parent": "base",
+        "position": [
+          0.3,
+          0.0,
+          0.1
+        ],
+        "rpy_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fov_deg": [
+          69.0,
+          42.0
+        ],
+        "range_m": [
+          0.25,
+          3.0
+        ]
+      },
+      "wrist": {
+        "parent": "end_effector",
+        "position": [
+          0.0,
+          0.0,
+          -0.1
+        ],
+        "rpy_deg": [
+          0.0,
+          -90.0,
+          0.0
+        ],
+        "fov_deg": [
+          87.0,
+          58.0
+        ],
+        "range_m": [
+          0.07,
+          0.5
+        ]
+      },
+      "visibility_point": "object root origin",
+      "placeholder_front_mount": true
+    },
+    "lost_thresholds_s": [
+      0.5,
+      1.0,
+      1.5
+    ]
+  },
+  "environment": {
+    "num_envs": 1020,
+    "waves": 3,
+    "control_steps": 286,
+    "max_episode_length": 100,
+    "hold_steps": 10,
+    "task_level": "Level03",
+    "deterministic_policy": true,
+    "scalers_unchanged": true
+  },
+  "overall": {
+    "episodes": 3000,
+    "successes": 2922,
+    "success_rate": 0.974,
+    "success_rate_ci95": [
+      0.9676708009447655,
+      0.9791168504636255
+    ],
+    "outcome_fractions": {
+      "success": 0.974,
+      "object_fell": 0.025,
+      "timeout_knocked_over": 0.001
+    },
+    "success_time_mean_s": 4.5710881935161,
+    "success_time_median_s": 4.279999904334545,
+    "ever_lifted_rate": 0.977,
+    "tipped_before_lift_rate": 0.367,
+    "chassis_collision_rate": 0.0,
+    "closure_rate": 0.995,
+    "closure_rel_speed_median_mps": 0.06163564324378967,
+    "closure_rel_speed_median_success_mps": 0.059890247881412506,
+    "closure_rel_speed_median_failure_mps": 0.21727797389030457,
+    "closure_rel_speed_xy_median_mps": 0.04625384882092476,
+    "closure_object_speed_median_mps": 0.45429131388664246,
+    "closure_distance_median_m": 0.042190708220005035,
+    "min_ee_object_distance_median_failure_m": 0.07159636914730072,
+    "base_path_ratio_median": 2.671735913607412,
+    "visibility_episodes": 3000,
+    "visible_fraction_mean": 0.9727799148360888,
+    "visible_front_fraction_mean": 0.6427766507367293,
+    "visible_wrist_fraction_mean": 0.5835555929597467,
+    "visible_at_start_rate": 0.8613333333333333,
+    "visible_at_closure_rate": 0.9989949748743718,
+    "max_gap_median_s": 0.0,
+    "max_gap_p90_s": 0.13999999687075615,
+    "max_gap_before_closure_p90_s": 0.0,
+    "max_gap_after_closure_p90_s": 0.0,
+    "lost_over_rate": {
+      "0.5": 0.072,
+      "1": 0.067,
+      "1.5": 0.051666666666666666
+    },
+    "success_without_loss_over": {
+      "0.5": 0.9026666666666666,
+      "1": 0.907,
+      "1.5": 0.9223333333333333
+    },
+    "macro_success_rate": 0.974,
+    "objects_below_0_8": []
+  },
+  "per_object": {
+    "green_bowl": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.4351999008655545,
+      "success_time_median_s": 4.119999907910824,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 1.0,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.1750122234225273,
+      "closure_rel_speed_median_success_mps": 0.1750122234225273,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.1269012689590454,
+      "closure_object_speed_median_mps": 0.516315370798111,
+      "closure_distance_median_m": 0.05090712197124958,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 2.489046226793974,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9979107677936554,
+      "visible_front_fraction_mean": 0.6304577732086182,
+      "visible_wrist_fraction_mean": 0.6655490764975548,
+      "visible_at_start_rate": 0.85,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 1.0,
+        "1": 1.0,
+        "1.5": 1.0
+      }
+    },
+    "sugar_box": {
+      "episodes": 100,
+      "successes": 98,
+      "success_rate": 0.98,
+      "success_rate_ci95": [
+        0.929988209271456,
+        0.9944980324498376
+      ],
+      "outcome_fractions": {
+        "success": 0.98,
+        "object_fell": 0.02
+      },
+      "success_time_mean_s": 4.728979486135804,
+      "success_time_median_s": 4.3199999034404755,
+      "ever_lifted_rate": 0.98,
+      "tipped_before_lift_rate": 0.03,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.06772417947649956,
+      "closure_rel_speed_median_success_mps": 0.06714461743831635,
+      "closure_rel_speed_median_failure_mps": 0.2641531229019165,
+      "closure_rel_speed_xy_median_mps": 0.04963695630431175,
+      "closure_object_speed_median_mps": 0.4301982969045639,
+      "closure_distance_median_m": 0.06738073006272316,
+      "min_ee_object_distance_median_failure_m": 0.0794881023466587,
+      "base_path_ratio_median": 2.6048489132362955,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9974550950527191,
+      "visible_front_fraction_mean": 0.656828488111496,
+      "visible_wrist_fraction_mean": 0.6029254922270775,
+      "visible_at_start_rate": 0.82,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 0.98,
+        "1": 0.98,
+        "1.5": 0.98
+      }
+    },
+    "potato_chip_1": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.430799900963902,
+      "success_time_median_s": 4.119999907910824,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.0,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.024611645378172398,
+      "closure_rel_speed_median_success_mps": 0.024611645378172398,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.02189081907272339,
+      "closure_object_speed_median_mps": 0.4906539171934128,
+      "closure_distance_median_m": 0.026546873152256012,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 2.7990672984809715,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9974937379360199,
+      "visible_front_fraction_mean": 0.5967209723591804,
+      "visible_wrist_fraction_mean": 0.5715279534459115,
+      "visible_at_start_rate": 0.78,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 1.0,
+        "1": 1.0,
+        "1.5": 1.0
+      }
+    },
+    "plastic_peach": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.425199901089072,
+      "success_time_median_s": 4.21999990567565,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.13,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.03376148268580437,
+      "closure_rel_speed_median_success_mps": 0.03376148268580437,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.026853260584175587,
+      "closure_object_speed_median_mps": 0.46483273804187775,
+      "closure_distance_median_m": 0.03931470401585102,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 2.693670757443927,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.997596675157547,
+      "visible_front_fraction_mean": 0.6551239985227585,
+      "visible_wrist_fraction_mean": 0.6511734595894814,
+      "visible_at_start_rate": 0.86,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 1.0,
+        "1": 1.0,
+        "1.5": 1.0
+      }
+    },
+    "plastic_banana": {
+      "episodes": 100,
+      "successes": 91,
+      "success_rate": 0.91,
+      "success_rate_ci95": [
+        0.837737871472837,
+        0.9519274599974348
+      ],
+      "outcome_fractions": {
+        "success": 0.91,
+        "object_fell": 0.07,
+        "timeout_knocked_over": 0.02
+      },
+      "success_time_mean_s": 4.818900991190266,
+      "success_time_median_s": 4.419999901205301,
+      "ever_lifted_rate": 0.91,
+      "tipped_before_lift_rate": 0.71,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 0.99,
+      "closure_rel_speed_median_mps": 0.2012168914079666,
+      "closure_rel_speed_median_success_mps": 0.19281677901744843,
+      "closure_rel_speed_median_failure_mps": 0.21121301501989365,
+      "closure_rel_speed_xy_median_mps": 0.13867533206939697,
+      "closure_object_speed_median_mps": 0.37296271324157715,
+      "closure_distance_median_m": 0.04380872845649719,
+      "min_ee_object_distance_median_failure_m": 0.04178936034440994,
+      "base_path_ratio_median": 2.9802806259795798,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9838647156953811,
+      "visible_front_fraction_mean": 0.6973790848255157,
+      "visible_wrist_fraction_mean": 0.6577167838811875,
+      "visible_at_start_rate": 0.9,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.05,
+        "1": 0.05,
+        "1.5": 0.02
+      },
+      "success_without_loss_over": {
+        "0.5": 0.86,
+        "1": 0.86,
+        "1.5": 0.89
+      }
+    },
+    "green_cup": {
+      "episodes": 100,
+      "successes": 99,
+      "success_rate": 0.99,
+      "success_rate_ci95": [
+        0.9455138038212946,
+        0.9982325679358593
+      ],
+      "outcome_fractions": {
+        "success": 0.99,
+        "object_fell": 0.01
+      },
+      "success_time_mean_s": 4.740605954645258,
+      "success_time_median_s": 4.419999901205301,
+      "ever_lifted_rate": 0.99,
+      "tipped_before_lift_rate": 0.31,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.08592256158590317,
+      "closure_rel_speed_median_success_mps": 0.0846950113773346,
+      "closure_rel_speed_median_failure_mps": 0.42862510681152344,
+      "closure_rel_speed_xy_median_mps": 0.06896966323256493,
+      "closure_object_speed_median_mps": 0.40716366469860077,
+      "closure_distance_median_m": 0.03642254136502743,
+      "min_ee_object_distance_median_failure_m": 0.06517338752746582,
+      "base_path_ratio_median": 2.691058911263619,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9983571428060531,
+      "visible_front_fraction_mean": 0.6628217405080795,
+      "visible_wrist_fraction_mean": 0.6414490801095962,
+      "visible_at_start_rate": 0.9,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 0.99,
+        "1": 0.99,
+        "1.5": 0.99
+      }
+    },
+    "magic_clean": {
+      "episodes": 100,
+      "successes": 88,
+      "success_rate": 0.88,
+      "success_rate_ci95": [
+        0.8018790057328857,
+        0.9300059356298052
+      ],
+      "outcome_fractions": {
+        "success": 0.88,
+        "object_fell": 0.12
+      },
+      "success_time_mean_s": 4.393636265430938,
+      "success_time_median_s": 3.9799999110400677,
+      "ever_lifted_rate": 0.88,
+      "tipped_before_lift_rate": 0.13,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 0.88,
+      "closure_rel_speed_median_mps": 0.023429722525179386,
+      "closure_rel_speed_median_success_mps": 0.023429722525179386,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.019298233091831207,
+      "closure_object_speed_median_mps": 0.4046171009540558,
+      "closure_distance_median_m": 0.02329847775399685,
+      "min_ee_object_distance_median_failure_m": 0.41636548936367035,
+      "base_path_ratio_median": 3.005106021305239,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9865318340063095,
+      "visible_front_fraction_mean": 0.6288132345676423,
+      "visible_wrist_fraction_mean": 0.4413992342352867,
+      "visible_at_start_rate": 0.86,
+      "visible_at_closure_rate": 0.9886363636363636,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.02,
+        "1": 0.02,
+        "1.5": 0.02
+      },
+      "success_without_loss_over": {
+        "0.5": 0.86,
+        "1": 0.86,
+        "1.5": 0.86
+      }
+    },
+    "power_drill": {
+      "episodes": 100,
+      "successes": 96,
+      "success_rate": 0.96,
+      "success_rate_ci95": [
+        0.9016292856411208,
+        0.9843366960084523
+      ],
+      "outcome_fractions": {
+        "success": 0.96,
+        "object_fell": 0.04
+      },
+      "success_time_mean_s": 4.491458232941416,
+      "success_time_median_s": 4.249999905005097,
+      "ever_lifted_rate": 0.97,
+      "tipped_before_lift_rate": 0.03,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 0.99,
+      "closure_rel_speed_median_mps": 0.032796021550893784,
+      "closure_rel_speed_median_success_mps": 0.03239390812814236,
+      "closure_rel_speed_median_failure_mps": 0.31923994421958923,
+      "closure_rel_speed_xy_median_mps": 0.0284399576485157,
+      "closure_object_speed_median_mps": 0.4346650242805481,
+      "closure_distance_median_m": 0.04441693425178528,
+      "min_ee_object_distance_median_failure_m": 0.06886796653270721,
+      "base_path_ratio_median": 2.1770744181100974,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.969045696258545,
+      "visible_front_fraction_mean": 0.6133836987614631,
+      "visible_wrist_fraction_mean": 0.5280361191183328,
+      "visible_at_start_rate": 0.9,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.14199999682605283,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.08,
+        "1": 0.08,
+        "1.5": 0.08
+      },
+      "success_without_loss_over": {
+        "0.5": 0.88,
+        "1": 0.88,
+        "1.5": 0.88
+      }
+    },
+    "soap_dish": {
+      "episodes": 100,
+      "successes": 99,
+      "success_rate": 0.99,
+      "success_rate_ci95": [
+        0.9455138038212946,
+        0.9982325679358593
+      ],
+      "outcome_fractions": {
+        "success": 0.99,
+        "object_fell": 0.01
+      },
+      "success_time_mean_s": 4.605656462712119,
+      "success_time_median_s": 4.21999990567565,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.97,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.19028840959072113,
+      "closure_rel_speed_median_success_mps": 0.18867149949073792,
+      "closure_rel_speed_median_failure_mps": 0.38143599033355713,
+      "closure_rel_speed_xy_median_mps": 0.13520731776952744,
+      "closure_object_speed_median_mps": 0.45880016684532166,
+      "closure_distance_median_m": 0.05391205474734306,
+      "min_ee_object_distance_median_failure_m": 0.04198790714144707,
+      "base_path_ratio_median": 2.580392639943575,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9974864274263382,
+      "visible_front_fraction_mean": 0.6348274365067482,
+      "visible_wrist_fraction_mean": 0.657326252758503,
+      "visible_at_start_rate": 0.85,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 0.99,
+        "1": 0.99,
+        "1.5": 0.99
+      }
+    },
+    "yellow_bowl": {
+      "episodes": 100,
+      "successes": 99,
+      "success_rate": 0.99,
+      "success_rate_ci95": [
+        0.9455138038212946,
+        0.9982325679358593
+      ],
+      "outcome_fractions": {
+        "success": 0.99,
+        "object_fell": 0.01
+      },
+      "success_time_mean_s": 4.55838373649602,
+      "success_time_median_s": 4.21999990567565,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 1.0,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.1969144493341446,
+      "closure_rel_speed_median_success_mps": 0.19600997865200043,
+      "closure_rel_speed_median_failure_mps": 0.20995396375656128,
+      "closure_rel_speed_xy_median_mps": 0.13179278373718262,
+      "closure_object_speed_median_mps": 0.5365133285522461,
+      "closure_distance_median_m": 0.04940444231033325,
+      "min_ee_object_distance_median_failure_m": 0.04339200258255005,
+      "base_path_ratio_median": 2.4788683523051276,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9965938371419907,
+      "visible_front_fraction_mean": 0.6491773897409439,
+      "visible_wrist_fraction_mean": 0.6463074994087219,
+      "visible_at_start_rate": 0.83,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 0.99,
+        "1": 0.99,
+        "1.5": 0.99
+      }
+    },
+    "pitcher": {
+      "episodes": 100,
+      "successes": 96,
+      "success_rate": 0.96,
+      "success_rate_ci95": [
+        0.9016292856411208,
+        0.9843366960084523
+      ],
+      "outcome_fractions": {
+        "success": 0.96,
+        "object_fell": 0.04
+      },
+      "success_time_mean_s": 4.41562490130309,
+      "success_time_median_s": 4.119999907910824,
+      "ever_lifted_rate": 0.97,
+      "tipped_before_lift_rate": 0.14,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.13710828125476837,
+      "closure_rel_speed_median_success_mps": 0.13680662959814072,
+      "closure_rel_speed_median_failure_mps": 0.29814382642507553,
+      "closure_rel_speed_xy_median_mps": 0.09485931321978569,
+      "closure_object_speed_median_mps": 0.40463481843471527,
+      "closure_distance_median_m": 0.09957653656601906,
+      "min_ee_object_distance_median_failure_m": 0.11996150389313698,
+      "base_path_ratio_median": 3.0402705668072407,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.6224418407678605,
+      "visible_front_fraction_mean": 0.6089045676589012,
+      "visible_wrist_fraction_mean": 0.13003168147057295,
+      "visible_at_start_rate": 0.88,
+      "visible_at_closure_rate": 0.99,
+      "max_gap_median_s": 1.6799999624490738,
+      "max_gap_p90_s": 1.839999958872795,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 1.839999958872795,
+      "lost_over_rate": {
+        "0.5": 0.96,
+        "1": 0.95,
+        "1.5": 0.89
+      },
+      "success_without_loss_over": {
+        "0.5": 0.01,
+        "1": 0.01,
+        "1.5": 0.07
+      }
+    },
+    "blue_tea_box": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.804999892599881,
+      "success_time_median_s": 4.279999904334545,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.06,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.024539152160286903,
+      "closure_rel_speed_median_success_mps": 0.024539152160286903,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.018003860488533974,
+      "closure_object_speed_median_mps": 0.4582127779722214,
+      "closure_distance_median_m": 0.025736489333212376,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 2.4821975525193802,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9968728649616242,
+      "visible_front_fraction_mean": 0.6614791262149811,
+      "visible_wrist_fraction_mean": 0.6208757385611534,
+      "visible_at_start_rate": 0.85,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.01399999968707681,
+      "max_gap_before_closure_p90_s": 0.01399999968707681,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 1.0,
+        "1": 1.0,
+        "1.5": 1.0
+      }
+    },
+    "mug": {
+      "episodes": 100,
+      "successes": 97,
+      "success_rate": 0.97,
+      "success_rate_ci95": [
+        0.9154806357094724,
+        0.9897454759759611
+      ],
+      "outcome_fractions": {
+        "success": 0.97,
+        "object_fell": 0.03
+      },
+      "success_time_mean_s": 4.615051443237312,
+      "success_time_median_s": 4.279999904334545,
+      "ever_lifted_rate": 0.97,
+      "tipped_before_lift_rate": 0.07,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.05196746997535229,
+      "closure_rel_speed_median_success_mps": 0.051882434636354446,
+      "closure_rel_speed_median_failure_mps": 0.2582555115222931,
+      "closure_rel_speed_xy_median_mps": 0.04944021813571453,
+      "closure_object_speed_median_mps": 0.5020264089107513,
+      "closure_distance_median_m": 0.03859029896557331,
+      "min_ee_object_distance_median_failure_m": 0.06630482524633408,
+      "base_path_ratio_median": 2.5420053789741104,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9981016081571579,
+      "visible_front_fraction_mean": 0.661419894695282,
+      "visible_wrist_fraction_mean": 0.6461302971839905,
+      "visible_at_start_rate": 0.84,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 0.97,
+        "1": 0.97,
+        "1.5": 0.97
+      }
+    },
+    "lipton_tea": {
+      "episodes": 100,
+      "successes": 88,
+      "success_rate": 0.88,
+      "success_rate_ci95": [
+        0.8018790057328857,
+        0.9300059356298052
+      ],
+      "outcome_fractions": {
+        "success": 0.88,
+        "object_fell": 0.12
+      },
+      "success_time_mean_s": 4.666590804784474,
+      "success_time_median_s": 4.279999904334545,
+      "ever_lifted_rate": 0.88,
+      "tipped_before_lift_rate": 0.14,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.048706430941820145,
+      "closure_rel_speed_median_success_mps": 0.04613499902188778,
+      "closure_rel_speed_median_failure_mps": 0.2153322771191597,
+      "closure_rel_speed_xy_median_mps": 0.034614045172929764,
+      "closure_object_speed_median_mps": 0.43449726700782776,
+      "closure_distance_median_m": 0.06748301908373833,
+      "min_ee_object_distance_median_failure_m": 0.09008572995662689,
+      "base_path_ratio_median": 2.5573281426818655,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9967223620414734,
+      "visible_front_fraction_mean": 0.6866144686937332,
+      "visible_wrist_fraction_mean": 0.5747547881305217,
+      "visible_at_start_rate": 0.86,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.01,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 0.87,
+        "1": 0.88,
+        "1.5": 0.88
+      }
+    },
+    "plastic_lemon": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.4955998995155095,
+      "success_time_median_s": 4.21999990567565,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.65,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.05902963876724243,
+      "closure_rel_speed_median_success_mps": 0.05902963876724243,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.03432666137814522,
+      "closure_object_speed_median_mps": 0.44378675520420074,
+      "closure_distance_median_m": 0.04028545878827572,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 2.752602848392899,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9990434885025025,
+      "visible_front_fraction_mean": 0.6588824355602264,
+      "visible_wrist_fraction_mean": 0.6366346970200538,
+      "visible_at_start_rate": 0.89,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 1.0,
+        "1": 1.0,
+        "1.5": 1.0
+      }
+    },
+    "plastic_apple": {
+      "episodes": 100,
+      "successes": 98,
+      "success_rate": 0.98,
+      "success_rate_ci95": [
+        0.929988209271456,
+        0.9944980324498376
+      ],
+      "outcome_fractions": {
+        "success": 0.98,
+        "object_fell": 0.02
+      },
+      "success_time_mean_s": 4.439387655873992,
+      "success_time_median_s": 4.139999907463789,
+      "ever_lifted_rate": 0.99,
+      "tipped_before_lift_rate": 0.08,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.023660529404878616,
+      "closure_rel_speed_median_success_mps": 0.023390648886561394,
+      "closure_rel_speed_median_failure_mps": 0.04215305857360363,
+      "closure_rel_speed_xy_median_mps": 0.021779188886284828,
+      "closure_object_speed_median_mps": 0.4539967328310013,
+      "closure_distance_median_m": 0.03435884043574333,
+      "min_ee_object_distance_median_failure_m": 0.05630527064204216,
+      "base_path_ratio_median": 2.6045734521560435,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9974521178007126,
+      "visible_front_fraction_mean": 0.6623244553804397,
+      "visible_wrist_fraction_mean": 0.6454330269992351,
+      "visible_at_start_rate": 0.83,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 0.98,
+        "1": 0.98,
+        "1.5": 0.98
+      }
+    },
+    "plate_holder": {
+      "episodes": 100,
+      "successes": 96,
+      "success_rate": 0.96,
+      "success_rate_ci95": [
+        0.9016292856411208,
+        0.9843366960084523
+      ],
+      "outcome_fractions": {
+        "success": 0.96,
+        "object_fell": 0.04
+      },
+      "success_time_mean_s": 4.440624900744297,
+      "success_time_median_s": 4.029999909922481,
+      "ever_lifted_rate": 0.98,
+      "tipped_before_lift_rate": 0.66,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.24891482293605804,
+      "closure_rel_speed_median_success_mps": 0.24542732536792755,
+      "closure_rel_speed_median_failure_mps": 0.40299177169799805,
+      "closure_rel_speed_xy_median_mps": 0.20349454879760742,
+      "closure_object_speed_median_mps": 0.5586135983467102,
+      "closure_distance_median_m": 0.10076233744621277,
+      "min_ee_object_distance_median_failure_m": 0.12381953373551369,
+      "base_path_ratio_median": 2.726569190240504,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9923817473649978,
+      "visible_front_fraction_mean": 0.6403882771730423,
+      "visible_wrist_fraction_mean": 0.604528929144144,
+      "visible_at_start_rate": 0.85,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.01399999968707681,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.01,
+        "1": 0.01,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 0.95,
+        "1": 0.95,
+        "1.5": 0.96
+      }
+    },
+    "book_holder_3": {
+      "episodes": 100,
+      "successes": 99,
+      "success_rate": 0.99,
+      "success_rate_ci95": [
+        0.9455138038212946,
+        0.9982325679358593
+      ],
+      "outcome_fractions": {
+        "success": 0.99,
+        "object_fell": 0.01
+      },
+      "success_time_mean_s": 4.491515051121965,
+      "success_time_median_s": 4.119999907910824,
+      "ever_lifted_rate": 0.99,
+      "tipped_before_lift_rate": 0.01,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.12885252386331558,
+      "closure_rel_speed_median_success_mps": 0.12841278314590454,
+      "closure_rel_speed_median_failure_mps": 0.6644545197486877,
+      "closure_rel_speed_xy_median_mps": 0.08499197661876678,
+      "closure_object_speed_median_mps": 0.5284807085990906,
+      "closure_distance_median_m": 0.05530351586639881,
+      "min_ee_object_distance_median_failure_m": 0.08449284732341766,
+      "base_path_ratio_median": 2.972613322077774,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9996296298503876,
+      "visible_front_fraction_mean": 0.6160026544332504,
+      "visible_wrist_fraction_mean": 0.6041338491439819,
+      "visible_at_start_rate": 0.94,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 0.99,
+        "1": 0.99,
+        "1.5": 0.99
+      }
+    },
+    "blue_moon": {
+      "episodes": 100,
+      "successes": 99,
+      "success_rate": 0.99,
+      "success_rate_ci95": [
+        0.9455138038212946,
+        0.9982325679358593
+      ],
+      "outcome_fractions": {
+        "success": 0.99,
+        "object_fell": 0.01
+      },
+      "success_time_mean_s": 4.3901009119746055,
+      "success_time_median_s": 4.119999907910824,
+      "ever_lifted_rate": 0.99,
+      "tipped_before_lift_rate": 0.01,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.026351979933679104,
+      "closure_rel_speed_median_success_mps": 0.026277249678969383,
+      "closure_rel_speed_median_failure_mps": 0.14565713703632355,
+      "closure_rel_speed_xy_median_mps": 0.022298946045339108,
+      "closure_object_speed_median_mps": 0.40328703820705414,
+      "closure_distance_median_m": 0.029984946362674236,
+      "min_ee_object_distance_median_failure_m": 0.06931209564208984,
+      "base_path_ratio_median": 2.884901614301939,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9573285916447639,
+      "visible_front_fraction_mean": 0.5831166249513626,
+      "visible_wrist_fraction_mean": 0.4662506434135139,
+      "visible_at_start_rate": 0.85,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 1.087999975681309,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 1.087999975681309,
+      "lost_over_rate": {
+        "0.5": 0.11,
+        "1": 0.11,
+        "1.5": 0.1
+      },
+      "success_without_loss_over": {
+        "0.5": 0.88,
+        "1": 0.88,
+        "1.5": 0.89
+      }
+    },
+    "plastic_orange": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.345199902877211,
+      "success_time_median_s": 4.139999907463789,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.23,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.029854169115424156,
+      "closure_rel_speed_median_success_mps": 0.029854169115424156,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.025500476360321045,
+      "closure_object_speed_median_mps": 0.4702402502298355,
+      "closure_distance_median_m": 0.036061810329556465,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 2.9833467718051843,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9977146887779236,
+      "visible_front_fraction_mean": 0.6420555245876313,
+      "visible_wrist_fraction_mean": 0.6564570343494416,
+      "visible_at_start_rate": 0.89,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 1.0,
+        "1": 1.0,
+        "1.5": 1.0
+      }
+    },
+    "pink_tea_box": {
+      "episodes": 100,
+      "successes": 98,
+      "success_rate": 0.98,
+      "success_rate_ci95": [
+        0.929988209271456,
+        0.9944980324498376
+      ],
+      "outcome_fractions": {
+        "success": 0.98,
+        "object_fell": 0.02
+      },
+      "success_time_mean_s": 4.682857038187129,
+      "success_time_median_s": 4.3899999018758535,
+      "ever_lifted_rate": 0.98,
+      "tipped_before_lift_rate": 0.09,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.028635759837925434,
+      "closure_rel_speed_median_success_mps": 0.028421079739928246,
+      "closure_rel_speed_median_failure_mps": 0.1316576562821865,
+      "closure_rel_speed_xy_median_mps": 0.027594836428761482,
+      "closure_object_speed_median_mps": 0.4469090700149536,
+      "closure_distance_median_m": 0.02029390260577202,
+      "min_ee_object_distance_median_failure_m": 0.050391193479299545,
+      "base_path_ratio_median": 2.61892049984933,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9974377107620239,
+      "visible_front_fraction_mean": 0.6590171834826469,
+      "visible_wrist_fraction_mean": 0.6265039268136025,
+      "visible_at_start_rate": 0.9,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 0.98,
+        "1": 0.98,
+        "1.5": 0.98
+      }
+    },
+    "bleach_cleanser": {
+      "episodes": 100,
+      "successes": 99,
+      "success_rate": 0.99,
+      "success_rate_ci95": [
+        0.9455138038212946,
+        0.9982325679358593
+      ],
+      "outcome_fractions": {
+        "success": 0.99,
+        "object_fell": 0.01
+      },
+      "success_time_mean_s": 4.449292829843483,
+      "success_time_median_s": 4.119999907910824,
+      "ever_lifted_rate": 0.99,
+      "tipped_before_lift_rate": 0.01,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.03019566647708416,
+      "closure_rel_speed_median_success_mps": 0.03017236478626728,
+      "closure_rel_speed_median_failure_mps": 0.7791834473609924,
+      "closure_rel_speed_xy_median_mps": 0.02374190092086792,
+      "closure_object_speed_median_mps": 0.4397532194852829,
+      "closure_distance_median_m": 0.03460005484521389,
+      "min_ee_object_distance_median_failure_m": 0.07195273786783218,
+      "base_path_ratio_median": 3.2680638858977646,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9912152782082557,
+      "visible_front_fraction_mean": 0.5909162148833275,
+      "visible_wrist_fraction_mean": 0.4904973937571049,
+      "visible_at_start_rate": 0.88,
+      "visible_at_closure_rate": 0.99,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.02,
+        "1": 0.01,
+        "1.5": 0.01
+      },
+      "success_without_loss_over": {
+        "0.5": 0.97,
+        "1": 0.98,
+        "1.5": 0.98
+      }
+    },
+    "phillips_screwdriver": {
+      "episodes": 100,
+      "successes": 96,
+      "success_rate": 0.96,
+      "success_rate_ci95": [
+        0.9016292856411208,
+        0.9843366960084523
+      ],
+      "outcome_fractions": {
+        "success": 0.96,
+        "object_fell": 0.03,
+        "timeout_knocked_over": 0.01
+      },
+      "success_time_mean_s": 4.9281248898478225,
+      "success_time_median_s": 4.519999898970127,
+      "ever_lifted_rate": 0.96,
+      "tipped_before_lift_rate": 0.64,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.12431349605321884,
+      "closure_rel_speed_median_success_mps": 0.12998005747795105,
+      "closure_rel_speed_median_failure_mps": 0.0779968798160553,
+      "closure_rel_speed_xy_median_mps": 0.08937304094433784,
+      "closure_object_speed_median_mps": 0.4216333329677582,
+      "closure_distance_median_m": 0.08439002558588982,
+      "min_ee_object_distance_median_failure_m": 0.06955959275364876,
+      "base_path_ratio_median": 2.907019630447805,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.7972650641202926,
+      "visible_front_fraction_mean": 0.6885216897726059,
+      "visible_wrist_fraction_mean": 0.4344705076515675,
+      "visible_at_start_rate": 0.86,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 1.409999968484044,
+      "max_gap_p90_s": 1.621999963745475,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 1.621999963745475,
+      "lost_over_rate": {
+        "0.5": 0.66,
+        "1": 0.64,
+        "1.5": 0.37
+      },
+      "success_without_loss_over": {
+        "0.5": 0.3,
+        "1": 0.32,
+        "1.5": 0.59
+      }
+    },
+    "doraemon_bowl": {
+      "episodes": 100,
+      "successes": 99,
+      "success_rate": 0.99,
+      "success_rate_ci95": [
+        0.9455138038212946,
+        0.9982325679358593
+      ],
+      "outcome_fractions": {
+        "success": 0.99,
+        "object_fell": 0.01
+      },
+      "success_time_mean_s": 4.446464547078417,
+      "success_time_median_s": 4.119999907910824,
+      "ever_lifted_rate": 0.99,
+      "tipped_before_lift_rate": 1.0,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 0.99,
+      "closure_rel_speed_median_mps": 0.20137827098369598,
+      "closure_rel_speed_median_success_mps": 0.20137827098369598,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.1360253542661667,
+      "closure_object_speed_median_mps": 0.4001774191856384,
+      "closure_distance_median_m": 0.042158342897892,
+      "min_ee_object_distance_median_failure_m": 0.11518310755491257,
+      "base_path_ratio_median": 2.7143903446974567,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9974187010526657,
+      "visible_front_fraction_mean": 0.6304267093539238,
+      "visible_wrist_fraction_mean": 0.6800017523765564,
+      "visible_at_start_rate": 0.83,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 0.99,
+        "1": 0.99,
+        "1.5": 0.99
+      }
+    },
+    "orange_cup": {
+      "episodes": 100,
+      "successes": 97,
+      "success_rate": 0.97,
+      "success_rate_ci95": [
+        0.9154806357094724,
+        0.9897454759759611
+      ],
+      "outcome_fractions": {
+        "success": 0.97,
+        "object_fell": 0.03
+      },
+      "success_time_mean_s": 4.726804018059035,
+      "success_time_median_s": 4.419999901205301,
+      "ever_lifted_rate": 0.97,
+      "tipped_before_lift_rate": 0.47,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.06329347565770149,
+      "closure_rel_speed_median_success_mps": 0.0625736266374588,
+      "closure_rel_speed_median_failure_mps": 0.07086119800806046,
+      "closure_rel_speed_xy_median_mps": 0.05515623278915882,
+      "closure_object_speed_median_mps": 0.42741459608078003,
+      "closure_distance_median_m": 0.03599171340465546,
+      "min_ee_object_distance_median_failure_m": 0.056461215019226074,
+      "base_path_ratio_median": 2.58175508908601,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9985531133413315,
+      "visible_front_fraction_mean": 0.6681656047701836,
+      "visible_wrist_fraction_mean": 0.6351458379626274,
+      "visible_at_start_rate": 0.87,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 0.97,
+        "1": 0.97,
+        "1.5": 0.97
+      }
+    },
+    "blue_cup": {
+      "episodes": 100,
+      "successes": 98,
+      "success_rate": 0.98,
+      "success_rate_ci95": [
+        0.929988209271456,
+        0.9944980324498376
+      ],
+      "outcome_fractions": {
+        "success": 0.98,
+        "object_fell": 0.02
+      },
+      "success_time_mean_s": 4.954693766804982,
+      "success_time_median_s": 4.579999897629023,
+      "ever_lifted_rate": 0.98,
+      "tipped_before_lift_rate": 0.4,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.05894334428012371,
+      "closure_rel_speed_median_success_mps": 0.05874391831457615,
+      "closure_rel_speed_median_failure_mps": 0.2709970027208328,
+      "closure_rel_speed_xy_median_mps": 0.04916925169527531,
+      "closure_object_speed_median_mps": 0.41484762728214264,
+      "closure_distance_median_m": 0.03630993701517582,
+      "min_ee_object_distance_median_failure_m": 0.04575687646865845,
+      "base_path_ratio_median": 2.545856595948497,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9987668651342392,
+      "visible_front_fraction_mean": 0.6809671783447265,
+      "visible_wrist_fraction_mean": 0.6251648798584938,
+      "visible_at_start_rate": 0.87,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 0.98,
+        "1": 0.98,
+        "1.5": 0.98
+      }
+    },
+    "cleanser": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.538999898545444,
+      "success_time_median_s": 4.279999904334545,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.0,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.028740440495312214,
+      "closure_rel_speed_median_success_mps": 0.028740440495312214,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.028262394480407238,
+      "closure_object_speed_median_mps": 0.4927885979413986,
+      "closure_distance_median_m": 0.023236713372170925,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 2.476177021199636,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9981553584337235,
+      "visible_front_fraction_mean": 0.6021377727389335,
+      "visible_wrist_fraction_mean": 0.555025297999382,
+      "visible_at_start_rate": 0.84,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 1.0,
+        "1": 1.0,
+        "1.5": 1.0
+      }
+    },
+    "bowl": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.325199903324246,
+      "success_time_median_s": 4.099999908357859,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.98,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.27310141921043396,
+      "closure_rel_speed_median_success_mps": 0.27310141921043396,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.17496492713689804,
+      "closure_object_speed_median_mps": 0.5573690235614777,
+      "closure_distance_median_m": 0.06342937797307968,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 2.583292414469316,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9986093592643738,
+      "visible_front_fraction_mean": 0.6199811112880707,
+      "visible_wrist_fraction_mean": 0.6806187319755554,
+      "visible_at_start_rate": 0.87,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 1.0,
+        "1": 1.0,
+        "1.5": 1.0
+      }
+    },
+    "clear_box": {
+      "episodes": 100,
+      "successes": 92,
+      "success_rate": 0.92,
+      "success_rate_ci95": [
+        0.8500189229905127,
+        0.9589065385156194
+      ],
+      "outcome_fractions": {
+        "success": 0.92,
+        "object_fell": 0.08
+      },
+      "success_time_mean_s": 4.858695543573602,
+      "success_time_median_s": 4.549999898299575,
+      "ever_lifted_rate": 0.94,
+      "tipped_before_lift_rate": 1.0,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.24927868694067,
+      "closure_rel_speed_median_success_mps": 0.2515590190887451,
+      "closure_rel_speed_median_failure_mps": 0.19601576030254364,
+      "closure_rel_speed_xy_median_mps": 0.14622808992862701,
+      "closure_object_speed_median_mps": 0.3971184641122818,
+      "closure_distance_median_m": 0.04177236370742321,
+      "min_ee_object_distance_median_failure_m": 0.0519478190690279,
+      "base_path_ratio_median": 2.500828543793145,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9283354651927948,
+      "visible_front_fraction_mean": 0.6617545384168625,
+      "visible_wrist_fraction_mean": 0.47156340882182124,
+      "visible_at_start_rate": 0.85,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 1.3619999695569278,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 1.3619999695569278,
+      "lost_over_rate": {
+        "0.5": 0.24,
+        "1": 0.14,
+        "1.5": 0.06
+      },
+      "success_without_loss_over": {
+        "0.5": 0.69,
+        "1": 0.78,
+        "1.5": 0.86
+      }
+    },
+    "suger_1": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.536399898603559,
+      "success_time_median_s": 4.279999904334545,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.06,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.021396559663116932,
+      "closure_rel_speed_median_success_mps": 0.021396559663116932,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.021184027194976807,
+      "closure_object_speed_median_mps": 0.4369213879108429,
+      "closure_distance_median_m": 0.016154811717569828,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 2.9344563762727214,
+      "visibility_episodes": 100,
+      "visible_fraction_mean": 0.9976156604290009,
+      "visible_front_fraction_mean": 0.6346896725893021,
+      "visible_wrist_fraction_mean": 0.6590344148874283,
+      "visible_at_start_rate": 0.84,
+      "visible_at_closure_rate": 1.0,
+      "max_gap_median_s": 0.0,
+      "max_gap_p90_s": 0.0,
+      "max_gap_before_closure_p90_s": 0.0,
+      "max_gap_after_closure_p90_s": 0.0,
+      "lost_over_rate": {
+        "0.5": 0.0,
+        "1": 0.0,
+        "1.5": 0.0
+      },
+      "success_without_loss_over": {
+        "0.5": 1.0,
+        "1": 1.0,
+        "1.5": 1.0
+      }
+    }
+  }
+}
