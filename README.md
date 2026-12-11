@@ -40,6 +40,8 @@ OBJECTS=all SEED=44 RUN_NAME=dqnet_multi30_s44 bash DQ_high-level/train_teacher_
 多物体录像（每次录一种物体，--object_name 必须是该 run 训练过的物体）
 bash DQ_high-level/play_teacher_sgs_ekf.sh --run_dir DQ_high-level/DQ_teacher/d1-piper-pick-multi-ekf/esra_full_6d_multi30_s44 --task-mode saved --object_name mug --checkpoint latest --episodes 3 --seed 44 --device cuda:0
 
+
+
 **[Project Page](https://kolakivy.github.io/DQ/)** | **[arXiv](https://arxiv.org/abs/2508.08328)**
 
 **[Qiwei Liang](https://kolakivy.github.io/)**,Boyang Cai,Rongyi He, Hui Li, Tao Teng, [Haihan Duan](https://duanhaihan.github.io/), Changxin Huang, **[Runhao Zeng](https://zengrunhao.com/)***

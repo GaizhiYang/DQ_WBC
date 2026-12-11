@@ -1,0 +1,413 @@
+"""CPU checks for eval_level03_multi.py (deterministic per-object Level03 evaluation).
+
+Most tests need neither Isaac Gym nor torch: outcome classification, the wave
+plan, the tilt measure, the aggregates and the --dry-run command line. The
+scripted fake-environment test of the evaluation loop needs torch and is
+skipped without it.
+"""
+
+import contextlib
+import csv
+import importlib.util
+import io
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import types
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+import numpy as np
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import eval_level03_multi as E  # noqa: E402
+
+FLAGS = dict(success=False, hard_failure=False, timeout=False, chassis_collision=False,
+             object_fell=False, robot_fell=False, ever_lifted=False, tipped=False)
+SAVED_RUN = ROOT / "DQ_teacher/d1-piper-pick-multi-ekf/esra_6d_nosup_multi30_s44"
+
+
+def outcome(**flags):
+    return E.classify_outcome(**dict(FLAGS, **flags))
+
+
+def quaternion(axis, angle):
+    """xyzw rotation by angle about axis."""
+    axis = np.asarray(axis, dtype=float)
+    axis = axis / np.linalg.norm(axis)
+    return np.concatenate((axis * math.sin(angle / 2), [math.cos(angle / 2)]))
+
+
+def multiply(a, b):
+    """Hamilton product a * b of xyzw quaternions (apply b, then a)."""
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return np.array([aw * bx + ax * bw + ay * bz - az * by,
+                     aw * by - ax * bz + ay * bw + az * bx,
+                     aw * bz + ax * by - ay * bx + az * bw,
+                     aw * bw - ax * bx - ay * by - az * bz])
+
+
+def episode(obj, success, outcome_name, seconds=1., closure=None, **extra):
+    row = {key: None for key in E.RECORD_FIELDS}
+    row.update(object=obj, success=success, outcome=outcome_name, seconds=seconds, ever_lifted=success,
+               tipped_before_lift=False, chassis_collision=outcome_name == "chassis_collision",
+               closure_found=closure is not None, closure_rel_speed_mps=closure,
+               closure_rel_speed_xy_mps=closure, closure_object_speed_mps=None if closure is None else .3,
+               closure_distance_m=None if closure is None else .1, min_ee_object_distance_m=.05,
+               base_path_ratio=1.2)
+    row.update(extra)
+    return row
+
+
+class OutcomeTests(unittest.TestCase):
+    def test_success_wins(self):
+        self.assertEqual(outcome(success=True, timeout=True, ever_lifted=True), "success")
+
+    def test_hard_failures_follow_the_env_priority(self):
+        self.assertEqual(outcome(hard_failure=True, chassis_collision=True, object_fell=True), "chassis_collision")
+        self.assertEqual(outcome(chassis_collision=True), "chassis_collision")
+        self.assertEqual(outcome(hard_failure=True, object_fell=True, robot_fell=True), "object_fell")
+        self.assertEqual(outcome(hard_failure=True, robot_fell=True), "robot_fell")
+        self.assertEqual(outcome(hard_failure=True), "arm_tracking_fail")
+        self.assertEqual(outcome(hard_failure=True, timeout=True, ever_lifted=True), "arm_tracking_fail")
+
+    def test_timeouts(self):
+        self.assertEqual(outcome(timeout=True, ever_lifted=True, tipped=True), "timeout_dropped")
+        self.assertEqual(outcome(timeout=True, tipped=True), "timeout_knocked_over")
+        self.assertEqual(outcome(timeout=True), "timeout_no_grasp")
+        self.assertEqual(outcome(), "other")
+        self.assertTrue(all(name in E.OUTCOMES for name in (
+            "success", "chassis_collision", "object_fell", "robot_fell", "arm_tracking_fail",
+            "timeout_dropped", "timeout_knocked_over", "timeout_no_grasp", "other")))
+
+
+class PlanTests(unittest.TestCase):
+    def test_waves_cover_the_episodes_exactly(self):
+        self.assertEqual(E.wave_plan(30, 34, 100), [34, 34, 32])
+        self.assertEqual(E.wave_plan(3, 2, 5), [2, 2, 1])
+        self.assertEqual(E.wave_plan(1, 50, 50), [50])
+        for arguments in ((0, 1, 1), (1, 0, 1), (1, 1, 0)):
+            with self.assertRaises(ValueError):
+                E.wave_plan(*arguments)
+
+    def test_environment_slots_balance_the_objects(self):
+        # Environment i holds object i % N in slot i // N; a wave uses slots below its count.
+        objects, plan = 3, E.wave_plan(3, 2, 5)
+        active = [[i for i in range(objects * 2) if i // objects < slots] for slots in plan]
+        self.assertEqual(active, [[0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5], [0, 1, 2]])
+        per_object = [sum(i % objects == o for wave in active for i in wave) for o in range(objects)]
+        self.assertEqual(per_object, [5, 5, 5])
+
+
+class TiltTests(unittest.TestCase):
+    def test_tilt_from_rest(self):
+        identity = np.array([0., 0., 0., 1.])
+        for axis, angle, expected in (((0, 0, 1), 1.3, 1.), ((1, 0, 0), math.pi / 2, 0.),
+                                      ((0, 1, 0), math.pi / 3, .5), ((1, 0, 0), math.pi, -1.)):
+            self.assertAlmostEqual(float(E.tilt_cosine(quaternion(axis, angle), identity)), expected, places=6)
+
+    def test_table_yaw_is_not_tilt_for_objects_resting_on_a_side(self):
+        rest = quaternion((1, 0, 0), math.pi / 2)  # e.g. sugar_box, turned 90 deg about x
+        turned = multiply(quaternion((0, 0, 1), .7), rest)  # the table yaws by 0.7 rad
+        self.assertAlmostEqual(float(E.tilt_cosine(turned, rest)), 1., places=6)
+        tipped = multiply(quaternion((0, 1, 0), .5), turned)  # then tips by 0.5 rad
+        self.assertAlmostEqual(float(E.tilt_cosine(tipped, rest)), math.cos(.5), places=6)
+
+    def test_batched_arrays(self):
+        rest = np.tile([0., 0., 0., 1.], (2, 1))
+        now = np.stack((quaternion((1, 0, 0), math.pi / 2), quaternion((0, 0, 1), 2.)))
+        np.testing.assert_allclose(E.tilt_cosine(now, rest), [0., 1.], atol=1e-9)
+
+
+class SummaryTests(unittest.TestCase):
+    def test_wilson_interval(self):
+        low, high = E.wilson_interval(5, 10)
+        self.assertAlmostEqual(low, .2366, places=3)
+        self.assertAlmostEqual(high, .7634, places=3)
+        self.assertAlmostEqual(E.wilson_interval(0, 10)[0], 0.)
+        self.assertAlmostEqual(E.wilson_interval(10, 10)[1], 1.)
+        self.assertEqual(E.wilson_interval(0, 0), (None, None))
+
+    def test_per_object_and_overall(self):
+        rows = [episode("mug", True, "success", 2., closure=.1),
+                episode("mug", True, "success", 4., closure=.3),
+                episode("mug", False, "timeout_knocked_over", 5., closure=.9, tipped_before_lift=True),
+                episode("pitcher", False, "timeout_no_grasp", 5.),
+                episode("pitcher", False, "chassis_collision", 3.)]
+        summary = E.summarize(rows, ["mug", "pitcher"])
+        mug, pitcher, overall = summary["per_object"]["mug"], summary["per_object"]["pitcher"], summary["overall"]
+        self.assertEqual((mug["episodes"], mug["successes"]), (3, 2))
+        self.assertAlmostEqual(mug["success_rate"], 2 / 3)
+        self.assertAlmostEqual(mug["success_time_mean_s"], 3.)
+        self.assertAlmostEqual(mug["tipped_before_lift_rate"], 1 / 3)
+        self.assertAlmostEqual(mug["closure_rel_speed_median_success_mps"], .2)
+        self.assertAlmostEqual(mug["closure_rel_speed_median_failure_mps"], .9)
+        self.assertEqual(pitcher["success_rate"], 0.)
+        self.assertIsNone(pitcher["closure_rel_speed_median_mps"])
+        self.assertAlmostEqual(pitcher["outcome_fractions"]["chassis_collision"], .5)
+        self.assertAlmostEqual(pitcher["chassis_collision_rate"], .5)
+        self.assertAlmostEqual(sum(overall["outcome_fractions"].values()), 1.)
+        self.assertAlmostEqual(overall["success_rate"], .4)
+        self.assertAlmostEqual(overall["macro_success_rate"], 1 / 3)
+        self.assertEqual(overall["objects_below_0_8"], ["mug", "pitcher"])
+        table = E.format_table(summary)
+        self.assertIn("OVERALL", table)
+        self.assertLess(table.index("pitcher"), table.index("mug"))
+
+    def test_outputs(self):
+        rows = [episode("mug", True, "success", 2., closure=.1), episode("mug", False, "timeout_no_grasp")]
+        summary = E.summarize(rows, ["mug"])
+        with tempfile.TemporaryDirectory() as directory:
+            E.write_outputs(directory, {"objects": ["mug"], **summary}, rows)
+            payload = json.loads((Path(directory) / "summary.json").read_text())
+            self.assertEqual(payload["per_object"]["mug"]["episodes"], 2)
+            with (Path(directory) / "episodes.csv").open() as stream:
+                table = list(csv.DictReader(stream))
+            self.assertEqual(tuple(table[0]), E.RECORD_FIELDS)
+            self.assertEqual(table[1]["closure_rel_speed_mps"], "")
+
+
+class CommandLineTests(unittest.TestCase):
+    def make_run(self, root, object_name="all"):
+        run = Path(root) / "group" / "run"
+        (run / "checkpoints").mkdir(parents=True)
+        for name in ("agent_5000.pt", "agent_25000.pt", "best_agent.pt"):
+            (run / "checkpoints" / name).write_bytes(b"")
+        config = {"env": {"D1_bench_task_level": "Level03", "robotProfile": "d1_piper_l",
+                          "asset": {"asset_multi": {name: {"dict_idx": index}
+                                                    for index, name in enumerate(("mug", "pitcher", "bowl"))}}}}
+        # Saved run YAMLs keep the asset order, which is the environment order.
+        (run / "DQ_teacher_d1_piper.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+        (run / "teacher_run.json").write_text(json.dumps({
+            "arguments": {"object_name": object_name}, "config_file": "DQ_teacher_d1_piper.yaml",
+            "planned_timesteps": 120000}))
+        return run.resolve()
+
+    def dry_run(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            E.main([*argv, "--dry-run"])
+        return out.getvalue()
+
+    def test_dry_run_reports_objects_and_waves(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.make_run(root)
+            text = self.dry_run("--run_dir", str(run), "--checkpoint", "25000",
+                                "--envs_per_object", "2", "--episodes_per_object", "5")
+            self.assertIn("checkpoints/agent_25000.pt", text)
+            self.assertIn("Objects (3): mug, pitcher, bowl", text)
+            self.assertIn("Environments: 6 (2 per object); waves: [2, 2, 1]", text)
+            self.assertIn(str(run / "eval" / "level03_agent_25000_seed2026_"), text)
+            # latest is the highest step; --objects keeps the given order.
+            text = self.dry_run("--run_dir", str(run), "--objects", "bowl,mug")
+            self.assertIn("checkpoints/agent_25000.pt", text)
+            self.assertIn("Objects (2): bowl, mug", text)
+
+    def test_saved_objects_and_errors(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.make_run(root, object_name="pitcher")
+            self.assertIn("Objects (1): pitcher", self.dry_run("--run_dir", str(run)))
+            for argv in (["--checkpoint", "999"], ["--objects", "teapot"], ["--episodes_per_object", "0"],
+                         ["--device", "cpu"], ["--tip_deg", "0"]):
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                    E.main(["--run_dir", str(run), *argv, "--dry-run"])
+
+    @unittest.skipUnless((SAVED_RUN / "checkpoints/agent_25000.pt").is_file(), "saved multi-object run not present")
+    def test_saved_multi_object_run(self):
+        text = self.dry_run("--run_dir", "DQ_teacher/d1-piper-pick-multi-ekf/esra_6d_nosup_multi30_s44",
+                            "--checkpoint", "25000")
+        self.assertIn("Objects (30): green_bowl, sugar_box", text)
+        self.assertIn("(d1_piper_l, Level03)", text)
+        self.assertIn("Environments: 1020 (34 per object); waves: [34, 34, 32]", text)
+
+    def test_module_loads_without_torch_or_isaac_gym(self):
+        code = ("import sys; sys.path.insert(0, {!r}); import eval_level03_multi; "
+                "assert 'torch' not in sys.modules and 'isaacgym' not in sys.modules").format(str(ROOT))
+        subprocess.run([sys.executable, "-c", code], check=True, cwd=tempfile.gettempdir())
+
+
+# ------------------------------------------------------- scripted fake environment
+class FakeTask:
+    """Four environments, objects a and b (environment i holds object i % 2).
+
+    Scripts by environment, in steps of 0.16 s:
+      0 (a): drives 0.25 m per step, closes 0.15 m from the object at step 2,
+             lifts at step 3 and succeeds at step 4;
+      1 (b): the object tips 90 deg at step 2; times out at step 5;
+      2 (a): the chassis touches the table at step 3;
+      3 (b): the object drops below the table top at step 2.
+    """
+
+    def __init__(self, torch):
+        self.torch, n = torch, 4
+        self.num_envs, self.eval, self.sgs_enabled = n, True, False
+        self.obj_list, self.max_episode_length, self.hold_steps = ["a", "b"], 5, 2
+        self.control_freq_low, self.dt, self.table_level, self.gripper_idx = 8, .02, "Level03", 1
+        self._cube_root_states = torch.zeros(n, 13)
+        self._robot_root_states = torch.zeros(n, 13)
+        self._rigid_body_vel = torch.zeros(n, 2, 3)
+        self.table_heights = torch.full((n,), .5)
+        self.reset_buf = torch.ones(n, dtype=torch.long)
+        self.progress_buf = torch.zeros(n, dtype=torch.long)
+        self.lifted_object = torch.zeros(n, dtype=torch.bool)
+        self.episode_success = torch.zeros(n, dtype=torch.bool)
+        self._terminate_buf = torch.zeros(n, dtype=torch.bool)
+        self.timeout_buf = torch.zeros(n, dtype=torch.bool)
+        self.table_chassis_collision = torch.zeros(n, dtype=torch.bool)
+        self.curr_dist = torch.ones(n)
+        self.actions = torch.zeros(n, 9)
+        self.resets = 0
+
+    def reset(self):
+        ids = self.reset_buf.bool()
+        self.resets += 1
+        self._cube_root_states[ids] = 0.
+        self._cube_root_states[ids, 2], self._cube_root_states[ids, 6] = .55, 1.
+        self._robot_root_states[ids] = 0.
+        self._robot_root_states[ids, 0], self._robot_root_states[ids, 2], self._robot_root_states[ids, 6] = -2., .45, 1.
+        self._rigid_body_vel[ids] = 0.
+        for buffer in (self.lifted_object, self.episode_success, self._terminate_buf, self.timeout_buf,
+                       self.table_chassis_collision):
+            buffer[ids] = False
+        self.progress_buf[ids] = 0
+        self.curr_dist[ids] = 1.
+        self.reset_buf[ids] = 0
+
+    def step(self, actions):
+        torch = self.torch
+        self.progress_buf += 1
+        k = [int(value) for value in self.progress_buf]
+        self.actions = actions.clone()
+        self._robot_root_states[0, 0] += .25
+        self.curr_dist[0] = {1: .6, 2: .15}.get(k[0], .05)
+        if k[0] >= 2:
+            self.actions[0, 6] = -1.
+        if k[0] == 2:
+            self._rigid_body_vel[0, self.gripper_idx] = torch.tensor([.3, 0., 0.])
+            self._cube_root_states[0, 7:10] = torch.tensor([.1, 0., 0.])
+        if k[0] >= 3:
+            self.lifted_object[0] = True
+        if k[0] == 4:
+            self.episode_success[0] = True
+        if k[1] == 2:
+            half = math.sqrt(.5)
+            self._cube_root_states[1, 3:7] = torch.tensor([half, 0., 0., half])
+        if k[2] == 3:
+            self.table_chassis_collision[2] = self._terminate_buf[2] = True
+        if k[3] == 2:
+            self._cube_root_states[3, 2] = .3
+            self._terminate_buf[3] = True
+        self.timeout_buf[:] = ((self.progress_buf >= self.max_episode_length)
+                               & ~self.episode_success & ~self._terminate_buf)
+        self.reset_buf[:] = (self.timeout_buf | self._terminate_buf | self.episode_success).long()
+
+
+class FakeWrapper:
+    def __init__(self, task):
+        self._env, self.num_envs = task, task.num_envs
+
+    def reset(self):
+        self._env.reset()
+        return self._env.torch.zeros(self.num_envs, 3), {}
+
+    def step(self, actions):
+        self._env.step(actions)
+        done = self._env.reset_buf.clone().view(-1, 1)
+        torch = self._env.torch
+        return torch.zeros(self.num_envs, 3), torch.zeros(self.num_envs, 1), done, torch.zeros_like(done), {}
+
+
+@unittest.skipUnless(importlib.util.find_spec("torch"), "the evaluation loop needs torch")
+class EvaluationLoopTests(unittest.TestCase):
+    def test_scripted_episodes(self):
+        import torch
+
+        def euler_from_quat(q):
+            x, y, z, w = q.unbind(-1)
+            roll = torch.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
+            pitch = torch.asin((2 * (w * y - z * x)).clamp(-1, 1))
+            yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+            return roll, pitch, yaw
+
+        torch_utils = types.ModuleType("isaacgym.torch_utils")
+        torch_utils.euler_from_quat = euler_from_quat
+        isaacgym = types.ModuleType("isaacgym")
+        isaacgym.torch_utils = torch_utils
+
+        class Scaler:
+            def __init__(self):
+                self.mean, self.evaluated = torch.zeros(3), False
+
+            def eval(self):
+                self.evaluated = True
+
+            def state_dict(self):
+                return {"mean": self.mean}
+
+        class Agent:
+            def __init__(self):
+                self.policy, self._state_preprocessor, self.modes = SimpleNamespace(deterministic=False), Scaler(), []
+
+            def set_mode(self, mode):
+                self.modes.append(mode)
+
+            def act(self, states, timestep, timesteps):
+                return torch.zeros(states.shape[0], 9), None, {}
+
+        task, agent = FakeTask(torch), Agent()
+        trainer = SimpleNamespace(env=FakeWrapper(task), agents=agent, timesteps=100)
+        args = SimpleNamespace(seed=7, envs_per_object=2, episodes_per_object=3, tip_deg=45., closure_radius=.2)
+        plan = E.wave_plan(2, 2, 3)
+        with mock.patch.dict(sys.modules, {"isaacgym": isaacgym, "isaacgym.torch_utils": torch_utils}):
+            records, facts = E.evaluate(trainer, ["a", "b"], plan, args)
+
+        self.assertEqual(plan, [2, 1])
+        self.assertEqual(task.resets, 2)
+        self.assertTrue(agent.policy.deterministic and agent._state_preprocessor.evaluated)
+        self.assertEqual(agent.modes, ["eval"])
+        self.assertEqual(facts["waves"], 2)
+        self.assertEqual(facts["num_envs"], 4)
+        by_env = {(r["wave"], r["env_id"]): r for r in records}
+        self.assertEqual(sorted(by_env), [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (1, 1)])
+        self.assertEqual({key: r["outcome"] for key, r in by_env.items()},
+                         {(0, 0): "success", (0, 1): "timeout_knocked_over", (0, 2): "chassis_collision",
+                          (0, 3): "object_fell", (1, 0): "success", (1, 1): "timeout_knocked_over"})
+        success = by_env[(0, 0)]
+        self.assertEqual((success["object"], success["slot"], success["steps"]), ("a", 0, 4))
+        self.assertAlmostEqual(success["seconds"], .64)
+        self.assertAlmostEqual(success["first_lift_s"], .48)
+        self.assertTrue(success["closure_found"])
+        self.assertAlmostEqual(success["closure_s"], .32)
+        self.assertAlmostEqual(success["closure_rel_speed_mps"], .2, places=6)
+        self.assertAlmostEqual(success["closure_rel_speed_xy_mps"], .2, places=6)
+        self.assertAlmostEqual(success["closure_object_speed_mps"], .1, places=6)
+        self.assertAlmostEqual(success["closure_distance_m"], .15, places=6)
+        self.assertAlmostEqual(success["base_path_m"], 1., places=6)
+        self.assertAlmostEqual(success["base_path_ratio"], 1., places=6)
+        self.assertAlmostEqual(success["max_tilt_deg_before_lift"], 0., places=4)
+        knocked = by_env[(0, 1)]
+        self.assertEqual((knocked["object"], knocked["steps"]), ("b", 5))
+        self.assertAlmostEqual(knocked["max_tilt_deg_before_lift"], 90., places=3)
+        self.assertTrue(knocked["tipped_before_lift"] and knocked["timeout"])
+        self.assertFalse(knocked["closure_found"])
+        self.assertIsNone(knocked["closure_rel_speed_mps"])
+        self.assertIsNone(knocked["first_lift_s"])
+        self.assertIsNone(knocked["base_path_ratio"])  # the base did not move
+        self.assertTrue(by_env[(0, 2)]["chassis_collision"])
+        self.assertTrue(by_env[(0, 3)]["object_fell"] and by_env[(0, 3)]["hard_failure"])
+        summary = E.summarize(records, ["a", "b"])
+        self.assertAlmostEqual(summary["per_object"]["a"]["success_rate"], 2 / 3)
+        self.assertEqual(summary["per_object"]["b"]["success_rate"], 0.)
+
+
+if __name__ == "__main__":
+    unittest.main()
