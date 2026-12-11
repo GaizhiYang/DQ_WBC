@@ -1,0 +1,910 @@
+{
+  "run_dir": "/home/hehui/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-multi-dqnet/dqnet_multi30_s44_1207_21",
+  "checkpoint": "/home/hehui/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-multi-dqnet/dqnet_multi30_s44_1207_21/checkpoints/agent_25000.pt",
+  "checkpoint_step": 25000,
+  "objects": [
+    "green_bowl",
+    "sugar_box",
+    "potato_chip_1",
+    "plastic_peach",
+    "plastic_banana",
+    "green_cup",
+    "magic_clean",
+    "power_drill",
+    "soap_dish",
+    "yellow_bowl",
+    "pitcher",
+    "blue_tea_box",
+    "mug",
+    "lipton_tea",
+    "plastic_lemon",
+    "plastic_apple",
+    "plate_holder",
+    "book_holder_3",
+    "blue_moon",
+    "plastic_orange",
+    "pink_tea_box",
+    "bleach_cleanser",
+    "phillips_screwdriver",
+    "doraemon_bowl",
+    "orange_cup",
+    "blue_cup",
+    "cleanser",
+    "bowl",
+    "clear_box",
+    "suger_1"
+  ],
+  "settings": {
+    "seed": 2026,
+    "episodes_per_object": 100,
+    "envs_per_object": 34,
+    "wave_seed": "seed + wave_index",
+    "tip_deg": 45.0,
+    "closure_radius_m": 0.2,
+    "min_net_displacement_m": 0.2,
+    "device": "cuda:0"
+  },
+  "environment": {
+    "num_envs": 1020,
+    "waves": 3,
+    "control_steps": 300,
+    "max_episode_length": 100,
+    "hold_steps": 10,
+    "task_level": "Level03",
+    "deterministic_policy": true,
+    "scalers_unchanged": true
+  },
+  "overall": {
+    "episodes": 3000,
+    "successes": 2705,
+    "success_rate": 0.9016666666666666,
+    "success_rate_ci95": [
+      0.8904922472382596,
+      0.9118137442857285
+    ],
+    "outcome_fractions": {
+      "success": 0.9016666666666666,
+      "object_fell": 0.09166666666666666,
+      "arm_tracking_fail": 0.0013333333333333333,
+      "timeout_dropped": 0.0013333333333333333,
+      "timeout_knocked_over": 0.003,
+      "timeout_no_grasp": 0.001
+    },
+    "success_time_mean_s": 5.0023584833826575,
+    "success_time_median_s": 4.579999897629023,
+    "ever_lifted_rate": 0.9253333333333333,
+    "tipped_before_lift_rate": 0.4083333333333333,
+    "chassis_collision_rate": 0.0,
+    "closure_rate": 0.9926666666666667,
+    "closure_rel_speed_median_mps": 0.11222851648926735,
+    "closure_rel_speed_median_success_mps": 0.10597940534353256,
+    "closure_rel_speed_median_failure_mps": 0.174092099070549,
+    "closure_rel_speed_xy_median_mps": 0.08804051205515862,
+    "closure_object_speed_median_mps": 0.4279307872056961,
+    "closure_distance_median_m": 0.05268704146146774,
+    "min_ee_object_distance_median_failure_m": 0.07757696509361267,
+    "base_path_ratio_median": 3.090407602965861,
+    "macro_success_rate": 0.9016666666666667,
+    "objects_below_0_8": [
+      "book_holder_3",
+      "lipton_tea",
+      "pitcher",
+      "power_drill",
+      "sugar_box"
+    ]
+  },
+  "per_object": {
+    "green_bowl": {
+      "episodes": 100,
+      "successes": 99,
+      "success_rate": 0.99,
+      "success_rate_ci95": [
+        0.9455138038212946,
+        0.9982325679358593
+      ],
+      "outcome_fractions": {
+        "success": 0.99,
+        "object_fell": 0.01
+      },
+      "success_time_mean_s": 4.806666559229295,
+      "success_time_median_s": 4.419999901205301,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.96,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.19132710248231888,
+      "closure_rel_speed_median_success_mps": 0.19203773140907288,
+      "closure_rel_speed_median_failure_mps": 0.1710994988679886,
+      "closure_rel_speed_xy_median_mps": 0.1455226019024849,
+      "closure_object_speed_median_mps": 0.41504161059856415,
+      "closure_distance_median_m": 0.052265459671616554,
+      "min_ee_object_distance_median_failure_m": 0.05037528648972511,
+      "base_path_ratio_median": 3.385362376474884
+    },
+    "sugar_box": {
+      "episodes": 100,
+      "successes": 67,
+      "success_rate": 0.67,
+      "success_rate_ci95": [
+        0.5730534379509052,
+        0.7543687726587197
+      ],
+      "outcome_fractions": {
+        "success": 0.67,
+        "object_fell": 0.3,
+        "arm_tracking_fail": 0.01,
+        "timeout_knocked_over": 0.02
+      },
+      "success_time_mean_s": 5.059402871988158,
+      "success_time_median_s": 4.579999897629023,
+      "ever_lifted_rate": 0.69,
+      "tipped_before_lift_rate": 0.35,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 0.98,
+      "closure_rel_speed_median_mps": 0.15201818943023682,
+      "closure_rel_speed_median_success_mps": 0.1330135613679886,
+      "closure_rel_speed_median_failure_mps": 0.174092099070549,
+      "closure_rel_speed_xy_median_mps": 0.11856361851096153,
+      "closure_object_speed_median_mps": 0.41243574023246765,
+      "closure_distance_median_m": 0.07780103385448456,
+      "min_ee_object_distance_median_failure_m": 0.07957636564970016,
+      "base_path_ratio_median": 2.5712740590800567
+    },
+    "potato_chip_1": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 5.022999887727201,
+      "success_time_median_s": 4.719999894499779,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.03,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.07052245736122131,
+      "closure_rel_speed_median_success_mps": 0.07052245736122131,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.0693468451499939,
+      "closure_object_speed_median_mps": 0.4419728219509125,
+      "closure_distance_median_m": 0.059355368837714195,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 3.5250822245723707
+    },
+    "plastic_peach": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.6045998970791695,
+      "success_time_median_s": 4.359999902546406,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.25,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.11996397003531456,
+      "closure_rel_speed_median_success_mps": 0.11996397003531456,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.10310730338096619,
+      "closure_object_speed_median_mps": 0.42012760043144226,
+      "closure_distance_median_m": 0.038887688890099525,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 3.220351595465878
+    },
+    "plastic_banana": {
+      "episodes": 100,
+      "successes": 86,
+      "success_rate": 0.86,
+      "success_rate_ci95": [
+        0.7786281178903616,
+        0.9147365634006086
+      ],
+      "outcome_fractions": {
+        "success": 0.86,
+        "object_fell": 0.13,
+        "timeout_knocked_over": 0.01
+      },
+      "success_time_mean_s": 5.206511511532373,
+      "success_time_median_s": 4.549999898299575,
+      "ever_lifted_rate": 0.86,
+      "tipped_before_lift_rate": 0.74,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 0.99,
+      "closure_rel_speed_median_mps": 0.22997698187828064,
+      "closure_rel_speed_median_success_mps": 0.2283608689904213,
+      "closure_rel_speed_median_failure_mps": 0.2872782051563263,
+      "closure_rel_speed_xy_median_mps": 0.16663290560245514,
+      "closure_object_speed_median_mps": 0.46310141682624817,
+      "closure_distance_median_m": 0.05047617852687836,
+      "min_ee_object_distance_median_failure_m": 0.037698810920119286,
+      "base_path_ratio_median": 2.888339057714054
+    },
+    "green_cup": {
+      "episodes": 100,
+      "successes": 97,
+      "success_rate": 0.97,
+      "success_rate_ci95": [
+        0.9154806357094724,
+        0.9897454759759611
+      ],
+      "outcome_fractions": {
+        "success": 0.97,
+        "object_fell": 0.03
+      },
+      "success_time_mean_s": 4.849072056563244,
+      "success_time_median_s": 4.579999897629023,
+      "ever_lifted_rate": 0.98,
+      "tipped_before_lift_rate": 0.07,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.07655950635671616,
+      "closure_rel_speed_median_success_mps": 0.07630255073308945,
+      "closure_rel_speed_median_failure_mps": 0.17459191381931305,
+      "closure_rel_speed_xy_median_mps": 0.06559516489505768,
+      "closure_object_speed_median_mps": 0.3535211384296417,
+      "closure_distance_median_m": 0.03538169153034687,
+      "min_ee_object_distance_median_failure_m": 0.04146474599838257,
+      "base_path_ratio_median": 3.159816851009596
+    },
+    "magic_clean": {
+      "episodes": 100,
+      "successes": 85,
+      "success_rate": 0.85,
+      "success_rate_ci95": [
+        0.7671644040916763,
+        0.9069401471634337
+      ],
+      "outcome_fractions": {
+        "success": 0.85,
+        "object_fell": 0.15
+      },
+      "success_time_mean_s": 4.977646947564447,
+      "success_time_median_s": 4.719999894499779,
+      "ever_lifted_rate": 0.85,
+      "tipped_before_lift_rate": 0.18,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 0.87,
+      "closure_rel_speed_median_mps": 0.06554297357797623,
+      "closure_rel_speed_median_success_mps": 0.06554297357797623,
+      "closure_rel_speed_median_failure_mps": 0.8733545802533627,
+      "closure_rel_speed_xy_median_mps": 0.06078115105628967,
+      "closure_object_speed_median_mps": 0.4437640905380249,
+      "closure_distance_median_m": 0.09974716603755951,
+      "min_ee_object_distance_median_failure_m": 0.5790569186210632,
+      "base_path_ratio_median": 2.8311193941715302
+    },
+    "power_drill": {
+      "episodes": 100,
+      "successes": 58,
+      "success_rate": 0.58,
+      "success_rate_ci95": [
+        0.4820648670304296,
+        0.6720161732564526
+      ],
+      "outcome_fractions": {
+        "success": 0.58,
+        "object_fell": 0.41,
+        "arm_tracking_fail": 0.01
+      },
+      "success_time_mean_s": 5.242068848347869,
+      "success_time_median_s": 5.039999887347221,
+      "ever_lifted_rate": 0.62,
+      "tipped_before_lift_rate": 0.69,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.1757068708539009,
+      "closure_rel_speed_median_success_mps": 0.1628926694393158,
+      "closure_rel_speed_median_failure_mps": 0.22729165852069855,
+      "closure_rel_speed_xy_median_mps": 0.1234520860016346,
+      "closure_object_speed_median_mps": 0.4216228723526001,
+      "closure_distance_median_m": 0.046092040836811066,
+      "min_ee_object_distance_median_failure_m": 0.04882068745791912,
+      "base_path_ratio_median": 2.2516607263041934
+    },
+    "soap_dish": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.926599889881909,
+      "success_time_median_s": 4.579999897629023,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.84,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.17482980340719223,
+      "closure_rel_speed_median_success_mps": 0.17482980340719223,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.14089947938919067,
+      "closure_object_speed_median_mps": 0.4283476173877716,
+      "closure_distance_median_m": 0.05394391342997551,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 3.1958628738716865
+    },
+    "yellow_bowl": {
+      "episodes": 100,
+      "successes": 98,
+      "success_rate": 0.98,
+      "success_rate_ci95": [
+        0.929988209271456,
+        0.9944980324498376
+      ],
+      "outcome_fractions": {
+        "success": 0.98,
+        "object_fell": 0.02
+      },
+      "success_time_mean_s": 4.881224380692049,
+      "success_time_median_s": 4.579999897629023,
+      "ever_lifted_rate": 0.99,
+      "tipped_before_lift_rate": 0.96,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.17616212368011475,
+      "closure_rel_speed_median_success_mps": 0.17161674797534943,
+      "closure_rel_speed_median_failure_mps": 0.5735471695661545,
+      "closure_rel_speed_xy_median_mps": 0.12450691685080528,
+      "closure_object_speed_median_mps": 0.4905838072299957,
+      "closure_distance_median_m": 0.0487787090241909,
+      "min_ee_object_distance_median_failure_m": 0.05250362120568752,
+      "base_path_ratio_median": 3.215084190794962
+    },
+    "pitcher": {
+      "episodes": 100,
+      "successes": 47,
+      "success_rate": 0.47,
+      "success_rate_ci95": [
+        0.3751081795934127,
+        0.5671114302990063
+      ],
+      "outcome_fractions": {
+        "success": 0.47,
+        "object_fell": 0.48,
+        "arm_tracking_fail": 0.01,
+        "timeout_knocked_over": 0.01,
+        "timeout_no_grasp": 0.03
+      },
+      "success_time_mean_s": 5.999148802078785,
+      "success_time_median_s": 5.0599998869001865,
+      "ever_lifted_rate": 0.81,
+      "tipped_before_lift_rate": 0.17,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 0.99,
+      "closure_rel_speed_median_mps": 0.07990307360887527,
+      "closure_rel_speed_median_success_mps": 0.07711341232061386,
+      "closure_rel_speed_median_failure_mps": 0.08092960715293884,
+      "closure_rel_speed_xy_median_mps": 0.06872600317001343,
+      "closure_object_speed_median_mps": 0.43558964133262634,
+      "closure_distance_median_m": 0.116670623421669,
+      "min_ee_object_distance_median_failure_m": 0.10965956002473831,
+      "base_path_ratio_median": 2.414492620661497
+    },
+    "blue_tea_box": {
+      "episodes": 100,
+      "successes": 98,
+      "success_rate": 0.98,
+      "success_rate_ci95": [
+        0.929988209271456,
+        0.9944980324498376
+      ],
+      "outcome_fractions": {
+        "success": 0.98,
+        "object_fell": 0.02
+      },
+      "success_time_mean_s": 5.071632539701401,
+      "success_time_median_s": 4.6299998965114355,
+      "ever_lifted_rate": 0.98,
+      "tipped_before_lift_rate": 0.05,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.03816606663167477,
+      "closure_rel_speed_median_success_mps": 0.037937916815280914,
+      "closure_rel_speed_median_failure_mps": 0.14872678369283676,
+      "closure_rel_speed_xy_median_mps": 0.03409360162913799,
+      "closure_object_speed_median_mps": 0.3553469032049179,
+      "closure_distance_median_m": 0.017227805219590664,
+      "min_ee_object_distance_median_failure_m": 0.06069199554622173,
+      "base_path_ratio_median": 3.1920267810380327
+    },
+    "mug": {
+      "episodes": 100,
+      "successes": 95,
+      "success_rate": 0.95,
+      "success_rate_ci95": [
+        0.8882495307680808,
+        0.9784563208456319
+      ],
+      "outcome_fractions": {
+        "success": 0.95,
+        "object_fell": 0.05
+      },
+      "success_time_mean_s": 5.075368307609307,
+      "success_time_median_s": 4.739999894052744,
+      "ever_lifted_rate": 0.95,
+      "tipped_before_lift_rate": 0.12,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.062096428126096725,
+      "closure_rel_speed_median_success_mps": 0.061471834778785706,
+      "closure_rel_speed_median_failure_mps": 0.7488817572593689,
+      "closure_rel_speed_xy_median_mps": 0.057628704234957695,
+      "closure_object_speed_median_mps": 0.3871967941522598,
+      "closure_distance_median_m": 0.03638617508113384,
+      "min_ee_object_distance_median_failure_m": 0.06431002169847488,
+      "base_path_ratio_median": 3.0971074745280314
+    },
+    "lipton_tea": {
+      "episodes": 100,
+      "successes": 56,
+      "success_rate": 0.56,
+      "success_rate_ci95": [
+        0.4622810465167699,
+        0.6532797336983921
+      ],
+      "outcome_fractions": {
+        "success": 0.56,
+        "object_fell": 0.41,
+        "timeout_dropped": 0.01,
+        "timeout_knocked_over": 0.02
+      },
+      "success_time_mean_s": 5.611071303154209,
+      "success_time_median_s": 4.679999895393848,
+      "ever_lifted_rate": 0.59,
+      "tipped_before_lift_rate": 0.47,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 0.99,
+      "closure_rel_speed_median_mps": 0.13257618248462677,
+      "closure_rel_speed_median_success_mps": 0.1195545457303524,
+      "closure_rel_speed_median_failure_mps": 0.14232924580574036,
+      "closure_rel_speed_xy_median_mps": 0.08425930887460709,
+      "closure_object_speed_median_mps": 0.4018270671367645,
+      "closure_distance_median_m": 0.08108961582183838,
+      "min_ee_object_distance_median_failure_m": 0.07692866772413254,
+      "base_path_ratio_median": 2.3390218717328377
+    },
+    "plastic_lemon": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.721599894464016,
+      "success_time_median_s": 4.419999901205301,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.7,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.13725437223911285,
+      "closure_rel_speed_median_success_mps": 0.13725437223911285,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.11078359559178352,
+      "closure_object_speed_median_mps": 0.42157118022441864,
+      "closure_distance_median_m": 0.04286200366914272,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 3.222877403246557
+    },
+    "plastic_apple": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.723599894419312,
+      "success_time_median_s": 4.549999898299575,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.12,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.046675754711031914,
+      "closure_rel_speed_median_success_mps": 0.046675754711031914,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.03799371421337128,
+      "closure_object_speed_median_mps": 0.40512989461421967,
+      "closure_distance_median_m": 0.03772095404565334,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 3.301676592736053
+    },
+    "plate_holder": {
+      "episodes": 100,
+      "successes": 91,
+      "success_rate": 0.91,
+      "success_rate_ci95": [
+        0.837737871472837,
+        0.9519274599974348
+      ],
+      "outcome_fractions": {
+        "success": 0.91,
+        "object_fell": 0.09
+      },
+      "success_time_mean_s": 5.354285594608102,
+      "success_time_median_s": 4.519999898970127,
+      "ever_lifted_rate": 0.97,
+      "tipped_before_lift_rate": 0.41,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.23685979843139648,
+      "closure_rel_speed_median_success_mps": 0.23836734890937805,
+      "closure_rel_speed_median_failure_mps": 0.23204106092453003,
+      "closure_rel_speed_xy_median_mps": 0.18796300888061523,
+      "closure_object_speed_median_mps": 0.4418889731168747,
+      "closure_distance_median_m": 0.09422505274415016,
+      "min_ee_object_distance_median_failure_m": 0.10358648002147675,
+      "base_path_ratio_median": 2.9516237709612096
+    },
+    "book_holder_3": {
+      "episodes": 100,
+      "successes": 77,
+      "success_rate": 0.77,
+      "success_rate_ci95": [
+        0.6784561697712622,
+        0.8415673411969654
+      ],
+      "outcome_fractions": {
+        "success": 0.77,
+        "object_fell": 0.2,
+        "timeout_dropped": 0.03
+      },
+      "success_time_mean_s": 6.374025831555391,
+      "success_time_median_s": 5.49999987706542,
+      "ever_lifted_rate": 0.82,
+      "tipped_before_lift_rate": 0.37,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 0.99,
+      "closure_rel_speed_median_mps": 0.17272219061851501,
+      "closure_rel_speed_median_success_mps": 0.16799090802669525,
+      "closure_rel_speed_median_failure_mps": 0.18650346249341965,
+      "closure_rel_speed_xy_median_mps": 0.14058548212051392,
+      "closure_object_speed_median_mps": 0.45437711477279663,
+      "closure_distance_median_m": 0.0651874914765358,
+      "min_ee_object_distance_median_failure_m": 0.05196766555309296,
+      "base_path_ratio_median": 2.3161644606573413
+    },
+    "blue_moon": {
+      "episodes": 100,
+      "successes": 97,
+      "success_rate": 0.97,
+      "success_rate_ci95": [
+        0.9154806357094724,
+        0.9897454759759611
+      ],
+      "outcome_fractions": {
+        "success": 0.97,
+        "object_fell": 0.03
+      },
+      "success_time_mean_s": 4.939175147332789,
+      "success_time_median_s": 4.719999894499779,
+      "ever_lifted_rate": 0.97,
+      "tipped_before_lift_rate": 0.06,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.06782655417919159,
+      "closure_rel_speed_median_success_mps": 0.06800653040409088,
+      "closure_rel_speed_median_failure_mps": 0.04513835161924362,
+      "closure_rel_speed_xy_median_mps": 0.06436634808778763,
+      "closure_object_speed_median_mps": 0.4035087823867798,
+      "closure_distance_median_m": 0.096098642796278,
+      "min_ee_object_distance_median_failure_m": 0.11240456998348236,
+      "base_path_ratio_median": 3.376016526517393
+    },
+    "plastic_orange": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.444799900650978,
+      "success_time_median_s": 4.279999904334545,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.56,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.10893088579177856,
+      "closure_rel_speed_median_success_mps": 0.10893088579177856,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.07340588793158531,
+      "closure_object_speed_median_mps": 0.4140778183937073,
+      "closure_distance_median_m": 0.0392785407602787,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 2.9464696146982483
+    },
+    "pink_tea_box": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.866999891214073,
+      "success_time_median_s": 4.679999895393848,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.02,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.03899830020964146,
+      "closure_rel_speed_median_success_mps": 0.03899830020964146,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.026476784609258175,
+      "closure_object_speed_median_mps": 0.4079620689153671,
+      "closure_distance_median_m": 0.017238423228263855,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 3.2393259939555725
+    },
+    "bleach_cleanser": {
+      "episodes": 100,
+      "successes": 95,
+      "success_rate": 0.95,
+      "success_rate_ci95": [
+        0.8882495307680808,
+        0.9784563208456319
+      ],
+      "outcome_fractions": {
+        "success": 0.95,
+        "object_fell": 0.05
+      },
+      "success_time_mean_s": 5.11663146458174,
+      "success_time_median_s": 4.859999891370535,
+      "ever_lifted_rate": 0.98,
+      "tipped_before_lift_rate": 0.05,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.07852237299084663,
+      "closure_rel_speed_median_success_mps": 0.07383948564529419,
+      "closure_rel_speed_median_failure_mps": 0.0890960842370987,
+      "closure_rel_speed_xy_median_mps": 0.06999677419662476,
+      "closure_object_speed_median_mps": 0.43024349212646484,
+      "closure_distance_median_m": 0.10010310634970665,
+      "min_ee_object_distance_median_failure_m": 0.1040114164352417,
+      "base_path_ratio_median": 3.3209591504557867
+    },
+    "phillips_screwdriver": {
+      "episodes": 100,
+      "successes": 81,
+      "success_rate": 0.81,
+      "success_rate_ci95": [
+        0.7222115462093562,
+        0.8748524849023126
+      ],
+      "outcome_fractions": {
+        "success": 0.81,
+        "object_fell": 0.15,
+        "arm_tracking_fail": 0.01,
+        "timeout_knocked_over": 0.03
+      },
+      "success_time_mean_s": 5.535061604676791,
+      "success_time_median_s": 4.579999897629023,
+      "ever_lifted_rate": 0.85,
+      "tipped_before_lift_rate": 0.76,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 0.99,
+      "closure_rel_speed_median_mps": 0.1652306765317917,
+      "closure_rel_speed_median_success_mps": 0.15281039476394653,
+      "closure_rel_speed_median_failure_mps": 0.2438274547457695,
+      "closure_rel_speed_xy_median_mps": 0.12538915872573853,
+      "closure_object_speed_median_mps": 0.45477014780044556,
+      "closure_distance_median_m": 0.078903928399086,
+      "min_ee_object_distance_median_failure_m": 0.07213600724935532,
+      "base_path_ratio_median": 2.5081441498542327
+    },
+    "doraemon_bowl": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.726799894347787,
+      "success_time_median_s": 4.419999901205301,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.99,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.17022106051445007,
+      "closure_rel_speed_median_success_mps": 0.17022106051445007,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.14855647087097168,
+      "closure_object_speed_median_mps": 0.4673786163330078,
+      "closure_distance_median_m": 0.04183131642639637,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 3.1209253447011607
+    },
+    "orange_cup": {
+      "episodes": 100,
+      "successes": 96,
+      "success_rate": 0.96,
+      "success_rate_ci95": [
+        0.9016292856411208,
+        0.9843366960084523
+      ],
+      "outcome_fractions": {
+        "success": 0.96,
+        "object_fell": 0.04
+      },
+      "success_time_mean_s": 4.814166559061657,
+      "success_time_median_s": 4.579999897629023,
+      "ever_lifted_rate": 0.97,
+      "tipped_before_lift_rate": 0.17,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 0.98,
+      "closure_rel_speed_median_mps": 0.067474864423275,
+      "closure_rel_speed_median_success_mps": 0.06717822328209877,
+      "closure_rel_speed_median_failure_mps": 0.2497067227959633,
+      "closure_rel_speed_xy_median_mps": 0.06189797632396221,
+      "closure_object_speed_median_mps": 0.37663206458091736,
+      "closure_distance_median_m": 0.03500673733651638,
+      "min_ee_object_distance_median_failure_m": 0.06458570249378681,
+      "base_path_ratio_median": 3.103982524654226
+    },
+    "blue_cup": {
+      "episodes": 100,
+      "successes": 98,
+      "success_rate": 0.98,
+      "success_rate_ci95": [
+        0.929988209271456,
+        0.9944980324498376
+      ],
+      "outcome_fractions": {
+        "success": 0.98,
+        "object_fell": 0.02
+      },
+      "success_time_mean_s": 5.042857030140502,
+      "success_time_median_s": 4.699999894946814,
+      "ever_lifted_rate": 0.98,
+      "tipped_before_lift_rate": 0.14,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.07005102932453156,
+      "closure_rel_speed_median_success_mps": 0.06955977529287338,
+      "closure_rel_speed_median_failure_mps": 0.10830980911850929,
+      "closure_rel_speed_xy_median_mps": 0.0599682554602623,
+      "closure_object_speed_median_mps": 0.41826803982257843,
+      "closure_distance_median_m": 0.03651574067771435,
+      "min_ee_object_distance_median_failure_m": 0.0571504682302475,
+      "base_path_ratio_median": 3.175015892281493
+    },
+    "cleanser": {
+      "episodes": 100,
+      "successes": 98,
+      "success_rate": 0.98,
+      "success_rate_ci95": [
+        0.929988209271456,
+        0.9944980324498376
+      ],
+      "outcome_fractions": {
+        "success": 0.98,
+        "object_fell": 0.02
+      },
+      "success_time_mean_s": 4.910203971881039,
+      "success_time_median_s": 4.679999895393848,
+      "ever_lifted_rate": 0.98,
+      "tipped_before_lift_rate": 0.07,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.05524258501827717,
+      "closure_rel_speed_median_success_mps": 0.05524258501827717,
+      "closure_rel_speed_median_failure_mps": 0.06933262944221497,
+      "closure_rel_speed_xy_median_mps": 0.05392838828265667,
+      "closure_object_speed_median_mps": 0.4172329604625702,
+      "closure_distance_median_m": 0.06105399131774902,
+      "min_ee_object_distance_median_failure_m": 0.06859300471842289,
+      "base_path_ratio_median": 3.117668556755871
+    },
+    "bowl": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.926799889877438,
+      "success_time_median_s": 4.419999901205301,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.99,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.17319993674755096,
+      "closure_rel_speed_median_success_mps": 0.17319993674755096,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.12341456487774849,
+      "closure_object_speed_median_mps": 0.44440773129463196,
+      "closure_distance_median_m": 0.0614781528711319,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 2.9028295040428684
+    },
+    "clear_box": {
+      "episodes": 100,
+      "successes": 86,
+      "success_rate": 0.86,
+      "success_rate_ci95": [
+        0.7786281178903616,
+        0.9147365634006086
+      ],
+      "outcome_fractions": {
+        "success": 0.86,
+        "object_fell": 0.14
+      },
+      "success_time_mean_s": 4.846278961444663,
+      "success_time_median_s": 4.579999897629023,
+      "ever_lifted_rate": 0.92,
+      "tipped_before_lift_rate": 0.96,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.3079506754875183,
+      "closure_rel_speed_median_success_mps": 0.29060135781764984,
+      "closure_rel_speed_median_failure_mps": 0.4645812213420868,
+      "closure_rel_speed_xy_median_mps": 0.17026913166046143,
+      "closure_object_speed_median_mps": 0.5328571796417236,
+      "closure_distance_median_m": 0.07374930381774902,
+      "min_ee_object_distance_median_failure_m": 0.06868699565529823,
+      "base_path_ratio_median": 3.0867558179284624
+    },
+    "suger_1": {
+      "episodes": 100,
+      "successes": 100,
+      "success_rate": 1.0,
+      "success_rate_ci95": [
+        0.9630065017930143,
+        1.0
+      ],
+      "outcome_fractions": {
+        "success": 1.0
+      },
+      "success_time_mean_s": 4.751799893788993,
+      "success_time_median_s": 4.549999898299575,
+      "ever_lifted_rate": 1.0,
+      "tipped_before_lift_rate": 0.0,
+      "chassis_collision_rate": 0.0,
+      "closure_rate": 1.0,
+      "closure_rel_speed_median_mps": 0.023097817786037922,
+      "closure_rel_speed_median_success_mps": 0.023097817786037922,
+      "closure_rel_speed_median_failure_mps": null,
+      "closure_rel_speed_xy_median_mps": 0.019101811572909355,
+      "closure_object_speed_median_mps": 0.44894666969776154,
+      "closure_distance_median_m": 0.016758006997406483,
+      "min_ee_object_distance_median_failure_m": null,
+      "base_path_ratio_median": 3.729448456080284
+    }
+  }
+}
