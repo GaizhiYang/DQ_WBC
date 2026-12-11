@@ -1,13 +1,14 @@
 """Level03 local-XY motion, legacy local-Y replay and simulator-free hooks."""
 
+import math
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
 import torch
 
-from test_sgs_env import TestEnvironment, source_method
-from utils.config import level03_motion_config
+from test_sgs_env import TestEnvironment, quat_from_euler_xyz, source_method
+from utils.config import LEVEL03_PRESETS, level03_motion_config
 from utils.table_motion import RemoteCarMotion
 
 
@@ -497,6 +498,96 @@ class XYMotionTests(unittest.TestCase):
                 self.assertIsNone(motion.x_motion)
                 trajectories.append(torch.stack([motion.step(.02) for _ in range(100)]))
         torch.testing.assert_close(*trajectories, atol=0, rtol=0)
+
+    def test_rolling_start_cruises_at_steady_state_on_both_axes(self):
+        torch.manual_seed(7)
+        motion = make_motion(64, translationAxes="xy", minSpeed=.15, **LEVEL03_PRESETS["hard"]["level03Motion"])
+        motion.start_rolling(torch.arange(64))
+        for axis in (motion, motion.x_motion):
+            driver = axis.driver
+            self.assertTrue(driver.initialized.all().item())
+            self.assertTrue((driver.phase == driver.DRIVE).all().item())
+            # Cruising inside the driving band, in both directions.
+            floor = driver.minimum_throttle * axis.max_speed
+            self.assertTrue((axis.speed.abs() >= floor - 1e-6).all().item())
+            self.assertTrue((axis.speed.abs() <= axis.max_speed + 1e-6).all().item())
+            self.assertTrue((axis.speed > 0).any().item() and (axis.speed < 0).any().item())
+            # Steady state: both filter stages and the driver's input agree (zero acceleration).
+            for name in ("speed_stage", "target_speed"):
+                torch.testing.assert_close(getattr(axis, name), axis.speed, atol=0, rtol=0)
+            for name in ("curvature_stage", "target_curvature"):
+                torch.testing.assert_close(getattr(axis, name), axis.curvature, atol=0, rtol=0)
+            torch.testing.assert_close(driver.input_speed, axis.speed, atol=0, rtol=0)
+            # Clocks part-way through their intervals, no pending command events.
+            self.assertTrue((driver.throttle_time_left > 0).all().item())
+            self.assertTrue((driver.throttle_time_left <= max(driver.throttle_update_time)).all().item())
+            self.assertFalse(driver.command_changed.any().item())
+            self.assertFalse(axis.command_changed.any().item())
+        self.assertGreater(motion.curvature.abs().max().item(), 0.)  # most cars start inside a turn
+        first = motion.velocity()
+        command = motion.step(.005)
+        # The first step continues the cruise (C1 filters): no jump at the start.
+        torch.testing.assert_close(command[:, :2], first[:, :2], atol=.011, rtol=0)
+        torch.testing.assert_close(command[:, 2], first[:, 2], atol=.035, rtol=0)
+
+    def test_rolling_start_changes_only_the_selected_environments(self):
+        motion = make_motion(4, translationAxes="xy", **LEVEL03_PRESETS["hard"]["level03Motion"])
+        for _ in range(50):
+            motion.step(.02)
+        before = state_snapshot(motion)
+        selected = torch.tensor([1, 3])
+        motion.reset(selected)
+        motion.start_rolling(selected)
+        after = state_snapshot(motion)
+        for name, value in before.items():
+            with self.subTest(name=name):
+                torch.testing.assert_close(after[name][[0, 2]], value[[0, 2]], atol=0, rtol=0)
+        self.assertTrue((motion.velocity()[selected, :2].abs() > 0).all().item())
+        manual = make_motion(2)
+        manual.set_manual_targets(.1, 0.)
+        with self.assertRaises(RuntimeError):
+            manual.start_rolling(torch.tensor([0]))
+
+
+class RollingStartHookTests(unittest.TestCase):
+    start_rolling_carrier = source_method("b1z1_pickmulti.py", "B1Z1PickMulti", "_start_rolling_carrier")
+
+    def test_table_and_object_start_with_the_carrier_velocity(self):
+        torch.manual_seed(5)
+        env = SimpleNamespace(
+            level03_motion=make_motion(3, translationAxes="xy", minSpeed=.15,
+                                       **LEVEL03_PRESETS["hard"]["level03Motion"]),
+            table_commands=torch.zeros(3, 6), _table_root_states=torch.zeros(3, 13),
+            _cube_root_states=torch.zeros(3, 13))
+        env.table_commands[:, 4] = .5
+        yaw = torch.tensor([0., math.pi / 2, -2.])
+        env._table_root_states[:, 3:7] = quat_from_euler_xyz(torch.zeros(3), torch.zeros(3), yaw)
+        env._table_root_states[:, :2] = torch.tensor([[1., 2.], [0., 0.], [-1., .5]])
+        env._cube_root_states[:, :2] = env._table_root_states[:, :2] + torch.tensor([[.1, 0.], [0., .2], [0., 0.]])
+        selected = torch.tensor([0, 1])
+        self.start_rolling_carrier(env, selected)
+        local = env.level03_motion.velocity()[selected]
+        torch.testing.assert_close(env.table_commands[selected, :2], local[:, :2], atol=0, rtol=0)
+        torch.testing.assert_close(env.table_commands[selected, 5], local[:, 2], atol=0, rtol=0)
+        self.assertEqual(env.table_commands[:, 4].tolist(), [.5, .5, .5])  # heights untouched
+        # The table's world velocity is the local one turned by its yaw, as in floating_table_control.
+        c, s = torch.cos(yaw[selected]), torch.sin(yaw[selected])
+        world = torch.stack((c * local[:, 0] - s * local[:, 1], s * local[:, 0] + c * local[:, 1]), -1)
+        torch.testing.assert_close(env._table_root_states[selected, 7:9], world, atol=1e-6, rtol=0)
+        self.assertEqual(torch.count_nonzero(env._table_root_states[selected, 9:12]).item(), 0)
+        torch.testing.assert_close(env._table_root_states[selected, 12], local[:, 2], atol=0, rtol=0)
+        # The object moves with the table: v + omega x r.
+        lever = env._cube_root_states[selected, :2] - env._table_root_states[selected, :2]
+        rate = local[:, 2]
+        torch.testing.assert_close(env._cube_root_states[selected, 7], world[:, 0] - rate * lever[:, 1],
+                                   atol=1e-6, rtol=0)
+        torch.testing.assert_close(env._cube_root_states[selected, 8], world[:, 1] + rate * lever[:, 0],
+                                   atol=1e-6, rtol=0)
+        torch.testing.assert_close(env._cube_root_states[selected, 12], rate, atol=0, rtol=0)
+        # Environment 2 was not selected.
+        self.assertEqual(torch.count_nonzero(env._table_root_states[2, 7:13]).item(), 0)
+        self.assertEqual(torch.count_nonzero(env._cube_root_states[2, 7:13]).item(), 0)
+        self.assertEqual(torch.count_nonzero(env.level03_motion.speed[2]).item(), 0)
 
 
 class Level03EnvironmentHookTests(unittest.TestCase):

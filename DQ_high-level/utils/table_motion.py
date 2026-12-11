@@ -92,6 +92,33 @@ class RemoteCarDriver:
         self.steering_time_left[env_ids] = 0.
         self.turn_time_left[env_ids] = 0.
 
+    def start_cruising(self, env_ids):
+        """Selected drivers continue a drive already under way (rolling start).
+
+        A fresh intention in a random direction, as for a new drive, but the
+        throttle and steering goals already equal their cruise and turn
+        references, the input filters have converged to them, and every clock
+        is part-way through its interval, as for a car that has been driving.
+        """
+        if env_ids.numel() == 0:
+            return
+        count = env_ids.numel()
+        direction = torch.where(torch.rand(count, device=self.device) < .5, -1., 1.)
+        self._start_drive(env_ids, direction)
+        self.throttle_goal[env_ids] = self.cruise_throttle[env_ids].clamp(self.minimum_throttle, 1.)
+        self._choose_turn(env_ids)
+        self.steering_goal[env_ids] = self.steering_reference[env_ids]
+        self.phase_time_left[env_ids] *= torch.rand(count, device=self.device)
+        self.turn_time_left[env_ids] *= torch.rand(count, device=self.device)
+        self.throttle_time_left[env_ids] = (self._uniform(env_ids, self.throttle_update_time)
+                                            * torch.rand(count, device=self.device))
+        self.steering_time_left[env_ids] = (self._uniform(env_ids, self.steering_update_time)
+                                            * torch.rand(count, device=self.device))
+        self.input_speed[env_ids] = self.direction[env_ids] * self.throttle_goal[env_ids] * self.max_speed
+        self.input_curvature[env_ids] = self.steering_goal[env_ids] * self.curvature_limit
+        for name in self.event_names:
+            getattr(self, name)[env_ids] = False
+
     def _choose_turn(self, env_ids):
         if env_ids.numel() == 0:
             return
@@ -271,6 +298,31 @@ class RemoteCarMotion:
         self.driver.reset(env_ids)
         if self.x_motion is not None:
             self.x_motion.reset(env_ids)
+
+    def start_rolling(self, env_ids):
+        """After reset(env_ids): those environments start at steady cruise, not at rest.
+
+        The driver resumes a drive already under way (RemoteCarDriver.start_cruising)
+        and both filter stages equal its inputs, so speed and curvature start
+        constant (zero acceleration) and evolve exactly as during any drive.
+        """
+        if not self.driver_enabled:
+            raise RuntimeError("a rolling start needs the driver; manual targets are set explicitly")
+        self.driver.start_cruising(env_ids)
+        for stage, output, target, value in (
+                (self.speed_stage, self.speed, self.target_speed, self.driver.input_speed),
+                (self.curvature_stage, self.curvature, self.target_curvature, self.driver.input_curvature)):
+            stage[env_ids] = value[env_ids]
+            output[env_ids] = value[env_ids]
+            target[env_ids] = value[env_ids]
+        self.command_changed[env_ids] = False
+        if self.x_motion is not None:
+            self.x_motion.start_rolling(env_ids)
+
+    def velocity(self):
+        """(N, 3) local [vx, vy, yaw_rate] of the current filter state, as step() returns it."""
+        x_speed = torch.zeros_like(self.speed) if self.x_motion is None else self.x_motion.speed
+        return torch.stack((x_speed, self.speed, self.speed * self.curvature), dim=-1)
 
     def _manual_target(self, value, limit, name):
         result = torch.as_tensor(value, device=self.device, dtype=torch.float32)

@@ -55,6 +55,8 @@ def validated_bank_motion_config(settings):
         normalized["minSpeed"] = 0.0
     if "translationAxes" not in normalized and "maxSpeed" in normalized:
         normalized["translationAxes"] = "y"
+    # Banks predate the rolling-start option and were all recorded from rest.
+    normalized.setdefault("rollingStart", False)
     validated = level03_motion_config({"level03Motion": normalized})
     if normalized != validated:
         raise ValueError("Level03 bank requires complete level03_motion_config")

@@ -83,7 +83,48 @@ LEVEL03_MOTION_DEFAULTS = {
     "stopProbability": 0.0,
     "reverseProbability": 0.0,
     "straightProbability": 0.35,
+    # False: the carrier starts every episode at rest. True: it is already
+    # cruising (RemoteCarMotion.start_rolling), and the object moves with it.
+    "rollingStart": False,
 }
+
+# Named Level03 variants: only these keys differ from the YAML's Level03, the
+# objects, robot, rewards and success rule stay the same (--level03_preset).
+LEVEL03_PRESETS = {
+    # Level03-H: harder carrier dynamics, without stops or reversals.
+    "hard": {
+        "level03Motion": {
+            "rollingStart": True,       # already cruising at reset, in a random direction
+            "maxSpeed": 0.5,            # per local axis: up to ~0.71 m/s combined (base: 0.8 m/s)
+            "maxYawRate": 0.7,          # sharper turns (Level03: 0.4 rad/s) ...
+            "yawAcceleration": 6.3,     # ... with Level03's yaw response time (6.3 / 0.7 = 3.6 / 0.4)
+            "straightProbability": 0.2,
+            "turnHoldTime": [1.0, 2.5],
+            "stopProbability": 0.0,     # no stops
+            "reverseProbability": 0.0,  # no reversals
+        },
+        "level03Reset": {"distanceRange": [2.0, 3.0]},  # base to table centre (Level03: 1.5-2.5 m)
+    },
+}
+
+
+def apply_level03_preset(env_cfg, name):
+    """Overlay a named Level03 variant (LEVEL03_PRESETS) on the D1 Level03 settings."""
+    if name not in LEVEL03_PRESETS:
+        raise ValueError(f"Unknown Level03 preset {name!r}; choices: {sorted(LEVEL03_PRESETS)}")
+    if env_cfg.get("D1_bench_task_level") != "Level03":
+        raise ValueError(f"--level03_preset modifies Level03, not {env_cfg.get('D1_bench_task_level')}")
+    if env_cfg.get("robotProfile", "b1z1") != "d1_piper_l":
+        raise ValueError("--level03_preset is defined for the D1/Piper teacher (robotProfile d1_piper_l)")
+    if not isinstance(env_cfg.get("level03Reset"), dict):
+        raise ValueError("--level03_preset needs the visible-start reset env.level03Reset")
+    preset = LEVEL03_PRESETS[name]
+    motion = dict(env_cfg.get("level03Motion") or {})
+    motion.update(deepcopy(preset["level03Motion"]))
+    env_cfg["level03Motion"] = motion
+    env_cfg["level03Reset"] = dict(env_cfg["level03Reset"], **deepcopy(preset["level03Reset"]))
+    env_cfg["level03Preset"] = name
+    return env_cfg
 
 
 def level03_motion_config(env_cfg):
@@ -144,6 +185,8 @@ def level03_motion_config(env_cfg):
         settings[name] = list(value)
     if settings["stopProbability"] + settings["reverseProbability"] > 1.0:
         raise ValueError("env.level03Motion.stopProbability + reverseProbability must not exceed 1")
+    if type(settings["rollingStart"]) is not bool:
+        raise ValueError("env.level03Motion.rollingStart must be true or false")
     for name in ("driveDuration", "throttleUpdateTime", "steeringUpdateTime", "turnHoldTime", "stopHoldTime"):
         value = settings[name]
         if (not isinstance(value, (list, tuple)) or len(value) != 2
@@ -284,6 +327,8 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     apply_teacher_robot_config(cfg, args)
     if getattr(args, "motion_level", None) is not None:
         env_cfg["D1_bench_task_level"] = args.motion_level
+    if getattr(args, "level03_preset", None) is not None:
+        apply_level03_preset(env_cfg, args.level03_preset)
     env_cfg["level03Motion"] = level03_motion_config(env_cfg)
     reset_cfg = level03_reset_config(env_cfg)
     if reset_cfg is not None:
@@ -298,6 +343,9 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
         sgs["bank_path"] = args.sgs_bank
     if sgs["mode"] not in ("disabled", "uniform", "sgs"):
         raise ValueError("env.sgs.mode must be disabled, uniform, or sgs")
+    if sgs["mode"] != "disabled" and env_cfg["level03Motion"]["rollingStart"]:
+        raise ValueError("SGS banks replay carrier states recorded from rest; "
+                         "env.level03Motion.rollingStart needs env.sgs.mode disabled")
     if sgs["bank_size"] is not None and (type(sgs["bank_size"]) is not int or sgs["bank_size"] <= 0):
         raise ValueError("env.sgs.bank_size must be null (automatic) or a positive integer")
     sgs["seed"] = args.seed
@@ -1011,6 +1059,10 @@ def get_parser():
                         help="Override env.low_policy_path (B1 checkpoint or D1/Piper exported ONNX).")
     parser.add_argument("--motion_level", choices=tuple(f"Level0{i}" for i in range(6)), default=None,
                         help="Override env.D1_bench_task_level; Level03 uses smooth local vx/vy and yaw motion.")
+    parser.add_argument("--level03_preset", choices=tuple(LEVEL03_PRESETS), default=None,
+                        help="A named Level03 variant on top of the YAML (D1 only). hard = Level03-H: the carrier "
+                             "already cruises at reset, up to 0.5 m/s per axis and 0.7 rad/s with more frequent "
+                             "turns, starts 2-3 m away, no stops or reversals.")
     parser.add_argument("--sgs_mode", choices=("disabled", "uniform", "sgs"), default=None,
                         help="Override env.sgs.mode. Enabled modes require a validated reset bank.")
     parser.add_argument("--sgs_bank", type=str, default=None,

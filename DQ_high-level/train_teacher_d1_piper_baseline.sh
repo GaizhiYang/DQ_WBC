@@ -32,6 +32,8 @@ Flags for EKF forecasts, critic inputs and these methods are rejected here.
 --perception (and --perception_lost_timeout, --perception_invisible_penalty) applies
 the same simulated cameras as in train_teacher_d1_piper_ekf.sh; without an EKF the
 actor keeps the last measured pose during a dropout. Pass it to both launchers.
+--level03_preset hard (Level03-H, see train_teacher_d1_piper_ekf.sh) passes through as
+well; its default output directory gets a -l03h suffix.
 Differences from the paper that remain: the robot and its rotation6d EE actions,
 this repository's Level03 task and rewards, and 8192 environments x 120000 steps
 (the paper: 6000 x 80000).
@@ -89,6 +91,10 @@ for ((i = 0; i < ${#args[@]}; i++)); do
         --sgs_*|--tsil*|--no_tsil)
             echo "${arg%%=*} is not part of the DQ-Net baseline; use train_teacher_d1_piper_ekf.sh for EKF, R-online and ESRA runs" >&2
             exit 2 ;;
+        # Passed on to the teacher; Level03-H runs also get their own default directory.
+        --level03_preset) i=$((i + 1)); level03_preset="${args[i]:-}"
+            teacher_args+=("$arg" "$level03_preset") ;;
+        --level03_preset=*) level03_preset="${arg#*=}"; teacher_args+=("$arg") ;;
         *) teacher_args+=("$arg") ;;
     esac
 done
@@ -96,9 +102,14 @@ if [[ -z "${objects//[[:space:],]/}" ]]; then
     echo "OBJECTS/--object_name needs an object name, a comma-separated list, or all" >&2
     exit 2
 fi
+case "${level03_preset-}" in
+    "") preset_suffix="" ;;
+    hard) preset_suffix="-l03h" ;;
+    *) echo "--level03_preset must be hard (got '${level03_preset}')" >&2; exit 2 ;;
+esac
 case "$objects" in
-    all|*,*) default_experiment_dir=DQ_teacher/d1-piper-pick-multi-dqnet ;;
-    *) default_experiment_dir="DQ_teacher/d1-piper-pick-${objects//_/-}-dqnet" ;;
+    all|*,*) default_experiment_dir="DQ_teacher/d1-piper-pick-multi-dqnet${preset_suffix}" ;;
+    *) default_experiment_dir="DQ_teacher/d1-piper-pick-${objects//_/-}-dqnet${preset_suffix}" ;;
 esac
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

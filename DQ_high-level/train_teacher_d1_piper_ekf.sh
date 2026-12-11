@@ -56,6 +56,14 @@ Camera perception (off by default: the actor sees the true object pose at every 
   --perception_invisible_penalty P     optional reward -P per step without a measurement
 eval_level03_multi.sh evaluates such a run with its own cameras (outcome lost_track).
 
+Level03-H (harder carrier dynamics; Level03 itself is unchanged):
+  --level03_preset hard   the carrier already cruises at reset in a random direction, up to
+                          0.5 m/s per axis (Level03: 0.45) and 0.7 rad/s (0.4) with more frequent
+                          turns, the robot starts 2-3 m from the table (1.5-2.5 m), no stops or
+                          reversals. Default output: the directory above with a -l03h suffix.
+  Pass it to train_teacher_d1_piper_baseline.sh as well for a matching baseline;
+  eval_level03_multi.sh --level03_preset hard evaluates Level03 checkpoints on it (zero-shot).
+
 Environment overrides:
   PYTHON_BIN       Python from the activated dqwbc environment (default: python)
   LOW_POLICY_PATH  Alternative D1/Piper exported policy.onnx (default: path in YAML)
@@ -97,6 +105,10 @@ for ((i = 0; i < ${#args[@]}; i++)); do
         # The object choice also sets the default output directory below.
         --object_name) i=$((i + 1)); objects="${args[i]:-}" ;;
         --object_name=*) objects="${arg#*=}" ;;
+        # Passed on to the teacher; Level03-H runs also get their own default directory.
+        --level03_preset) i=$((i + 1)); level03_preset="${args[i]:-}"
+            teacher_args+=("$arg" "$level03_preset") ;;
+        --level03_preset=*) level03_preset="${arg#*=}"; teacher_args+=("$arg") ;;
         *) teacher_args+=("$arg") ;;
     esac
 done
@@ -104,9 +116,14 @@ if [[ -z "${objects//[[:space:],]/}" ]]; then
     echo "OBJECTS/--object_name needs an object name, a comma-separated list, or all" >&2
     exit 2
 fi
+case "${level03_preset-}" in
+    "") preset_suffix="" ;;
+    hard) preset_suffix="-l03h" ;;
+    *) echo "--level03_preset must be hard (got '${level03_preset}')" >&2; exit 2 ;;
+esac
 case "$objects" in
-    all|*,*) default_experiment_dir=DQ_teacher/d1-piper-pick-multi-ekf ;;
-    *) default_experiment_dir="DQ_teacher/d1-piper-pick-${objects//_/-}-ekf" ;;
+    all|*,*) default_experiment_dir="DQ_teacher/d1-piper-pick-multi-ekf${preset_suffix}" ;;
+    *) default_experiment_dir="DQ_teacher/d1-piper-pick-${objects//_/-}-ekf${preset_suffix}" ;;
 esac
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

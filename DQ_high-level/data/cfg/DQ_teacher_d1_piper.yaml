@@ -40,6 +40,9 @@ env:
   controlFrequencyLow: 8
   imgDelayFrame: 4
   D1_bench_task_level: Level03
+  # Level03-H: --level03_preset hard (utils/config.py LEVEL03_PRESETS) overlays a rolling
+  # start (level03Motion.rollingStart), a faster, sharper-turning carrier and 2-3 m starts
+  # on the two blocks below, without stops or reversals. These values stay Level03's.
   level03Reset:
     horizontalFovDeg: 69.0 # Total sector width: +/-34.5 deg about the robot's forward heading.
     distanceRange: [1.5, 2.5] # Horizontal base-to-table-center distance, in metres.

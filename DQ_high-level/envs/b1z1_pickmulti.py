@@ -909,8 +909,35 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self.curr_height[env_ids] = 0.
         self.highest_object[env_ids] = -1.
 
+    def _start_rolling_carrier(self, env_ids):
+        """Level03 rollingStart: the carrier already cruises at reset and the object moves with it.
+
+        The base reset left the motion at rest; start it mid-drive, then give the
+        table its velocity (rotated into the world by its sampled yaw, as in
+        floating_table_control) and the object the matching rigid-body velocity
+        v + omega x r, so the first physics steps do not jerk the object.
+        """
+        self.level03_motion.start_rolling(env_ids)
+        local = self.level03_motion.velocity()[env_ids]  # [n, 3]: local vx, vy, yaw rate
+        self.table_commands[env_ids, 0:2] = local[:, :2]
+        self.table_commands[env_ids, 5] = local[:, 2]
+        planar = torch.cat((local[:, :2], torch.zeros_like(local[:, :1])), dim=-1)
+        linear = quat_rotate(self._table_root_states[env_ids, 3:7], planar)
+        linear[:, 2] = 0.
+        yaw_rate = local[:, 2]
+        self._table_root_states[env_ids, 7:10] = linear
+        self._table_root_states[env_ids, 10:12] = 0.
+        self._table_root_states[env_ids, 12] = yaw_rate
+        lever = self._cube_root_states[env_ids, :2] - self._table_root_states[env_ids, :2]
+        self._cube_root_states[env_ids, 7] = linear[:, 0] - yaw_rate * lever[:, 1]
+        self._cube_root_states[env_ids, 8] = linear[:, 1] + yaw_rate * lever[:, 0]
+        self._cube_root_states[env_ids, 9:12] = 0.
+        self._cube_root_states[env_ids, 12] = yaw_rate
+
     def _reset_env_tensors(self, env_ids):
         super()._reset_env_tensors(env_ids)
+        if self.table_level == "Level03" and self.level03_motion_cfg["rollingStart"]:
+            self._start_rolling_carrier(env_ids)
 
         robot_ids_int64 = self._robot_actor_ids[env_ids]
         table_ids_int64 = self._table_actor_ids[env_ids]
