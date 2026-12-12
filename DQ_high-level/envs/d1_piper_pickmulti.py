@@ -87,8 +87,12 @@ class D1PiperPickMulti(B1Z1PickMulti):
         super().__init__(*args, **kwargs)
         if abs(self.dt - .02) > 1e-8:
             raise ValueError('D1 ONNX policy requires a 0.02 s low-level period')
+
+    def _configure_grasp_tool_frame(self):
         # Candidates use Contact-GraspNet +Z approach; Piper TCP uses +Z too.
         # The inherited Rx/Rz correction is specific to the Z1 tool frame.
+        # Called inside the parent constructor, before _init_margin: set after
+        # super().__init__, the 6D search kept the Z1 TCP, 120 deg off.
         self.Rx_rot = torch.eye(3, device=self.device)
         self.Rz_rot = torch.tensor(self.robot_spec.grasp_rotation_correction, device=self.device)
 

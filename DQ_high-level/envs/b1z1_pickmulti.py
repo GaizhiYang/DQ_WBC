@@ -50,6 +50,9 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
 
         B1Z1Base.__init__(self, *args, eval=eval, **kwargs)
         PredictPoint.__init__(self, camera_6p_tensor, grasp_cv_tensor, cube_init_tensor, device=self.device)
+        # The robot's TCP frame must be final before SGS, TSIL or the
+        # interception search (_init_margin) is built from the candidates.
+        self._configure_grasp_tool_frame()
         # Standalone rollout tools can supply this through cfg without parsing
         # their own command-line options again as training arguments.
         total_timesteps = self.cfg["env"].get("totalTimesteps")
@@ -64,6 +67,14 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self._init_tsil()
         # Main line A (env.margin): needs PredictPoint's candidates and the SGS bank.
         self._init_margin()
+
+    def _configure_grasp_tool_frame(self):
+        """Candidate TCP correction Rx_rot @ Rz_rot @ Rx_rot (PredictPoint).
+
+        PredictPoint's default is the Z1 tool frame. Another robot overrides
+        this hook; replacing the pair after construction reaches the actor's
+        candidates but not what construction derived from them.
+        """
 
     def _init_tsil(self):
         """Persistent TSIL targets follow configurations, never simulator slots."""

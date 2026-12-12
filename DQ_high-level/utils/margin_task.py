@@ -64,6 +64,16 @@ class InterceptionMarginMixin:
         self.num_esra_obs = ESRA_PRIVILEGED_WIDTH if block else 0
 
     # ---------------------------------------------------------- initialization
+    @property
+    def margin_grasp_correction(self):
+        """The candidates' TCP correction, read live from the pair that
+        PredictPoint.decompose_pose_to_xyz_rpy applies to the actor's candidates.
+
+        Never a cached copy: a robot subclass (D1) used to replace the pair after
+        _init_margin, and the 6D search kept the Z1 TCP, 120 deg off the Piper's.
+        """
+        return self.Rx_rot @ self.Rz_rot @ self.Rx_rot
+
     def _init_margin(self):
         """After PredictPoint (grasp candidates) and SGS (bank) are ready."""
         if not getattr(self, "margin_enabled", False):
@@ -82,7 +92,6 @@ class InterceptionMarginMixin:
         self.margin_clip = float(settings["clip"])
         self.margin_chunk = settings["chunkEnvs"]
         self.margin_grasp_in_object = self.T_grasp_in_obj[:, :settings["candidates"]].to(device)
-        self.margin_grasp_correction = (self.Rx_rot @ self.Rz_rot @ self.Rx_rot).to(device)
         self.margin_all_ids = torch.arange(num, device=device)
 
         # Robot geometry. The arm mount is the query-frame origin (subclasses set
