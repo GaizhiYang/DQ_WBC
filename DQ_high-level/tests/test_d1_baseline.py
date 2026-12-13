@@ -24,13 +24,14 @@ import yaml
 from test_d1_piper_gripper import METHODS as D1_METHODS
 from test_teacher_gfm import Policy, Value
 from utils import config
+from utils.camera_model import perception_config
 from utils.d1_piper_robot import load_d1_piper_spec
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "train_teacher_d1_piper_baseline.sh"
 METHOD = ROOT / "train_teacher_d1_piper_ekf.sh"
 FEATURES, ACTIONS, CANDIDATE_OBS = 1024, 9, 180
-ROBOT = 74  # D1 _compute_robot_obs (rotation6d) without the velocities and the world pose
+ROBOT = 67  # Compact D1, excluding optional base/object velocities and world pose
 BASELINE_FRAME = FEATURES + ROBOT + CANDIDATE_OBS + ACTIONS  # no velocities, no EKF, no time channel
 VELOCITY_FRAME = BASELINE_FRAME + 5  # --velocity_obs: robot linear velocity 3 + object relative planar 2
 EKF_FRAME = FEATURES + ROBOT + 1 + 13 + CANDIDATE_OBS + ACTIONS  # time channel, 2 EKF poses + validity
@@ -260,7 +261,7 @@ def observation_size_classes():
                               class_def("D1", "Pick", method("envs/d1_piper_pickmulti.py", "D1PiperPickMulti"))],
                         type_ignores=[])
     ast.fix_missing_locations(module)
-    namespace = {"CRITIC_REWARD_STATE_NAMES": ()}
+    namespace = {"CRITIC_REWARD_STATE_NAMES": (), "perception_config": perception_config}
     exec(compile(module, "observation_size_classes", "exec"), namespace)
     return namespace["D1"]
 
@@ -280,10 +281,16 @@ class BaselineObservationLayoutTests(unittest.TestCase):
             with self.subTest(argv=argv):
                 baseline = self.frame_width(resolved_config(launcher_args(BASELINE, *argv)))
                 self.assertEqual(baseline.cfg["env"]["numObservations"], width)
+                self.assertEqual(baseline.static_feature_size, FEATURES)
                 self.assertEqual((baseline.num_velocity_obs, baseline.num_future_pose_obs), (velocities, 0))
                 self.assertIsNone(baseline.critic_time_obs_index)
         method = self.frame_width(resolved_config(launcher_args(METHOD)))
         self.assertEqual(method.cfg["env"]["numObservations"], EKF_FRAME)
+        old_cfg = resolved_config(launcher_args(METHOD))
+        old_cfg["env"].pop("compactTeacherObs")
+        legacy = self.frame_width(old_cfg)
+        self.assertEqual(legacy.static_feature_size, 0)
+        self.assertEqual(legacy.cfg["env"]["numObservations"], EKF_FRAME + 7)
 
     def test_d1_robot_observation_puts_the_velocities_before_the_world_pose(self):
         count = 2
@@ -293,7 +300,7 @@ class BaselineObservationLayoutTests(unittest.TestCase):
         cube = root.clone()
         cube[:, 7:10] = torch.tensor([.5, .2, 0.])
         env = SimpleNamespace(num_envs=count, device="cpu", robot_spec=load_d1_piper_spec(),
-                              arm_orientation_representation="rotation6d",
+                              arm_orientation_representation="rotation6d", compact_teacher_obs=True,
                               robot_joint_order=torch.arange(24), _dof_pos=torch.zeros(count, 24),
                               _dof_vel=torch.zeros(count, 24), _robot_root_states=root, _cube_root_states=cube,
                               ee_pos=torch.zeros(count, 3), ee_orn=root[:, 3:7].clone(),
@@ -313,20 +320,38 @@ class BaselineObservationLayoutTests(unittest.TestCase):
         # The default, --velocity_obs, and the method's 4 frames.
         for frames, width in ((1, BASELINE_FRAME), (1, VELOCITY_FRAME), (4, BASELINE_FRAME)):
             with self.subTest(frames=frames, width=width):
-                kwargs = dict(num_future_pose_obs=0, actor_history_frames=frames, critic_history_frames=frames)
-                policy = Policy(frames * width, ACTIONS, "cpu", FEATURES, 128, None, None, None,
+                kwargs = dict(num_future_pose_obs=0, actor_history_frames=frames, critic_history_frames=frames,
+                              static_feature_size=FEATURES)
+                stacked = FEATURES + frames * (width - FEATURES)
+                policy = Policy(stacked, ACTIONS, "cpu", FEATURES, 128, None, None, None,
                                 action_scaling="normalized", **kwargs)
-                critic = Value(frames * width, ACTIONS, "cpu", FEATURES, 128, None, None, None, **kwargs)
+                critic = Value(stacked, ACTIONS, "cpu", FEATURES, 128, None, None, None, **kwargs)
                 # DQ-Net's GFM query: object features (128) and the current object pose (6), Linear(134 -> 64).
                 self.assertEqual((policy.query_proj.in_features, policy.query_proj.out_features), (134, 64))
-                # Per frame: the state without features and candidates, encoded features, the GFM output.
-                actor_frame = width - FEATURES - CANDIDATE_OBS + 128 + 6
-                self.assertEqual(policy.net[0].in_features, frames * actor_frame)
-                states = torch.randn(batch, frames * width)
+                # One shared encoding with a separate GFM readout per frame.
+                actor_frame = width - FEATURES - CANDIDATE_OBS + 6
+                for model in (policy, critic):
+                    self.assertEqual(model.net[0].in_features, frames * actor_frame + 128)
+                states = torch.randn(batch, stacked)
                 actions, _, _ = policy.compute({"states": states}, role="policy")
                 values, _ = critic.compute({"states": states}, role="value")
                 self.assertEqual((tuple(actions.shape), tuple(values.shape)), ((batch, ACTIONS), (batch, 1)))
                 self.assertTrue(torch.isfinite(actions).all() and torch.isfinite(values).all())
+
+    def test_shorter_network_reads_static_prefix_and_only_its_newest_frames(self):
+        torch.manual_seed(44)
+        width = BASELINE_FRAME - FEATURES
+        states = torch.randn(2, 3, FEATURES + 4 * width)
+        newest = torch.cat((states[..., :FEATURES], states[..., -width:]), dim=-1)
+        for cls, role, counts in ((Policy, "policy", (1, 4)), (Value, "value", (4, 1))):
+            model = cls(states.size(-1), ACTIONS, "cpu", FEATURES, 128, None, None, None,
+                        actor_history_frames=counts[0], critic_history_frames=counts[1],
+                        static_feature_size=FEATURES)
+            reference = cls(newest.size(-1), ACTIONS, "cpu", FEATURES, 128, None, None, None,
+                            static_feature_size=FEATURES)
+            reference.load_state_dict(model.state_dict())
+            torch.testing.assert_close(model.compute({"states": states}, role)[0],
+                                       reference.compute({"states": newest}, role)[0])
 
 
 if __name__ == "__main__":

@@ -100,10 +100,14 @@ class D1PiperPickMulti(B1Z1PickMulti):
         if not self.use_roboinfo:
             raise ValueError('D1/Piper teacher requires --roboinfo')
         super()._setup_obs_and_action_info()
-        # B1: 19 positions + 18 velocities. D1: 24 physical positions plus
-        # measured aperture, and 22 velocities. Preserve teacher input layout.
+        # Relative to B1's 19 positions, 18 velocities and three commands.
+        # Compact D1 keeps 12 leg + 6 arm angles, aperture, all 22 velocities
+        # and (vx, wz). A saved run without the flag retains its original layout.
+        self.compact_teacher_obs = self.cfg['env'].get('compactTeacherObs', False)
+        self.static_feature_size = self.num_features if self.compact_teacher_obs else 0
+        extra = 3 if self.compact_teacher_obs else 10
         for key in ('numObservations', 'img_numObservations'):
-            self.cfg['env'][key] += 10 + (6 if self.arm_orientation_representation == 'rotation6d' else 0)
+            self.cfg['env'][key] += extra + (6 if self.arm_orientation_representation == 'rotation6d' else 0)
 
     def _set_default_joint_angles_dict(self):
         return dict(zip(self.robot_spec.dof_names, self.robot_spec.default_q))
@@ -411,10 +415,18 @@ class D1PiperPickMulti(B1Z1PickMulti):
         # The former dummy DOF is a derived measurement, never a separate motor
         # or the commanded opening. Contact-blocked jaws remain observable.
         width = physical_q[:, 22:23] - physical_q[:, 23:24]
-        observed_q = torch.cat((physical_q[:, :22], width, physical_q[:, 22:]), -1)
+        commands = self.commands[ids]
+        if self.compact_teacher_obs:
+            # Policy order per leg is hip, thigh, calf, wheel. The velocity
+            # block below deliberately retains the four wheel speeds.
+            leg_q = physical_q[:, :16].unflatten(1, (4, 4))[:, :, :3].flatten(1)
+            observed_q = torch.cat((leg_q, physical_q[:, 16:22], width), -1)
+            commands = commands[:, ::2]
+        else:
+            observed_q = torch.cat((physical_q[:, :22], width, physical_q[:, 22:]), -1)
         blocks = [object_pose, ee, observed_q,
                   self._dof_vel[ids][:, self.robot_joint_order[:22]] * .05,
-                  self.commands[ids], self.curr_ee_goal_cart[ids], goal_orientation]
+                  commands, self.curr_ee_goal_cart[ids], goal_orientation]
         if self.num_velocity_obs:
             velocity = quat_rotate_inverse(self.base_yaw_quat[ids], root[:, 7:10])
             relative = quat_rotate_inverse(self.base_yaw_quat[ids], obj[:, 7:10]) - velocity
@@ -422,36 +434,33 @@ class D1PiperPickMulti(B1Z1PickMulti):
         blocks.append(pose_to_rpy_observation(world_pose))  # Used only to transform grasp candidates.
         return torch.cat(blocks, -1)
 
-    # Width of _compute_robot_obs without the velocities and the world pose:
-    # object pose 6, EE 3 + 6D, observed joints 25, joint velocities 22,
-    # commands 3, EE goal 3 + 6D (rotation6d).
-    ROBOT_OBS_WIDTH = 74
-
     def esra_frame_layout(self):
-        """Frame offsets of the ESRA-v2 actor inputs (modules/esra.py: validate_esra_layout).
-
-        A raw frame is [object features, _compute_robot_obs without the world
-        pose, critic-only/margin blocks, EKF forecasts + validity, TSIL, the 30
-        candidates' positions then RPY, last action]. Robot-block offsets follow
-        _compute_robot_obs: observed joints are 16 legs, 6 arm joints, the
-        measured width and the 2 finger joints.
-        """
+        """Offsets within one history frame, excluding any shared object prefix."""
         if self.arm_orientation_representation != 'rotation6d':
             raise ValueError('ESRA-v2 needs armOrientationRepresentation: rotation6d')
         if self.no_feature or not self.num_future_pose_obs:
             raise ValueError('ESRA-v2 needs object features and the relative EKF forecasts')
         env = self.cfg['env']
-        start, actions, frame = self.num_features, env['numActions'], env['numObservations']
+        start = self.num_features - self.static_feature_size
+        frame = env['numObservations'] - self.static_feature_size
+        actions = env['numActions']
+        # Object (6), TCP (9), legs, arm, gripper, joint velocities (22),
+        # base commands and TCP goal (9). Derive query offsets in that order.
+        legs, fingers, commands = (12, 1, 2) if self.compact_teacher_obs else (16, 3, 3)
+        arm_start = start + 6 + 9 + legs
+        gripper_start = arm_start + 6
+        command_start = gripper_start + fingers + 22
+        robot_end = command_start + commands + 9
         extras = (getattr(self, 'num_esra_obs', 0) + self.num_margin_obs + self.num_critic_state_obs
                   + self.num_critic_time_obs + self.num_future_pose_obs + self.num_tsil_obs
                   + getattr(self, 'num_perception_obs', 0) + getattr(self, 'num_truth_obs', 0))
-        if start + self.ROBOT_OBS_WIDTH + self.num_velocity_obs + extras + 180 + actions != frame:
+        if robot_end + self.num_velocity_obs + extras + 180 + actions != frame:
             raise ValueError('ESRA-v2 frame layout does not match the D1 observation width')
         horizons = [float(value) for value in self.pose_prediction_horizons]
         future = frame - actions - 180 - self.num_tsil_obs - self.num_future_pose_obs
         return validate_esra_layout(dict(
             frame_width=frame, object_pose=start, ee_position=start + 6, ee_rotation=start + 9,
-            arm_joints=start + 31, gripper=[start + 37, 3], commands=[start + 62, 3],
+            arm_joints=arm_start, gripper=[gripper_start, fingers], commands=[command_start, commands],
             future_poses=future, future_valid=future + 6 * len(horizons), horizons=horizons,
             grasp_positions=frame - actions - 180, grasp_rotations=frame - actions - 90,
             num_candidates=30, last_action=[frame - actions, actions]))

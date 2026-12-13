@@ -288,6 +288,7 @@ class LayoutTests(unittest.TestCase):
 
     def d1_layout(self, **changes):
         attributes = dict(arm_orientation_representation="rotation6d", no_feature=False, num_features=1024,
+                          compact_teacher_obs=False, static_feature_size=0,
                           num_future_pose_obs=FUTURE, num_esra_obs=PRIV, num_margin_obs=0,
                           num_critic_state_obs=0, num_critic_time_obs=1, num_tsil_obs=0,
                           num_velocity_obs=0, pose_prediction_horizons=HORIZONS,
@@ -296,7 +297,7 @@ class LayoutTests(unittest.TestCase):
         namespace = {"validate_esra_layout": E.validate_esra_layout}
         node = method_node("d1_piper_pickmulti.py", "D1PiperPickMulti", "esra_frame_layout")
         exec(compile(__import__("ast").Module(body=[node], type_ignores=[]), "d1", "exec"), namespace)
-        stand_in = type("D1", (), {"ROBOT_OBS_WIDTH": ROBOT, "esra_frame_layout": namespace["esra_frame_layout"]})
+        stand_in = type("D1", (), {"esra_frame_layout": namespace["esra_frame_layout"]})
         env = stand_in()
         env.__dict__.update(attributes)
         return env.esra_frame_layout()
@@ -314,6 +315,52 @@ class LayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rotation6d"):
             self.d1_layout(arm_orientation_representation="rpy")
 
+    def test_compact_d1_actor_and_critic_share_one_feature_per_history(self):
+        # Same three EKF horizons and privileged critic as esra_pos_nosup_multi30.
+        layout = self.d1_layout(compact_teacher_obs=True, static_feature_size=1024,
+                                cfg={"env": {"numActions": ACTIONS, "numObservations": 1311}})
+        self.assertEqual((layout["frame_width"], layout["object_pose"], layout["arm_joints"]), (287, 0, 27))
+        self.assertEqual((layout["gripper"], layout["commands"]), ([33, 1], [56, 2]))
+        self.assertEqual((layout["future_poses"], layout["future_valid"], layout["grasp_positions"],
+                          layout["grasp_rotations"], layout["last_action"]), (79, 97, 98, 188, [278, 9]))
+        env = SimpleNamespace(cfg={"env": {"posePrediction": {"gfmFuturePoses": True},
+                                           "esra": dict(ESRA_SETTINGS, privilegedCritic=True)}},
+                              esra_frame_layout=lambda: layout, num_future_pose_obs=FUTURE,
+                              static_feature_size=1024, actor_history_frames=4, critic_history_frames=4,
+                              critic_time_obs_index=TIME_INDEX, esra_obs_index=ESRA_INDEX, num_esra_obs=PRIV)
+        kwargs = teacher_gfm_kwargs(env)
+        torch.manual_seed(44)
+        obs = torch.randn(3, 2172)
+        frames = obs[:, 1024:].reshape(3, 4, 287)
+        frames[:, :, 97] = 1.
+        for cls, input_size in ((Policy, 540), (Value, 580)):
+            model = cls(2172, ACTIONS, "cpu", 1024, 128, None, None, None, **kwargs)
+            self.assertEqual(model.net[0].in_features, input_size)
+            if cls is Policy:
+                self.assertEqual(model.esra_selector.query_mlp[0].in_features, 164)
+                self.assertEqual(model.esra_label_channels, slice(1952, 1963))
+                channels = model.stacked_geometry_channels()
+                self.assertEqual(min(channels), 1024)
+                self.assertEqual(max(channels), 2162)
+                model.attach_state_scaler(ESRAStateScaler(2172, unclipped=channels, device="cpu"))
+                model.esra_previous_attention = True
+            encoded, mlp = [], []
+            model.feature_encoder.register_forward_hook(lambda m, x, y: encoded.append(y))
+            model.net.register_forward_pre_hook(lambda m, x: mlp.append(x[0]))
+            state = obs.clone().requires_grad_()
+            result = model.compute({"states": state}, "policy" if cls is Policy else "value")
+            self.assertEqual([e.shape for e in encoded], [(3, 128)])
+            offset = 4 * (95 if cls is Policy else 113)
+            torch.testing.assert_close(mlp[0][:, offset:offset + 128], encoded[0])
+            if cls is Policy:
+                self.assertIn("previous_attention", result[2]["esra"])
+            result[0].sum().backward()
+            self.assertTrue(state.grad[:, :1024].abs().sum() > 0)
+            dynamic_grad = state.grad[:, 1024:].reshape(3, 4, 287)
+            # All four forecasts stay in both MLPs. Only the critic reads privileged labels and time.
+            self.assertTrue((dynamic_grad[:, :, 79:98].abs().sum(dim=(0, 2)) > 0).all())
+            self.assertEqual(bool(dynamic_grad[:, :, 67:79].abs().sum() > 0), cls is Value)
+
     def test_d1_layout_matches_the_production_robot_observation(self):
         count, spec = 2, load_d1_piper_spec()
         order = torch.arange(24).roll(5)
@@ -323,7 +370,7 @@ class LayoutTests(unittest.TestCase):
         root = torch.zeros(count, 13)
         root[:, 6] = 1.
         env = SimpleNamespace(num_envs=count, device="cpu", robot_spec=spec, arm_orientation_representation="rotation6d",
-                              robot_joint_order=order, _dof_pos=actual, _dof_vel=actual * 0.,
+                              robot_joint_order=order, _dof_pos=actual, _dof_vel=actual * 0., compact_teacher_obs=False,
                               _robot_root_states=root, _cube_root_states=root.clone(),
                               ee_pos=torch.tensor([[.1, .2, .3]]).repeat(count, 1), ee_orn=root[:, 3:7].clone(),
                               commands=torch.tensor([[.4, .0, .2]]).repeat(count, 1),

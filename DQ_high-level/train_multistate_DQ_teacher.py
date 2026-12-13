@@ -132,6 +132,18 @@ def stacked_history_frames(num_observations, actor_history_frames, critic_histor
     return stacked
 
 
+def init_teacher_history(model, actor_frames, critic_frames, num_features, encode_dim, static_feature_size):
+    """New D1 stacks [object, frame_0, ..., frame_N]. Legacy frames each contain the object."""
+    if static_feature_size not in (0, num_features):
+        raise ValueError("The shared prefix must contain the full object feature")
+    model.static_feature_size = static_feature_size
+    model.frame_feature_size = num_features - static_feature_size
+    model.static_encode_dim = encode_dim if static_feature_size else 0
+    history_width = model.num_observations - static_feature_size
+    model.stacked_history_frames = stacked_history_frames(history_width, actor_frames, critic_frames)
+    model.frame_observations = history_width // model.stacked_history_frames
+
+
 def margin_token_slice(body_width, notrain_obs_num, num_actions, num_features, margin_index,
                        margin_tokens, margin_token_dim, margin_scalars):
     """Slice of the margin tokens inside the state block, or None without them.
@@ -155,6 +167,39 @@ def margin_tokens_from(state_block, token_slice, num_tokens, token_dim):
     return state_block[..., token_slice].reshape(-1, num_tokens, token_dim)
 
 
+def gfm_history_inputs(model, states, frames, strip_blocks):
+    """GFM over each selected frame. Only the attention queries need a broadcast copy."""
+    batch_shape = states.shape[:-1]
+    width = model.frame_observations
+    history = states[..., -frames * width:]
+    if not model.num_features:
+        return history
+    frame = history.reshape(-1, width)
+    body = frame[:, model.frame_feature_size:-model.notrain_obs_num - model.num_actions]
+    actions = frame[:, -model.num_actions:]
+    candidates = frame[:, -model.notrain_obs_num - model.num_actions:-model.num_actions]
+    positions, rotations = candidates.chunk(2, dim=-1)
+    grasps = torch.cat((positions.reshape(-1, model.cube_object_num, 3),
+                        rotations.reshape(-1, model.cube_object_num, 3)), dim=-1)
+    if model.static_feature_size:
+        feature = model.feature_encoder(states[..., :model.static_feature_size].reshape(-1, model.num_features))
+        query_feature = feature[:, None, :].expand(-1, frames, -1).reshape(-1, model.encode_dim)
+    else:
+        query_feature = model.feature_encoder(frame[:, :model.num_features])
+    selected = model.attention_forward(
+        grasps=grasps, obj_feat=query_feature, pose=body[:, :6],
+        future_pose_obs=frame[:, model.future_pose_slice] if model.future_pose_dim else None,
+        tokens=margin_tokens_from(body, model.margin_token_slice, model.num_tokens, model.token_dim))
+    for start, size in strip_blocks:
+        body = torch.cat((body[:, :start], body[:, start + size:]), dim=-1)
+    if model.static_feature_size:
+        dynamic = torch.cat((body, actions, selected), dim=-1).reshape(feature.shape[0], -1)
+        combined = torch.cat((dynamic, feature), dim=-1)
+    else:
+        combined = torch.cat((body, actions, query_feature, selected), dim=-1)
+    return combined.reshape(*batch_shape, -1)
+
+
 # define models (stochastic and deterministic models) using mixins
 class Policy(GaussianMixin, Model, PredictAttentionSelector):
     def __init__(self, observation_space, action_space, device, num_features, encode_dim, camera_6p_tensor, grasp_cv_tensor, cube_init_tensor,
@@ -164,10 +209,10 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
                  action_scaling="legacy", critic_state_index=None, critic_state_width=0,
                  margin_index=None, margin_tokens=0, margin_token_dim=0, margin_scalars=0,
                  critic_history_frames=1, esra=None, esra_index=None, esra_width=0,
-                 critic_truth_index=None, critic_truth_width=0):
+                 critic_truth_index=None, critic_truth_width=0, static_feature_size=0):
         Model.__init__(self, observation_space, action_space, device)
-        self.stacked_history_frames = stacked_history_frames(
-            self.num_observations, actor_history_frames, critic_history_frames)
+        init_teacher_history(self, actor_history_frames, critic_history_frames,
+                             num_features, encode_dim, static_feature_size)
         if action_scaling not in ("legacy", "normalized"):
             raise ValueError("action_scaling must be legacy or normalized")
         # normalized: the environment executes clip(a, -1, 1) * physical limit, so
@@ -177,7 +222,6 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
             max_log_std = min(max_log_std, 0.0)
         self.action_scaling = action_scaling
         self.actor_history_frames = actor_history_frames
-        self.frame_observations = self.num_observations // self.stacked_history_frames
         transform_func = torch.distributions.transforms.TanhTransform() if use_tanh else None
         GaussianMixin.__init__(self, clip_actions, clip_log_std, min_log_std, max_log_std, reduction, transform_func=transform_func, deterministic=deterministic)
         # ESRA-v2 (modules/esra.py, env.esra) replaces the GFM of the actor.
@@ -208,7 +252,7 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
         self.future_pose_slice = slice(future_end - num_future_pose_obs, future_end - 1)
         # Critic-only channels (episode progress, hidden reward state) are removed
         # from the actor's MLP input; store their positions within that input slice.
-        body_width = self.frame_observations - self.num_features - self.notrain_obs_num - self.num_actions
+        body_width = self.frame_observations - self.frame_feature_size - self.notrain_obs_num - self.num_actions
         self.critic_time_position = None
         if critic_time_index is not None:
             position = body_width + critic_time_index + self.notrain_obs_num + self.num_actions
@@ -237,7 +281,7 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
                 raise ValueError("esra_index/width must point inside the teacher state block")
             self.esra_position = position
             # Raw channels of the newest frame in the stacked state (utils/esra_ppo.py).
-            start = (self.stacked_history_frames - 1) * self.frame_observations + self.num_features + position
+            start = self.num_observations + esra_index
             self.esra_label_channels = slice(start, start + esra_width)
         # env.perception: the true object pose, for the critic only.
         self.critic_truth_position = None
@@ -273,7 +317,8 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
         # Per frame: GFM output (6) or, with ESRA-v2, nothing; ESRA's readout z
         # is computed on the newest frame only and appended once after the frames.
         selector_width = 0 if self.esra_enabled else 6
-        self.actor_frame_dim = (self.frame_observations - self.num_features + self.encode_dim - self.notrain_obs_num + selector_width - critic_only_width
+        self.actor_frame_dim = (body_width + self.num_actions + selector_width - critic_only_width
+                                + self.encode_dim - self.static_encode_dim
                                 if num_features > 0 else self.frame_observations)
         readout_width = 0
         self.esra_previous_attention = False  # set by ESRAPPO while it needs L_cons
@@ -297,7 +342,8 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
             self.register_buffer("esra_query_channels", torch.tensor(query_channels), persistent=False)
             self.esra_geometry_channels = esra_geometry_channels(layout)
             readout_width = self.esra_selector.readout_dim
-        self.net = nn.Sequential(nn.Linear(self.actor_frame_dim * actor_history_frames + readout_width, 512),
+        input_width = self.actor_frame_dim * actor_history_frames + self.static_encode_dim + readout_width
+        self.net = nn.Sequential(nn.Linear(input_width, 512),
                             nn.ELU(),
                             nn.Linear(512, 256),
                             nn.ELU(),
@@ -305,7 +351,8 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
                             nn.ELU(),
                             nn.Linear(128, self.num_actions)
                             )
-        cprint(f"Actor MLP input: {self.actor_frame_dim} x {actor_history_frames} = {self.net[0].in_features} (oldest to current)", "yellow")
+        cprint(f"Actor MLP input: {self.actor_frame_dim} x {actor_history_frames} + "
+               f"{self.static_encode_dim} static + {readout_width} ESRA = {input_width}", "yellow")
 
         if normalized_actions:
             # Andrychowicz et al. 2021: start near zero mean with a moderate,
@@ -318,6 +365,11 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
             self.log_std_parameter = nn.Parameter(torch.zeros(self.num_actions))
 
     # ------------------------------------------------------------- ESRA-v2
+    def stacked_geometry_channels(self):
+        """Absolute scaler indices. Skip the single static prefix on compact D1."""
+        return [self.static_feature_size + frame * self.frame_observations + channel
+                for frame in range(self.stacked_history_frames) for channel in self.esra_geometry_channels]
+
     def attach_state_scaler(self, scaler):
         """The agent's state preprocessor (utils/esra_ppo.py: ESRAStateScaler).
 
@@ -325,10 +377,7 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
         plain reference, outside this model's parameters and checkpoint.
         """
         if self.esra_enabled:
-            frames = self.stacked_history_frames
-            channels = torch.tensor([frame * self.frame_observations + channel for frame in range(frames)
-                                     for channel in self.esra_geometry_channels],
-                                    device=scaler.running_mean.device)
+            channels = torch.tensor(self.stacked_geometry_channels(), device=scaler.running_mean.device)
             mask = getattr(scaler, "unclipped_mask", None)
             if mask is None or not bool(mask[channels].all()):
                 raise ValueError("The ESRA-v2 actor needs ESRAStateScaler with its geometry channels unclipped")
@@ -340,7 +389,7 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
         if scaler is None:
             raise RuntimeError("The ESRA-v2 actor needs the agent's state preprocessor (attach_state_scaler)")
         width, layout = self.frame_observations, self.esra_layout
-        start = frame * width
+        start = self.static_feature_size + frame * width
         normalized = states[:, start:start + width]
         raw = scaler.unnormalize(normalized, start)
         candidates, horizons = layout["num_candidates"], len(layout["horizons"])
@@ -361,22 +410,30 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
         frames, width = self.actor_history_frames, self.frame_observations
         stacked = self.stacked_history_frames
         actor = states[:, -frames * width:].reshape(-1, width)
-        features_encode = self.feature_encoder(actor[:, :self.num_features])
-        state_block = actor[:, self.num_features:-self.notrain_obs_num - self.num_actions]
+        state_block = actor[:, self.frame_feature_size:-self.notrain_obs_num - self.num_actions]
         for position, size in self.critic_only_blocks:
             state_block = torch.cat((state_block[:, :position], state_block[:, position + size:]), dim=-1)
-        frame_inputs = torch.cat([state_block, actor[:, -self.num_actions:], features_encode], dim=-1)
-        features = features_encode.reshape(-1, frames, self.encode_dim)
-        output = self._esra_frame(states, stacked - 1, features[:, -1])
-        inputs = torch.cat((frame_inputs.reshape(-1, self.actor_frame_dim * frames), output["z"]), dim=-1)
+        components = [state_block, actor[:, -self.num_actions:]]
+        if self.static_feature_size:
+            current_feature = self.feature_encoder(states[:, :self.static_feature_size])
+        else:
+            features = self.feature_encoder(actor[:, :self.num_features])
+            components.append(features)
+            current_feature = features.reshape(-1, frames, self.encode_dim)[:, -1]
+        output = self._esra_frame(states, stacked - 1, current_feature)
+        history = torch.cat(components, dim=-1).reshape(-1, self.actor_frame_dim * frames)
+        parts = [history, current_feature] if self.static_feature_size else [history]
+        inputs = torch.cat([*parts, output["z"]], dim=-1)
         actions = self.net(inputs).reshape(*batch_shape, self.num_actions)
         if self.esra_previous_attention and stacked > 1:
             # sg(alpha_{t-1}) for L_cons. The reset fill repeats the first raw frame,
             # so a pair never spans two episodes (that pair's KL is near 0, not exactly
             # 0: each stacked position has its own normalization statistics).
             with torch.no_grad():
-                if frames > 1:
-                    previous = features[:, -2].detach()
+                if self.static_feature_size:
+                    previous = current_feature.detach()
+                elif frames > 1:
+                    previous = features.reshape(-1, frames, self.encode_dim)[:, -2].detach()
                 else:
                     offset = (stacked - 2) * width
                     previous = self.feature_encoder(states[:, offset:offset + self.num_features])
@@ -388,34 +445,8 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
         batch_shape = inputs["states"].shape[:-1]
         if self.esra_enabled:
             return self._compute_esra(inputs["states"].reshape(-1, inputs["states"].shape[-1]), batch_shape)
-        # Each PPO sample contains its own raw frames. Re-encode them with the
-        # current shared encoder/GFM, without a mutable model-side history.
-        # The stack may hold more (critic) frames; the actor reads its newest ones.
-        actor_width = self.actor_history_frames * self.frame_observations
-        inputs = {"states": inputs["states"][..., -actor_width:].reshape(-1, self.frame_observations)}
-        grasp_predict_local_pos_flat = inputs["states"][...,-6*self.cube_object_num-self.num_actions:-3*self.cube_object_num-self.num_actions]
-        grasp_predict_local_rpy_flat = inputs["states"][...,-3*self.cube_object_num-self.num_actions:-self.num_actions]
-        grasp_predict_local_pos = grasp_predict_local_pos_flat.view(-1, self.cube_object_num, 3)
-        grasp_predict_local_rpy = grasp_predict_local_rpy_flat.view(-1, self.cube_object_num, 3)
-        grasp_predict_local = torch.cat([grasp_predict_local_pos,grasp_predict_local_rpy],dim=-1)
-        cube_local_pos_rpy = inputs["states"][...,self.num_features:self.num_features+6]
-        last_action = inputs["states"][...,-self.num_actions:]
-
-        if self.num_features > 0:
-            features_encode = self.feature_encoder(inputs["states"][..., :self.num_features]) # input : (envs,1024), output : (envs,128)
-            future_pose_obs = inputs["states"][..., self.future_pose_slice] if self.future_pose_dim else None
-            state_block = inputs["states"][..., self.num_features:-self.notrain_obs_num-self.num_actions]
-            right_predict_point = self.attention_forward(grasps=grasp_predict_local, obj_feat=features_encode,
-                                                        pose=cube_local_pos_rpy, future_pose_obs=future_pose_obs,
-                                                        tokens=margin_tokens_from(state_block, self.margin_token_slice,
-                                                                                  self.num_tokens, self.token_dim))
-            for position, width in self.critic_only_blocks:
-                state_block = torch.cat((state_block[..., :position],
-                                         state_block[..., position + width:]), dim=-1)
-            frame_inputs = torch.cat([state_block, last_action, features_encode, right_predict_point], dim=-1)
-        else:
-            frame_inputs = inputs["states"]
-        actions = self.net(frame_inputs.reshape(*batch_shape, self.actor_frame_dim * self.actor_history_frames))
+        actions = self.net(gfm_history_inputs(self, inputs["states"], self.actor_history_frames,
+                                              self.critic_only_blocks))
         return actions, self.log_std_parameter, {}
 
 class Value(DeterministicMixin, Model, PredictAttentionSelector):
@@ -424,18 +455,17 @@ class Value(DeterministicMixin, Model, PredictAttentionSelector):
                  critic_state_index=None, critic_state_width=0,
                  margin_index=None, margin_tokens=0, margin_token_dim=0, margin_scalars=0,
                  critic_history_frames=1, esra=None, esra_index=None, esra_width=0,
-                 critic_truth_index=None, critic_truth_width=0):
+                 critic_truth_index=None, critic_truth_width=0, static_feature_size=0):
         # The critic-only indices need no handling here: the value MLP consumes
         # the whole state block, including the progress and reward-state channels
         # and the true object pose of env.perception.
         # The exception is the ESRA privileged block without esra.privilegedCritic.
         # The critic keeps the GFM even with the ESRA-v2 actor.
         Model.__init__(self, observation_space, action_space, device)
-        self.stacked_history_frames = stacked_history_frames(
-            self.num_observations, actor_history_frames, critic_history_frames)
+        init_teacher_history(self, actor_history_frames, critic_history_frames,
+                             num_features, encode_dim, static_feature_size)
         # 1 (every run before criticHistoryFrames): the newest frame only, the original critic.
         self.critic_history_frames = critic_history_frames
-        self.frame_observations = self.num_observations // self.stacked_history_frames
         DeterministicMixin.__init__(self)
         PredictAttentionSelector.__init__(self, d_model=64, obj_feat_dim=encode_dim or 128,
                                           future_pose_dim=num_future_pose_obs - 1 if num_future_pose_obs else 0,
@@ -451,7 +481,7 @@ class Value(DeterministicMixin, Model, PredictAttentionSelector):
         future_end = -(self.notrain_obs_num + self.num_actions + num_tsil_obs)
         self.future_pose_slice = slice(future_end - num_future_pose_obs, future_end - 1)
         # The critic MLP keeps the whole state block, tokens included; its GFM also attends to them.
-        body_width = self.frame_observations - self.num_features - self.notrain_obs_num - self.num_actions
+        body_width = self.frame_observations - self.frame_feature_size - self.notrain_obs_num - self.num_actions
         self.margin_token_slice = margin_token_slice(body_width, self.notrain_obs_num, self.num_actions,
                                                      num_features, margin_index, margin_tokens,
                                                      margin_token_dim, margin_scalars)
@@ -470,47 +500,25 @@ class Value(DeterministicMixin, Model, PredictAttentionSelector):
             self.feature_encoder = nn.Sequential(nn.Linear(self.num_features, 512), # input : (envs,1024), output : (envs,512)
                                                   nn.ELU(),
                                                   nn.Linear(512, self.encode_dim),) # input : (envs,512), output : (envs,128)
-        self.critic_frame_dim = (self.frame_observations - self.num_features + self.encode_dim - self.notrain_obs_num + 6 - strip_width
+        self.critic_frame_dim = (body_width + self.num_actions + 6 - strip_width
+                                 + self.encode_dim - self.static_encode_dim
                                  if num_features > 0 else self.frame_observations)
-        self.net = nn.Sequential(nn.Linear(self.critic_frame_dim * critic_history_frames, 512),
+        input_width = self.critic_frame_dim * critic_history_frames + self.static_encode_dim
+        self.net = nn.Sequential(nn.Linear(input_width, 512),
                             nn.ELU(),
                             nn.Linear(512, 256),
                             nn.ELU(),
                             nn.Linear(256, 128),
                             nn.ELU(),
                             nn.Linear(128, 1))
-        cprint(f"Critic MLP input: {self.critic_frame_dim} x {critic_history_frames} = {self.net[0].in_features} (oldest to current)", "yellow")
+        cprint(f"Critic MLP input: {self.critic_frame_dim} x {critic_history_frames} + "
+               f"{self.static_encode_dim} static = {input_width}", "yellow")
 
         self.log_std_parameter = nn.Parameter(torch.zeros(self.num_actions))
 
     def compute(self, inputs, role):
-        batch_shape = inputs["states"].shape[:-1]
-        # The newest critic_history_frames raw frames, each encoded like the actor's
-        # (1 frame: the original single-frame critic, bit for bit).
-        critic_width = self.critic_history_frames * self.frame_observations
-        inputs = {"states": inputs["states"][..., -critic_width:].reshape(-1, self.frame_observations)}
-        grasp_predict_local_pos_flat = inputs["states"][...,-6*self.cube_object_num-self.num_actions:-3*self.cube_object_num-self.num_actions]
-        grasp_predict_local_rpy_flat = inputs["states"][...,-3*self.cube_object_num-self.num_actions:-self.num_actions]
-        grasp_predict_local_pos = grasp_predict_local_pos_flat.view(-1, self.cube_object_num, 3)
-        grasp_predict_local_rpy = grasp_predict_local_rpy_flat.view(-1, self.cube_object_num, 3)
-        grasp_predict_local = torch.cat([grasp_predict_local_pos,grasp_predict_local_rpy],dim=-1)
-        cube_local_pos_rpy = inputs["states"][...,self.num_features:self.num_features+6]
-        last_action = inputs["states"][...,-self.num_actions:]
-
-        if self.num_features > 0:
-            features_encode = self.feature_encoder(inputs["states"][..., :self.num_features]) # input : (envs,1024), output : (envs,128)
-            future_pose_obs = inputs["states"][..., self.future_pose_slice] if self.future_pose_dim else None
-            state_block = inputs["states"][..., self.num_features:-self.notrain_obs_num-self.num_actions]
-            right_predict_point = self.attention_forward(grasps=grasp_predict_local, obj_feat=features_encode,
-                                                        pose=cube_local_pos_rpy, future_pose_obs=future_pose_obs,
-                                                        tokens=margin_tokens_from(state_block, self.margin_token_slice,
-                                                                                  self.num_tokens, self.token_dim))
-            for position, width in self.critic_strip_blocks:
-                state_block = torch.cat((state_block[..., :position], state_block[..., position + width:]), dim=-1)
-            frame_inputs = torch.cat([state_block, last_action, features_encode, right_predict_point], dim=-1)
-        else:
-            frame_inputs = inputs["states"]
-        values = self.net(frame_inputs.reshape(*batch_shape, self.critic_frame_dim * self.critic_history_frames))
+        values = self.net(gfm_history_inputs(self, inputs["states"], self.critic_history_frames,
+                                             self.critic_strip_blocks))
         return values, {}
 
 
@@ -705,11 +713,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     if esra_layout is not None:
         # The ESRA actor un-normalizes its geometry inputs: keep those channels unclipped.
         from utils.esra_ppo import ESRAStateScaler
-        from modules.esra import esra_geometry_channels, stacked_channels
-        frames = env.observation_space.shape[0] // esra_layout["frame_width"]
         cfg_ppo["state_preprocessor"] = ESRAStateScaler
-        cfg_ppo["state_preprocessor_kwargs"]["unclipped"] = stacked_channels(
-            esra_geometry_channels(esra_layout), esra_layout["frame_width"], frames)
+        cfg_ppo["state_preprocessor_kwargs"]["unclipped"] = models_ppo["policy"].stacked_geometry_channels()
     cfg_ppo["value_preprocessor"] = RunningStandardScaler
     cfg_ppo["value_preprocessor_kwargs"] = {"size": 1, "device": device}
     cfg_ppo["tsil"] = deepcopy(cfg["env"]["tsil"])

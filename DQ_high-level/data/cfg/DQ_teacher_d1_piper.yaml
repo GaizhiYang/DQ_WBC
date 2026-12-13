@@ -93,6 +93,9 @@ env:
   baseObjectDisThreshold: 0.35
   holdSteps: 10
   lastCommands: false
+  # High-level only: omit wheel angles, finger coordinates and pitch. Store
+  # one static object feature per history. Older saved YAMLs omit this key.
+  compactTeacherObs: true
   noVelocityObs: true
   criticTimeObs: true
   criticRewardStateObs: false

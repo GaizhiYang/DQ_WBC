@@ -21,6 +21,8 @@ ACTIONS, GRASPS = 9, 180
 
 def task_with(*methods, base=None):
     """Production B1Z1PickMulti methods on a stand-in base class."""
+    if "_compute_observations" in methods:
+        methods += ("_grasp_observation_rpy",)
     node = ast.ClassDef(name="Task", bases=[ast.Name(id="Base", ctx=ast.Load())],
                         keywords=[], decorator_list=[],
                         body=[method_node("b1z1_pickmulti.py", "B1Z1PickMulti", name)
