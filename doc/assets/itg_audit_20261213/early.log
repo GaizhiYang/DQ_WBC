@@ -1,0 +1,180 @@
+Checkpoint: /home/hehui/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-multi-ekf/esra_pos_nosup_multi30_s44/checkpoints/agent_10000.pt
+Saved config: /home/hehui/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-multi-ekf/esra_pos_nosup_multi30_s44/DQ_teacher_d1_piper.yaml (d1_piper_l, Level03)
+Task: Level03, the run's saved settings: standstill start, carrier <= 0.45 m/s per axis and 0.4 rad/s, stop/reverse 0/0, start 1.5-2.5 m
+Objects (30): green_bowl, sugar_box, potato_chip_1, plastic_peach, plastic_banana, green_cup, magic_clean, power_drill, soap_dish, yellow_bowl, pitcher, blue_tea_box, mug, lipton_tea, plastic_lemon, plastic_apple, plate_holder, book_holder_3, blue_moon, plastic_orange, pink_tea_box, bleach_cleanser, phillips_screwdriver, doraemon_bowl, orange_cup, blue_cup, cleanser, bowl, clear_box, suger_1
+Environments: 1020 (34 per object); waves: [34]; episodes per object: 34; seed: 2026
+Output: /home/hehui/DQ_WBC/doc/assets/itg_audit_20261213/early
+Cameras: command line (statistics only: the policy observes the simulator's object pose)
+Front camera: on base at (0.390, 0.000, 0.050) m, rpy (0, -10, 0) deg, FOV 69x42 deg, range 0.3-3 m
+Wrist camera: on end_effector at (0.065, 0.000, -0.130) m, rpy (-90, -90, 0) deg, FOV 69x42 deg, range 0.18-1.5 m
+Loss-of-view thresholds: 0.5, 1, 1.5 s
+Note: these are the assumed D435 mounts (utils/camera_model.py); set the real ones with --front_camera_* / --wrist_camera_*.
+Importing module 'gym_38' (/home/hehui/DQ_WBC/third_party/isaacgym/python/isaacgym/_bindings/linux-x86_64/gym_38.so)
+Setting GYM_USD_PLUG_INFO_PATH to /home/hehui/DQ_WBC/third_party/isaacgym/python/isaacgym/_bindings/linux-x86_64/usd/plugInfo.json
+PyTorch version 2.4.1+cu121
+Device count 1
+/home/hehui/DQ_WBC/third_party/isaacgym/python/isaacgym/_bindings/src/gymtorch
+Using /home/hehui/.cache/torch_extensions/py38_cu121 as PyTorch extensions root...
+Emitting ninja build file /home/hehui/.cache/torch_extensions/py38_cu121/gymtorch/build.ninja...
+Building extension module gymtorch...
+Allowing ninja to set a default number of workers... (overridable by setting the environment variable MAX_JOBS=N)
+ninja: no work to do.
+Loading extension module gymtorch...
+Gym has been unmaintained since 2022 and does not support NumPy 2.0 amongst other critical functionality.
+Please upgrade to Gymnasium, the maintained drop-in replacement of Gym, or contact the authors of your software and request that they upgrade.
+Users of this version of Gym should be able to simply replace 'import gym' with 'import gymnasium as gym' in the vast majority of cases.
+See the migration guide at https://gymnasium.farama.org/introduction/migration_guide/ for additional information.
+[38;20m[skrl:INFO] Seed: 2026[0m
+Training script: /home/hehui/DQ_WBC/DQ_high-level/train_multistate_DQ_teacher.py
+Using config file: /home/hehui/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-multi-ekf/esra_pos_nosup_multi30_s44/DQ_teacher_d1_piper.yaml
+Teacher history frames: actor 4, critic 4
+Teacher future pose observations: {'enabled': True, 'gfmFuturePoses': True, 'horizons': [0.3, 0.6, 0.9], 'history': 5, 'qScale': 10.0, 'rScale': 0.0001}
+Teacher velocity observations: disabled
+Teacher perception: ground-truth object pose at every step
+Teacher critic episode-progress input: enabled
+Teacher critic reward-state input: disabled
+Teacher reward options: {'commandRewardSchedule': 'step', 'commandRewardRampFraction': 0.2, 'approachShaping': 'record', 'shapingGamma': 0.99}
+Main line A margin: model=new:mlp reward=True tokens=False curriculum=disabled online=True
+ESRA-v2: actor=True supervision=False privileged critic=True privileged actor (upper bound)=False
+Using 30 object asset(s): green_bowl, sugar_box, potato_chip_1, plastic_peach, plastic_banana, green_cup, magic_clean, power_drill, soap_dish, yellow_bowl, pitcher, blue_tea_box, mug, lipton_tea, plastic_lemon, plastic_apple, plate_holder, book_holder_3, blue_moon, plastic_orange, pink_tea_box, bleach_cleanser, phillips_screwdriver, doraemon_bowl, orange_cup, blue_cup, cleanser, bowl, clear_box, suger_1
+Teacher action scaling: normalized
+Teacher EE-goal increment limits per step: {'eeDeltaPositionLimit': 0.05, 'eeDeltaRotationLimit': 0.1}
+/home/hehui/DQ_WBC/DQ_high-level/utils/grasp_candidates.py:18: FutureWarning: You are using `torch.load` with `weights_only=False` (the current default value), which uses the default pickle module implicitly. It is possible to construct malicious pickle data which will execute arbitrary code during unpickling (See https://github.com/pytorch/pytorch/blob/main/SECURITY.md#untrusted-models for more details). In a future release, the default value for `weights_only` will be flipped to `True`. This limits the functions that could be executed during unpickling. Arbitrary objects will no longer be allowed to be loaded via this mode unless they are explicitly allowlisted by the user via `torch.serialization.add_safe_globals`. We recommend you start setting `weights_only=True` for any use case where you don't have full control of the loaded file. Please open an issue on GitHub for any issues related to this experimental feature.
+  cube_states = torch.load(cube_root_states_info_path, map_location="cpu")[0]
+cube_states.shape is torch.Size([30, 13])
+env_num is 1020
+B1Z1PickMulti is called
+[ DQ_Bench ] Task_Level : Level03 !
+camera mode is full
+/home/hehui/miniconda3/envs/dqwbc/lib/python3.8/site-packages/gym/spaces/box.py:127: UserWarning: [33mWARN: Box bound precision lowered by casting to float32[0m
+  logger.warn(f"Box bound precision lowered by casting to {self.dtype}")
+graphics_device is -1
+Not connected to PVD
++++ Using GPU PhysX
+Physics Engine: PhysX
+Physics Device: cuda:0
+GPU Pipeline: enabled
+Environment source: /home/hehui/DQ_WBC/DQ_high-level/envs/b1z1_base.py
+Ground terrain: plane
+############## len(self.obj_list) is 30 ################
+Using VHACD cache directory '/home/hehui/.isaacgym/vhacd'
+Found existing convex decomposition for mesh 'data/asset/obj_set/green_bowl/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/sugar_box/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/potato_chip_1/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/plastic_peach/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/plastic_banana/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/green_cup/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/magic_clean/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/power_drill/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/soap_dish/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/yellow_bowl/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/pitcher/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/blue_tea_box/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/mug/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/lipton_tea/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/plastic_lemon/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/plastic_apple/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/plate_holder/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/book_holder_3/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/blue_moon/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/plastic_orange/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/pink_tea_box/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/bleach_cleanser/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/phillips_screwdriver/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/doraemon_bowl/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/orange_cup/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/blue_cup/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/cleanser/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/bowl/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/clear_box/collision.obj'
+Found existing convex decomposition for mesh 'data/asset/obj_set/suger_1/collision.obj'
+Cylinder is not natively supported, tesellated mesh will be used
+Cylinder is not natively supported, tesellated mesh will be used
+Cylinder is not natively supported, tesellated mesh will be used
+Cylinder is not natively supported, tesellated mesh will be used
+rigid_body count is  38
+!!!!!!!! start to initialize predictpoint !!!!!!!!!!!! 
+!!!!!!!! finish initialize predictpoint !!!!!!!!!!!! 
+Actor MLP input: 230 x 4 + 0 static + 32 ESRA = 952
+Critic MLP input: 248 x 4 + 0 static = 992
+/home/hehui/miniconda3/envs/dqwbc/lib/python3.8/site-packages/torch/optim/lr_scheduler.py:60: UserWarning: The verbose parameter is deprecated. Please use get_last_lr() to access the learning rate.
+  warnings.warn(
+Loading checkpoint:  /home/hehui/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-multi-ekf/esra_pos_nosup_multi30_s44/checkpoints/agent_10000.pt
+/home/hehui/DQ_WBC/third_party/skrl/skrl/agents/torch/base.py:429: FutureWarning: You are using `torch.load` with `weights_only=False` (the current default value), which uses the default pickle module implicitly. It is possible to construct malicious pickle data which will execute arbitrary code during unpickling (See https://github.com/pytorch/pytorch/blob/main/SECURITY.md#untrusted-models for more details). In a future release, the default value for `weights_only` will be flipped to `True`. This limits the functions that could be executed during unpickling. Arbitrary objects will no longer be allowed to be loaded via this mode unless they are explicitly allowlisted by the user via `torch.serialization.add_safe_globals`. We recommend you start setting `weights_only=True` for any use case where you don't have full control of the loaded file. Please open an issue on GitHub for any issues related to this experimental feature.
+  modules = torch.load(path, map_location=self.device)
+[33;20m[skrl:WARNING] Cannot load the esra_schedule module. The agent doesn't have such an instance[0m
+/home/hehui/DQ_WBC/DQ_high-level/envs/b1z1_pickmulti.py:1200: UserWarning: torch.range is deprecated and will be removed in a future release because its behavior is inconsistent with Python's range builtin. Instead, use torch.arange, which produces values in [start, end).
+  changed_env_ids = torch.range(0, self.num_envs-1, dtype=int, device=self.device)[obj_move_prob < self.obj_move_prob] # This is a tensor with the length of env_nums
+[Success step=10010 window=3000] total 0.0% (0/2) | green_bowl N/A (0/0) | sugar_box N/A (0/0) | potato_chip_1 N/A (0/0) | plastic_peach N/A (0/0) | plastic_banana N/A (0/0) | green_cup N/A (0/0) | magic_clean 0.0% (0/2) | power_drill N/A (0/0) | soap_dish N/A (0/0) | yellow_bowl N/A (0/0) | pitcher N/A (0/0) | blue_tea_box N/A (0/0) | mug N/A (0/0) | lipton_tea N/A (0/0) | plastic_lemon N/A (0/0) | plastic_apple N/A (0/0) | plate_holder N/A (0/0) | book_holder_3 N/A (0/0) | blue_moon N/A (0/0) | plastic_orange N/A (0/0) | pink_tea_box N/A (0/0) | bleach_cleanser N/A (0/0) | phillips_screwdriver N/A (0/0) | doraemon_bowl N/A (0/0) | orange_cup N/A (0/0) | blue_cup N/A (0/0) | cleanser N/A (0/0) | bowl N/A (0/0) | clear_box N/A (0/0) | suger_1 N/A (0/0)
+grid probe wave 0 active transitions 35486
+object                    n success        95% CI   time dropped knocked nograsp  fell  lost chassis other tipped v_close s/f
+-----------------------------------------------------------------------------------------------------------------------------
+book_holder_3            34   0.324  [0.19, 0.49]   7.13    0.00    0.00    0.18  0.44  0.00    0.00  0.06   0.44   0.11/0.23
+pitcher                  34   0.324  [0.19, 0.49]   5.00    0.00    0.00    0.00  0.68  0.00    0.00  0.00   0.59   0.16/0.23
+lipton_tea               34   0.471  [0.31, 0.63]   5.52    0.00    0.03    0.03  0.47  0.00    0.00  0.00   0.50   0.05/0.10
+power_drill              34   0.500  [0.34, 0.66]   5.28    0.00    0.00    0.00  0.50  0.00    0.00  0.00   0.44   0.09/0.10
+plastic_banana           34   0.794  [0.63, 0.90]   5.45    0.00    0.00    0.00  0.21  0.00    0.00  0.00   1.00   0.06/0.20
+magic_clean              34   0.824  [0.66, 0.92]   5.21    0.00    0.00    0.00  0.18  0.00    0.00  0.00   0.21   0.04/0.17
+plate_holder             34   0.853  [0.70, 0.94]   5.42    0.00    0.00    0.00  0.15  0.00    0.00  0.00   0.97   0.16/0.30
+phillips_screwdriver     34   0.882  [0.73, 0.95]   5.13    0.00    0.03    0.00  0.09  0.00    0.00  0.00   0.44   0.10/0.21
+sugar_box                34   0.882  [0.73, 0.95]   5.53    0.00    0.00    0.00  0.12  0.00    0.00  0.00   0.21   0.09/0.15
+bowl                     34   0.912  [0.77, 0.97]   4.90    0.00    0.00    0.00  0.09  0.00    0.00  0.00   1.00   0.24/0.35
+mug                      34   0.912  [0.77, 0.97]   5.36    0.00    0.00    0.00  0.09  0.00    0.00  0.00   0.88   0.10/0.12
+orange_cup               34   0.912  [0.77, 0.97]   5.26    0.00    0.00    0.00  0.09  0.00    0.00  0.00   0.76   0.09/0.14
+potato_chip_1            34   0.912  [0.77, 0.97]   5.10    0.00    0.00    0.00  0.09  0.00    0.00  0.00   0.18   0.05/0.13
+blue_moon                34   0.941  [0.81, 0.98]   4.93    0.00    0.00    0.00  0.06  0.00    0.00  0.00   0.15   0.06/0.14
+blue_tea_box             34   0.941  [0.81, 0.98]   5.42    0.00    0.00    0.00  0.06  0.00    0.00  0.00   0.18   0.04/0.05
+clear_box                34   0.941  [0.81, 0.98]   4.87    0.00    0.00    0.00  0.06  0.00    0.00  0.00   1.00   0.28/0.26
+soap_dish                34   0.941  [0.81, 0.98]   5.13    0.00    0.00    0.00  0.06  0.00    0.00  0.00   0.94   0.11/0.83
+bleach_cleanser          34   0.971  [0.85, 0.99]   4.87    0.00    0.00    0.00  0.03  0.00    0.00  0.00   0.03   0.05/0.21
+cleanser                 34   0.971  [0.85, 0.99]   5.16    0.00    0.00    0.00  0.03  0.00    0.00  0.00   0.09   0.04/0.05
+doraemon_bowl            34   0.971  [0.85, 0.99]   5.22    0.00    0.00    0.00  0.03  0.00    0.00  0.00   1.00      0.14/-
+green_bowl               34   0.971  [0.85, 0.99]   5.31    0.00    0.00    0.00  0.03  0.00    0.00  0.00   1.00   0.16/0.25
+green_cup                34   0.971  [0.85, 0.99]   5.30    0.00    0.00    0.00  0.03  0.00    0.00  0.00   0.38   0.06/0.04
+pink_tea_box             34   0.971  [0.85, 0.99]   5.58    0.00    0.00    0.00  0.03  0.00    0.00  0.00   0.24   0.04/0.06
+plastic_peach            34   0.971  [0.85, 0.99]   4.81    0.00    0.00    0.00  0.03  0.00    0.00  0.00   0.26   0.06/0.34
+blue_cup                 34   1.000  [0.90, 1.00]   5.54    0.00    0.00    0.00  0.00  0.00    0.00  0.00   0.59      0.07/-
+plastic_apple            34   1.000  [0.90, 1.00]   5.07    0.00    0.00    0.00  0.00  0.00    0.00  0.00   0.15      0.07/-
+plastic_lemon            34   1.000  [0.90, 1.00]   5.16    0.00    0.00    0.00  0.00  0.00    0.00  0.00   0.94      0.08/-
+plastic_orange           34   1.000  [0.90, 1.00]   4.89    0.00    0.00    0.00  0.00  0.00    0.00  0.00   0.26      0.04/-
+suger_1                  34   1.000  [0.90, 1.00]   5.27    0.00    0.00    0.00  0.00  0.00    0.00  0.00   0.21      0.04/-
+yellow_bowl              34   1.000  [0.90, 1.00]   5.12    0.00    0.00    0.00  0.00  0.00    0.00  0.00   1.00      0.20/-
+OVERALL                1020   0.869  [0.85, 0.89]   5.22    0.00    0.00    0.01  0.12  0.00    0.00  0.00   0.53   0.08/0.16
+macro success (mean over objects): 0.869; objects below 0.8: book_holder_3, lipton_tea, pitcher, plastic_banana, power_drill
+object                   vis  front  wrist  start  close gap p90 unmeas90 lost>0.5 succ<0.5   lost>1   succ<1 lost>1.5 succ<1.5
+-------------------------------------------------------------------------------------------------------------------------------
+bleach_cleanser         0.57   0.54   0.27   0.85   0.59    2.78        -     0.91    0.059     0.91    0.059     0.91    0.059
+plastic_lemon           0.58   0.57   0.39   0.85   0.56    2.62        -     1.00    0.000     1.00    0.000     0.97    0.029
+clear_box               0.58   0.58   0.31   0.82   0.71    2.27        -     1.00    0.000     1.00    0.000     0.97    0.029
+plastic_apple           0.59   0.59   0.37   0.71   0.47    2.48        -     1.00    0.000     1.00    0.000     1.00    0.000
+plastic_orange          0.60   0.60   0.39   0.85   0.68    2.61        -     1.00    0.000     1.00    0.000     0.97    0.029
+suger_1                 0.60   0.60   0.33   0.71   0.71    2.77        -     1.00    0.000     1.00    0.000     1.00    0.000
+pink_tea_box            0.60   0.59   0.37   0.91   0.53    2.78        -     0.97    0.000     0.97    0.000     0.94    0.029
+plastic_peach           0.60   0.60   0.37   0.76   0.68    2.57        -     0.97    0.000     0.97    0.000     0.88    0.088
+cleanser                0.61   0.61   0.36   0.88   0.74    2.58        -     0.94    0.029     0.94    0.029     0.94    0.029
+blue_moon               0.62   0.57   0.35   0.76   0.71    2.56        -     0.85    0.088     0.85    0.088     0.85    0.088
+potato_chip_1           0.63   0.61   0.36   0.76   0.68    2.56        -     0.85    0.059     0.85    0.059     0.85    0.059
+yellow_bowl             0.64   0.64   0.33   0.68   0.76    2.46        -     1.00    0.000     0.97    0.029     0.79    0.206
+blue_tea_box            0.64   0.64   0.39   0.79   0.68    2.61        -     0.94    0.000     0.94    0.000     0.91    0.029
+doraemon_bowl           0.64   0.63   0.34   0.85   0.70    2.62        -     0.94    0.029     0.91    0.059     0.82    0.147
+magic_clean             0.65   0.63   0.24   0.88   0.59    2.63        -     0.79    0.029     0.79    0.029     0.79    0.029
+soap_dish               0.65   0.65   0.35   0.76   0.76    2.54        -     0.94    0.000     0.94    0.000     0.79    0.147
+green_cup               0.66   0.60   0.41   0.85   0.68    2.60        -     0.88    0.088     0.85    0.118     0.85    0.118
+green_bowl              0.67   0.66   0.36   0.85   0.88    2.25        -     0.97    0.000     0.97    0.000     0.88    0.088
+orange_cup              0.69   0.62   0.40   0.74   0.68    2.70        -     0.79    0.147     0.76    0.147     0.71    0.206
+plastic_banana          0.69   0.65   0.42   0.82   0.68    2.29        -     0.88    0.088     0.82    0.088     0.74    0.147
+blue_cup                0.70   0.63   0.40   0.85   0.71    2.82        -     0.79    0.206     0.79    0.206     0.76    0.235
+bowl                    0.70   0.67   0.42   0.91   0.94    1.68        -     0.91    0.029     0.88    0.059     0.56    0.353
+power_drill             0.73   0.72   0.31   0.76   0.71    2.77        -     0.65    0.000     0.59    0.000     0.56    0.029
+mug                     0.81   0.63   0.57   0.74   0.79    2.26        -     0.50    0.441     0.44    0.500     0.44    0.500
+book_holder_3           0.84   0.76   0.56   0.91   0.62    2.78        -     0.47    0.000     0.29    0.059     0.26    0.059
+pitcher                 0.86   0.78   0.69   0.82   1.00    1.52        -     0.53    0.000     0.44    0.000     0.15    0.265
+plate_holder            0.87   0.70   0.63   0.91   0.91    1.68        -     0.38    0.529     0.32    0.529     0.24    0.618
+phillips_screwdriver    0.89   0.66   0.81   0.79   0.97    1.78        -     0.35    0.559     0.26    0.647     0.26    0.647
+lipton_tea              0.98   0.80   0.87   0.85   0.94    0.16        -     0.06    0.441     0.03    0.441     0.03    0.441
+sugar_box               0.98   0.66   0.92   0.71   1.00    0.14        -     0.03    0.882     0.00    0.882     0.00    0.882
+OVERALL                 0.69   0.64   0.44   0.81   0.73    2.62        -     0.78    0.124     0.75    0.134     0.70    0.186
+vis/front/wrist: mean share of steps with the object visible; start/close: visible at reset and at the first closing; unmeas90: p90 of the longest time without a measurement (env.perception runs, in-hand tracking counts); lost>T: episodes that lose the object for at least T s; succ<T: success rate if such a loss failed the episode.
+Saved 1020 episodes: /home/hehui/DQ_WBC/doc/assets/itg_audit_20261213/early
+[38;20m[skrl:INFO] Closing environment[0m
+[38;20m[skrl:INFO] Environment closed[0m
