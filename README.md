@@ -1,8 +1,7 @@
 git -C /home/hehui/DQ_WBC add -f DQ_high-level/DQ_teacher/d1-piper-pick-multi-dqnet/dqnet_multi30_s44_no_vel
 
 
-视频录制脚本:
-cd /home/hehui/DQ_WBC
+cd /home/hehui/
 conda activate dqwbc
 
 bash DQ_high-level/play_teacher_sgs_ekf.sh \
