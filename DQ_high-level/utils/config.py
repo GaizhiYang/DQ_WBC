@@ -325,6 +325,15 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
         raise ValueError("--stop_after must be positive")
     env_cfg = cfg["env"]
     apply_teacher_robot_config(cfg, args)
+    if env_cfg.get("robotProfile") == "d1_piper_l":
+        # The launcher passes the current YAML even on resume. Old runs have
+        # no compactTeacherObs key and must keep their original input shapes.
+        if args.checkpoint:
+            saved = _saved_teacher_settings(args.checkpoint)
+            if saved is not None:
+                env_cfg["compactTeacherObs"] = saved[1].get("compactTeacherObs", False)
+        if not isinstance(env_cfg.setdefault("compactTeacherObs", False), bool):
+            raise ValueError("env.compactTeacherObs must be a boolean")
     if getattr(args, "motion_level", None) is not None:
         env_cfg["D1_bench_task_level"] = args.motion_level
     if getattr(args, "level03_preset", None) is not None:
@@ -533,12 +542,8 @@ def apply_critic_history_config(cfg, args):
     return frames
 
 
-def saved_history_frames(checkpoint):
-    """(actor, critic) frames a saved run trained with, or None if its files are missing.
-
-    teacher_run.json records explicit CLI values (resolved values in newer runs);
-    otherwise the run's saved YAML copy holds them. A run without a key used 1.
-    """
+def _saved_teacher_settings(checkpoint):
+    """Saved arguments and YAML environment settings, independent of the launcher's defaults."""
     run_dir = Path(checkpoint).expanduser().resolve().parent.parent
     metadata_path = run_dir / "teacher_run.json"
     if not metadata_path.is_file():
@@ -553,6 +558,15 @@ def saved_history_frames(checkpoint):
             with path.open() as stream:
                 saved_env = (yaml.safe_load(stream) or {}).get("env", {})
             break
+    return arguments, saved_env
+
+
+def saved_history_frames(checkpoint):
+    """Use the run's resolved frame counts, falling back to its YAML or one frame."""
+    saved = _saved_teacher_settings(checkpoint)
+    if saved is None:
+        return None
+    arguments, saved_env = saved
     frames = []
     for name, key in (("actor_history_frames", "actorHistoryFrames"),
                       ("critic_history_frames", "criticHistoryFrames")):

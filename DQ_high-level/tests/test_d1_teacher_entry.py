@@ -30,6 +30,18 @@ def entry_function(name, **globals_):
 
 
 class D1TeacherEntryTests(unittest.TestCase):
+    def test_checkpoint_layout_overrides_launcher_yaml(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "teacher_run.json").write_text(json.dumps({"config_file": SOURCE.name}))
+            args = config.get_params(["--checkpoint", str(path / "checkpoints/agent_24.pt")])
+            for saved, expected in (({}, False), ({"compactTeacherObs": True}, True)):
+                (path / SOURCE.name).write_text(json.dumps({"env": saved}))
+                cfg = config.load_cfg(SOURCE)
+                cfg["env"]["compactTeacherObs"] = not expected
+                config.configure_teacher_experiment(cfg, args)
+                self.assertIs(cfg["env"]["compactTeacherObs"], expected)
+
     def test_yaml_paths_and_start_pose_survive_default_cli_and_snapshot(self):
         cfg = config.load_cfg(SOURCE)
         args = config.get_params([])

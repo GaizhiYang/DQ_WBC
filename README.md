@@ -1,6 +1,7 @@
 git -C /home/hehui/DQ_WBC add -f DQ_high-level/DQ_teacher/d1-piper-pick-multi-dqnet/dqnet_multi30_s44_no_vel
 
 
+
 cd /home/hehui/
 conda activate dqwbc
 

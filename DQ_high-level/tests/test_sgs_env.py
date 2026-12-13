@@ -18,6 +18,7 @@ import warnings
 
 import torch
 
+from utils.camera_model import perception_config
 from utils.episode_statistics import RecentEpisodeStatistics
 from utils.pick_success import RollingEpisodeSuccess, advance_pick_hold, lifted_grasp_mask
 
@@ -64,6 +65,7 @@ def euler_from_quat(q):
 
 
 NAMESPACE = {
+    "perception_config": perception_config,
     "torch": torch, "Tensor": torch.Tensor, "F": torch.nn.functional,
     "tqdm": SimpleNamespace(write=print),
     "quat_apply": quat_apply, "quat_rotate_inverse": quat_rotate_inverse,
@@ -154,7 +156,7 @@ def production_environment_class():
                "update_roboinfo", "step", "check_termination", "_yaw_deviation",
                "_reset_pick_state", "_record_episode_outcomes", "_update_curr_dist",
                "_current_object_pose_in_arm_frame", "_update_object_pose_prediction",
-               "_future_object_observations")
+               "_future_object_observations", "_reset_perception")
     cls = ast.ClassDef(
         name="B1Z1PickMulti", bases=[ast.Name(id="B1Z1Base", ctx=ast.Load())],
         keywords=[], body=[method_node("b1z1_pickmulti.py", "B1Z1PickMulti", name)

@@ -16,6 +16,8 @@ def teacher_gfm_kwargs(env):
         "num_future_pose_obs": getattr(env, "num_future_pose_obs", 0) if enabled else 0,
         "num_tsil_obs": getattr(env, "num_tsil_obs", 0),
     }
+    if getattr(env, "static_feature_size", 0):
+        kwargs["static_feature_size"] = env.static_feature_size
     critic_time_index = getattr(env, "critic_time_obs_index", None)
     if critic_time_index is not None:
         kwargs["critic_time_index"] = critic_time_index

@@ -51,6 +51,22 @@ class FakeTask:
 
 
 class WrapperTests(unittest.TestCase):
+    def test_static_object_is_stored_once_across_partial_resets(self):
+        task = FakeTask()
+        task.static_feature_size = 1
+        env = IsaacGymPreview3Wrapper(task, actor_history_frames=2, critic_history_frames=3)
+        self.assertEqual(env.observation_space.shape, (4,))
+        first, _ = env.reset()
+        env.step(None)
+        second = env.step(None)[0]
+        task.reset_buf[0] = 1
+        reset, _ = env.reset()
+        self.assertEqual(env._actor_history.buffer.shape, (2, 3, 1))
+        torch.testing.assert_close(first[0], torch.tensor([10., 10., 10., 10.]))
+        torch.testing.assert_close(second[0], torch.tensor([12., 10., 11., 12.]))
+        torch.testing.assert_close(reset[0], torch.tensor([20., 20., 20., 20.]))
+        torch.testing.assert_close(reset[1], second[1])
+
     def test_order_partial_reset_and_no_aliasing(self):
         task = FakeTask()
         env = IsaacGymPreview3Wrapper(task, actor_history_frames=4)

@@ -158,7 +158,7 @@ class TeacherGripperInterfaceTests(unittest.TestCase):
         root = torch.zeros(count, 13, dtype=q.dtype)
         root[:, 6] = 1.
         env = SimpleNamespace(num_envs=count, device='cpu', robot_spec=spec,
-                              arm_orientation_representation='rpy',
+                              arm_orientation_representation='rpy', compact_teacher_obs=False,
                               robot_joint_order=order, _dof_pos=actual_q, _dof_vel=actual_dq,
                               _robot_root_states=root, _cube_root_states=root.clone(),
                               ee_pos=root[:, :3].clone(), ee_orn=root[:, 3:7].clone(),
@@ -187,6 +187,18 @@ class TeacherGripperInterfaceTests(unittest.TestCase):
         identity_6d = q.new_tensor([1., 0., 0., 0., 1., 0.]).expand(2, -1)
         torch.testing.assert_close(new_obs[:, 9:15], identity_6d)
         torch.testing.assert_close(new_obs[:, -12:-6], identity_6d)
+
+        env.compact_teacher_obs = True
+        env.commands[:] = q.new_tensor([.4, .7, -.2])
+        compact = METHODS['_compute_robot_obs'](env, ids)
+        self.assertEqual(compact.shape, (2, 67 + 6))
+        legs = [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14]
+        torch.testing.assert_close(compact[:, 15:27], q[ids][:, legs])
+        torch.testing.assert_close(compact[:, 27:33], q[ids, 16:22])
+        torch.testing.assert_close(compact[:, 33], q[ids, 22] - q[ids, 23])
+        torch.testing.assert_close(compact[:, 34:56], dq[ids, :22] * .05)
+        torch.testing.assert_close(compact[:, 56:58], env.commands[ids][:, [0, 2]])
+        torch.testing.assert_close(compact[:, 58:], new_obs[:, 65:])
 
     def test_only_one_teacher_action_selects_bounded_aperture(self):
         commands = torch.tensor([-2., -1., 0., .5, 1., 2.])

@@ -120,8 +120,8 @@ class IsaacGymPreview3Wrapper(Wrapper):
         :param env: The environment to wrap
         :type env: Any supported Isaac Gym environment (preview 3) environment
 
-        Observations stack max(actor, critic) raw frames, oldest first; the
-        actor and the critic each read their newest frames from that stack.
+        Stack max(actor, critic) frames, oldest first. A task with a static
+        prefix supplies it once, followed by the history of dynamic channels.
         """
         super().__init__(env)
 
@@ -132,10 +132,15 @@ class IsaacGymPreview3Wrapper(Wrapper):
         self.critic_history_frames = critic_history_frames
         self.history_frames = max(actor_history_frames, critic_history_frames)
         self._actor_history = ObservationHistory(self.history_frames)
+        self.static_feature_size = getattr(env, "static_feature_size", 0)
         space = env.observation_space
+
+        def stacked_bound(bound):
+            size = self.static_feature_size
+            return np.concatenate((bound[:size], np.tile(bound[size:], self.history_frames)))
+
         self._history_observation_space = gym.spaces.Box(
-            low=np.tile(space.low, self.history_frames),
-            high=np.tile(space.high, self.history_frames), dtype=space.dtype)
+            low=stacked_bound(space.low), high=stacked_bound(space.high), dtype=space.dtype)
 
         self._reset_once = True
         self._obs_dict = None
@@ -147,8 +152,10 @@ class IsaacGymPreview3Wrapper(Wrapper):
     def _stack_actor_observations(self, advance=False, reset_mask=None):
         if self.history_frames > 1:
             self._obs_dict = dict(self._obs_dict)
-            self._obs_dict["obs"] = self._actor_history.update(
-                self._obs_dict["obs"], advance=advance, reset_mask=reset_mask)
+            size = self.static_feature_size
+            obs = self._obs_dict["obs"]
+            history = self._actor_history.update(obs[:, size:], advance=advance, reset_mask=reset_mask)
+            self._obs_dict["obs"] = torch.cat((obs[:, :size], history), dim=-1) if size else history
 
     def step(self, actions: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, Any]:
         """Perform a step in the environment

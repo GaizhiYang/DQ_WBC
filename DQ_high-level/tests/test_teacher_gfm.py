@@ -28,7 +28,7 @@ def teacher_models():
                if (isinstance(node, ast.ClassDef) and node.name in ("Policy", "Value"))
                or (isinstance(node, ast.FunctionDef)
                    and node.name in ("margin_token_slice", "margin_tokens_from",
-                                     "stacked_history_frames"))]
+                                     "stacked_history_frames", "init_teacher_history", "gfm_history_inputs"))]
     namespace = dict(torch=torch, nn=nn, Model=Model, GaussianMixin=GaussianMixin,
                      DeterministicMixin=DeterministicMixin,
                      PredictAttentionSelector=PredictAttentionSelector,
@@ -118,6 +118,8 @@ class StudentTeacherGFMConfigurationTests(unittest.TestCase):
             expected = deepcopy(cfg)
             expected["env"]["posePrediction"] = prediction
             expected["env"]["noVelocityObs"] = True
+            # Saved teachers without explicit action limits use the original limits.
+            expected["env"].update(eeDeltaPositionLimit=0.02, eeDeltaRotationLimit=0.06)
             self.assertEqual(config_utils.restore_student_teacher_observation_config(cfg, checkpoint),
                              selected.resolve())
             self.assertEqual(cfg, expected)

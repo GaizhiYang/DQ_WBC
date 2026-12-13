@@ -190,6 +190,7 @@ class TemporalEnvironmentTests(unittest.TestCase):
         class Base:
             def _setup_obs_and_action_info(self, **kwargs):
                 self.dimensions = kwargs
+                self.cfg["env"]["numActions"] = kwargs["num_action"]
 
         node = ast.ClassDef(name="Task", bases=[ast.Name(id="Base", ctx=ast.Load())],
                             keywords=[], decorator_list=[], body=[method_node(
@@ -219,7 +220,8 @@ class TemporalEnvironmentTests(unittest.TestCase):
 
         node = ast.ClassDef(name="Task", bases=[ast.Name(id="Base", ctx=ast.Load())],
                             keywords=[], decorator_list=[], body=[method_node(
-                                "b1z1_pickmulti.py", "B1Z1PickMulti", "_compute_observations")])
+                                "b1z1_pickmulti.py", "B1Z1PickMulti", name)
+                                for name in ("_compute_observations", "_grasp_observation_rpy")])
         namespace = dict(NAMESPACE, Base=Base,
                          quat_conjugate=lambda q: q * torch.tensor([-1., -1., -1., 1.]),
                          quat_to_euler_zyx=lambda q: torch.zeros_like(q[..., :3]),
