@@ -325,7 +325,7 @@ reward:
   approachShaping: record
   shapingGamma: 0.99
   scales:
-    approaching: 0.5
+    approaching: 0.05
     lifting: 0.8
     pick_up: 50.0
     acc_penalty: -0.001
@@ -336,7 +336,7 @@ reward:
     rad_penalty: 0.0
     base_ang_pen: 0.0
     base_approaching: 0.01
-    grasp_base_height: 0.5
+    grasp_base_height: 0.0
     gripper_rate: 0.0
     limit_yaw_rotation_penalty: 0.0
     margin_shaping: 0.0
