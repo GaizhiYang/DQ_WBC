@@ -1,0 +1,60 @@
+# ONE representative per geometry family, for fresh D1 training.
+# Inherit the live robot, observation, task and reward settings. Runs save the resolved YAML.
+shapeSetFor: DQ_teacher_d1_piper.yaml
+shapeBank: data/asset/d1_shapes/inputs_v1.npz
+# Keep original dict_idx and Contact-GraspNet proposals. See recenter for pose corrections.
+keep:
+  - green_bowl
+  - sugar_box
+  - potato_chip_1
+  - plastic_peach
+  - plastic_banana
+  - green_cup
+  - magic_clean
+  - power_drill
+  - soap_dish
+  - pitcher
+  - blue_tea_box
+  - mug
+  - lipton_tea
+  - plastic_lemon
+  - plastic_apple
+  - plate_holder
+  - book_holder_3
+  - blue_moon
+  - plastic_orange
+  - bleach_cleanser
+  - phillips_screwdriver
+  - doraemon_bowl
+  - cleanser
+  - bowl
+  - clear_box
+  - suger_1
+# Object-local geometric proposals, stable poses (xyzw) and heights above table (m).
+# Offset shifts both meshes into the COM frame in a separate URDF when needed.
+add:
+  conditioner: {dict_idx: 30, source: obj_set, height: 0.01883, orientation: [-0.658375922, -0.238316286, 0.273222703, 0.659617956], scale: 1.0}
+  glue_1: {dict_idx: 31, source: obj_set, height: 0.058669, orientation: [0.060561604, 0.001998824, 0.0, 0.99816246], scale: 1.0}
+  glue_2: {dict_idx: 32, source: obj_set, height: 0.070498, orientation: [-0.039311045, 0.009717349, 0.0, 0.999179771], scale: 1.0}
+  grey_plate: {dict_idx: 33, source: obj_set, height: 0.013042, orientation: [0.003251634, -0.004884967, 0.0, 0.999982782], scale: 1.0}
+  repellent: {dict_idx: 34, source: obj_set, height: 0.017716, orientation: [-0.684156379, -0.232682306, 0.264519523, 0.63860662], scale: 1.0}
+  suger_2: {dict_idx: 35, source: obj_set, height: 0.042562, orientation: [0.00899792, 0.010649163, 0.0, 0.999902812], scale: 1.0}
+  suger_3: {dict_idx: 36, source: obj_set, height: 0.045999, orientation: [0.010585749, 0.00567148, 0.0, 0.999927886], scale: 1.0}
+  can: {dict_idx: 37, source: unseen_obj_set, height: 0.070842, orientation: [0.000161618, 0.000745084, 0.0, 0.999999709], scale: 1.0, offset: [0.01707073, 0.009762856, -0.07058422]}
+  mini_claw_hammer_1: {dict_idx: 38, source: unseen_obj_set, height: 0.013641, orientation: [0.007206913, 0.001985778, 0.0, 0.999972058], scale: 1.0}
+  plastic_pear: {dict_idx: 39, source: unseen_obj_set, height: 0.030107, orientation: [0.002059601, -0.017961558, 0.0, 0.999836557], scale: 1.0, offset: [0.032438467, -0.012071843, -0.029735133]}
+  plastic_plum: {dict_idx: 40, source: unseen_obj_set, height: 0.024466, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0, offset: [0.007719844, -0.01932702, -0.023619292]}
+  poker_1: {dict_idx: 41, source: unseen_obj_set, height: 0.011211, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+  pudding_box: {dict_idx: 42, source: unseen_obj_set, height: 0.020003, orientation: [0.00968744, -0.009692337, 0.0, 0.999906102], scale: 1.0}
+  rubiks_cube: {dict_idx: 43, source: unseen_obj_set, height: 0.028982, orientation: [-0.000374097, -0.000699821, 0.0, 0.999999685], scale: 1.0, offset: [0.01621905, 0.000485291, -0.028589928]}
+  soap: {dict_idx: 44, source: unseen_obj_set, height: 0.017601, orientation: [0.037381449, -0.002203796, 0.0, 0.999298639], scale: 1.0}
+  square_plate_1: {dict_idx: 45, source: unseen_obj_set, height: 0.011004, orientation: [0.005680834, 0.0, 0.0, 0.999983864], scale: 1.0}
+  stapler_1: {dict_idx: 46, source: unseen_obj_set, height: 0.021637, orientation: [-0.001706248, -0.010634452, 0.0, 0.999941997], scale: 1.0}
+  tomato_can: {dict_idx: 47, source: unseen_obj_set, height: 0.050001, orientation: [0.000243725, -0.000775476, 0.0, 0.99999967], scale: 1.0, offset: [0.009342099, -0.084224244, -0.050025833]}
+  toothpaste_1: {dict_idx: 48, source: unseen_obj_set, height: 0.012737, orientation: [0.104052085, -0.013870095, 0.0, 0.99447513], scale: 1.0}
+# Existing fruits with off-centre mesh origins.
+# Preserve the original contacts by translating their object-frame coordinates too.
+recenter:
+  plastic_lemon: {height: 0.026536, orientation: [-0.02437054, 0.008449581, 0.0, 0.999667285], offset: [0.010826621, -0.021046649, -0.026248166]}
+  plastic_orange: {height: 0.031177, orientation: [-0.021106887, -0.035175482, 0.0, 0.999158238], offset: [0.006469672, 0.0165651, -0.030248879]}
+  plastic_peach: {height: 0.028737, orientation: [0.019366083, -0.01356873, 0.0, 0.999720383], offset: [0.014736788, -0.006518491, -0.028246509]}

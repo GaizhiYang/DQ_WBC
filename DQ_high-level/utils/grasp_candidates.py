@@ -3,6 +3,26 @@
 from termcolor import cprint
 
 
+def load_shape_inputs(path, names, num_envs):
+    """Match feature rows and local candidate transforms by name, even for ordered subsets."""
+    import numpy as np
+    import torch
+
+    with np.load(path, allow_pickle=False) as bank:
+        features = np.concatenate([bank['feature/' + name] for name in names])
+        grasps = np.stack([bank['grasp/' + name] for name in names])
+    if features.shape != (len(names), 1024) or not np.isfinite(features).all():
+        raise ValueError("Expected one finite 1024-D feature per shape")
+    if grasps.shape != (len(names), 30, 4, 4) or not np.isfinite(grasps).all():
+        raise ValueError("Expected 30 finite object-frame grasp transforms per shape")
+    rot = grasps[..., :3, :3]
+    if (not np.allclose(rot.swapaxes(-2, -1) @ rot, np.eye(3), atol=1e-3)
+            or not np.allclose(np.linalg.det(rot), 1., atol=1e-3)
+            or not np.allclose(grasps[..., 3, :], [0., 0., 0., 1.])):
+        raise ValueError("Invalid object-frame grasp transform")
+    return features, torch.from_numpy(grasps)[torch.arange(num_envs) % len(names)]
+
+
 def get_predict_point(camera_6p_info=None, cube_predict_info_path=None, cube_root_states_info_path=None, num_env=None, intervel=None, delta_height=None, object_indices=None):
     import json
     import os

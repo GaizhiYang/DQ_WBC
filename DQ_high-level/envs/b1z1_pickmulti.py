@@ -11,6 +11,7 @@ from tqdm import tqdm
 from .b1z1_base import B1Z1Base, reindex_all, reindex_feet, LIN_VEL_X_CLIP, ANG_VEL_YAW_CLIP, torch_rand_int
 from utils.low_level_model import ActorCritic
 from utils.config import load_cfg, get_params, copy_cfg, validate_reward_options
+from utils.grasp_candidates import load_shape_inputs
 from utils.pick_success import (lifted_grasp_mask, advance_pick_hold, RollingEpisodeSuccess,
                                 success_window_size, format_success_summary)
 from utils.table_collision import read_chassis_box, table_chassis_contact
@@ -49,7 +50,8 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         cprint(f"B1Z1PickMulti is called","cyan")
 
         B1Z1Base.__init__(self, *args, eval=eval, **kwargs)
-        PredictPoint.__init__(self, camera_6p_tensor, grasp_cv_tensor, cube_init_tensor, device=self.device)
+        PredictPoint.__init__(self, camera_6p_tensor, grasp_cv_tensor, cube_init_tensor, device=self.device,
+                              object_grasps=self.object_grasps)
         # The robot's TCP frame must be final before SGS, TSIL or the
         # interception search (_init_margin) is built from the candidates.
         self._configure_grasp_tool_frame()
@@ -540,7 +542,13 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self.obj_orn = [self.multi_obj[obj]["orientation"] for obj in self.obj_list]
         self.obj_scale = [self.multi_obj[obj]["scale"] for obj in self.obj_list]
         obj_dir = os.path.join(self.cfg["env"]["asset"]["assetRoot"], self.cfg["env"]["asset"]["assetFileObj"])
-        if not self.no_feature:
+        self.object_grasps = None
+        shape_bank = self.cfg["env"]["asset"].get("shapeBank")
+        if shape_bank:
+            self.features, self.object_grasps = load_shape_inputs(
+                shape_bank, self.obj_list, self.cfg["env"]["numEnvs"])
+            self.num_features = 0 if self.no_feature else self.features.shape[1]
+        elif not self.no_feature:
             features = []
             for obj_name in self.obj_list:
                 feature_path = os.path.join(obj_dir, obj_name, "features.npy")
@@ -739,7 +747,8 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self.ycb_asset_list = []
         cprint(f"############## len(self.obj_list) is {len(self.obj_list)} ################" ,"yellow")
         for i in range(len(self.obj_list)):
-            file_path = asset_file_ycb + self.obj_list[i] + "/model.urdf"
+            name = self.obj_list[i]
+            file_path = self.multi_obj[name].get("urdf", asset_file_ycb + name + "/model.urdf")
             ycb_asset = self.gym.load_asset(self.sim, asset_root, file_path, ycb_opts)
 
             ycb_asset_props = self.gym.get_asset_rigid_shape_properties(ycb_asset)

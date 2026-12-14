@@ -499,6 +499,26 @@ class EnvironmentMarginTests(unittest.TestCase):
         env.margin_priv_intercept[:] = torch.tensor([8., 4., 0.])
         torch.testing.assert_close(env._margin_potential(), torch.tensor([0., .5, 1.]))
 
+    def test_current_grasp_potentials_preserve_intercept_for_critic(self):
+        # T is 3 s to the best current grasp, but only 1 s to any future grasp.
+        def queries(model, state, origin, yaw, obj_pos, obj_quat, ids):
+            times = torch.ones(len(ids), obj_pos.shape[1], 30)
+            times[:, 0] = 4.
+            times[:, 0, 7] = 3.
+            goals = state[:, None, None, :3].expand(*times.shape, 3).clone()
+            goals[:, 0, :, 0] += 2.
+            goals[:, 0, 5, 0] -= .4
+            return times, goals
+
+        for potential, seconds in (("intercept", 1.), ("current_time", 3.), ("current_distance", 2.)):
+            with self.subTest(potential=potential):
+                env = FakeEnv(3, {"reward": True, "tokens": False, "potential": potential})
+                env._margin_times = queries
+                ids = torch.tensor([2, 0])
+                env._reset_margin_state(ids)
+                torch.testing.assert_close(env.margin_priv_intercept, torch.tensor([1., 0., 1.]))
+                torch.testing.assert_close(env.margin_phi_prev[ids], torch.full((2,), 1. - seconds / 8.))
+
     def test_lifted_object_has_the_maximal_potential(self):
         for potential in ("intercept", "slack"):
             with self.subTest(potential=potential):

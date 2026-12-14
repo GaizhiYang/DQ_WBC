@@ -410,9 +410,24 @@ def teacher_run_end(planned_timesteps, initial_timestep=0, stop_after=None):
     return min(planned_timesteps, initial_timestep + stop_after)
 
 def load_cfg(file_path):
-    with open(os.path.join(os.getcwd(), file_path), 'r') as f:
-        cfg = yaml.load(f, Loader=yaml.SafeLoader)
-    
+    with open(os.path.join(os.getcwd(), file_path)) as f:
+        cfg = yaml.safe_load(f)
+    # Shape-set recipes inherit the active D1 settings. Saved runs contain
+    # the fully resolved configuration and do not consult the recipe again.
+    if "shapeSetFor" in cfg:
+        recipe = cfg
+        cfg = yaml.safe_load(Path(file_path).with_name(recipe["shapeSetFor"]).read_text())
+        asset = cfg["env"]["asset"]
+        selected = {name: asset["asset_multi"][name] for name in recipe["keep"]}
+        for name, correction in recipe.get("recenter", {}).items():
+            selected[name].update(correction, urdf=f"d1_shapes/{name}.urdf")
+        for name, entry in recipe["add"].items():
+            if name in selected:
+                raise ValueError(f"Duplicate shape representative {name}")
+            entry["urdf"] = (f"d1_shapes/{name}.urdf" if "offset" in entry
+                             else f"{entry['source']}/{name}/model.urdf")
+            selected[name] = entry
+        asset.update(asset_multi=selected, shapeBank=recipe["shapeBank"])
     return cfg
 
 def copy_cfg(file_path, target_path, cfg=None):
@@ -716,7 +731,7 @@ MARGIN_CURRICULUM_MODES = ("disabled", "prior", "frontier")
 REACH_GOALS = ("position", "pose")  # modules.reachability.REACH_GOALS
 # intercept: Phi = 1 - tau*/max_time (earliest interception time). slack: the first
 # design, Phi from the clipped margin M; it failed (ours_s44) and stays as an ablation.
-MARGIN_POTENTIALS = ("intercept", "slack")
+MARGIN_POTENTIALS = ("intercept", "slack", "current_time", "current_distance")
 MARGIN_DEFAULTS = {
     "reachModel": "",            # trained T file, "analytic" (B3), "new:mlp"/"new:quasimetric" (online), "" = off
     "reachGoal": "position",     # position | pose (6D T: EE position and rotation; doc ESRA-v2 4.1)
@@ -727,7 +742,7 @@ MARGIN_DEFAULTS = {
     "chunkEnvs": 1024,           # environments per T evaluation chunk (GPU memory)
     "candidates": 30,            # grasp candidates per object (the first N of PredictPoint's)
     "reward": False,             # potential-based shaping, weight reward.scales.margin_shaping
-    "potential": "intercept",    # intercept | slack (see MARGIN_POTENTIALS)
+    "potential": "intercept",    # see MARGIN_POTENTIALS
     "keepTracking": True,        # with reward: keep approaching/base_approaching (False: replace them)
     "tokens": False,             # actor: per-horizon best-grasp tokens from world-frame EKF forecasts
     "curriculum": "disabled",    # disabled | prior | frontier (dynamic SGS; requires SGS)
@@ -1161,8 +1176,9 @@ def get_parser():
     parser.add_argument("--margin_reward_scale", type=float, default=None,
                         help="reward.scales.margin_shaping with --margin_reward (default 1.0).")
     parser.add_argument("--margin_potential", choices=MARGIN_POTENTIALS, default=None,
-                        help="intercept (default): Phi = 1 - tau*/8 s. slack: Phi from the clipped "
-                             "margin M (ablation; it saturates near the object).")
+                        help="intercept (default): earliest intercept. current_time: minimum T to a "
+                             "current grasp. current_distance: nearest current grasp distance / (0.8 m/s). "
+                             "slack: clipped margin M. Only the reward potential changes.")
     parser.add_argument("--margin_keep_tracking", dest="margin_keep_tracking", action="store_true",
                         help="Keep approaching/base_approaching with margin shaping (the default).")
     parser.add_argument("--no_margin_keep_tracking", dest="margin_keep_tracking", action="store_false",

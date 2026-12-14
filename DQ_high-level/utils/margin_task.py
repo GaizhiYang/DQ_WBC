@@ -163,6 +163,8 @@ class InterceptionMarginMixin:
         self.margin_priv = torch.zeros(num, device=device)
         self.margin_priv_horizon = torch.zeros(num, device=device)
         self.margin_priv_intercept = torch.zeros(num, device=device)
+        if self.margin_potential_kind in ("current_time", "current_distance"):
+            self.margin_current_seconds = torch.zeros(num, device=device)
         self.margin_ekf = torch.zeros(num, device=device)
         self.margin_obs_buf = torch.zeros((num, self.num_margin_obs), device=device)
         self.esra_obs_buf = torch.zeros((num, getattr(self, "num_esra_obs", 0)), device=device)
@@ -343,6 +345,13 @@ class InterceptionMarginMixin:
             self.margin_priv_horizon[sub] = self.margin_horizons[result["horizon"]]
             self.margin_priv_intercept[sub] = intercept_time(result["best"], self.margin_horizons,
                                                              self.margin_intercept_max_time)
+            # Reward-only controls use h=0. Keep the full search for the privileged critic.
+            if self.margin_potential_kind == "current_time":
+                self.margin_current_seconds[sub] = times[:, 0].amin(dim=-1)
+            elif self.margin_potential_kind == "current_distance":
+                # State starts with the EE position in the same query frame as the goals.
+                distance = (goals[:, 0] - state[part, None, :3]).norm(dim=-1).amin(dim=-1)
+                self.margin_current_seconds[sub] = distance / 0.8
             if getattr(self, "num_esra_obs", 0):
                 self.esra_obs_buf[sub] = self._esra_privileged_rows(result, goals, yaw[part], robot[part, 3:7], sub)
             if tokens:
@@ -566,6 +575,9 @@ class InterceptionMarginMixin:
         ids = self.margin_all_ids if env_ids is None else env_ids
         if self.margin_potential_kind == "intercept":
             phi = 1.0 - self.margin_priv_intercept[ids] / self.margin_intercept_max_time
+        elif self.margin_potential_kind in ("current_time", "current_distance"):
+            seconds = self.margin_current_seconds[ids].clamp(0., self.margin_intercept_max_time)
+            phi = 1.0 - seconds / self.margin_intercept_max_time
         else:
             clip = self.margin_clip
             phi = 0.5 * (self.margin_priv[ids].clamp(-clip, clip) / clip + 1.0)

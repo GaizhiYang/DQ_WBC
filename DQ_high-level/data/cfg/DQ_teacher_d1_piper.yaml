@@ -325,7 +325,7 @@ reward:
   approachShaping: record
   shapingGamma: 0.99
   scales:
-    approaching: 0.05
+    approaching: 0.5
     lifting: 0.8
     pick_up: 50.0
     acc_penalty: -0.001
