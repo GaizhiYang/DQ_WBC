@@ -335,8 +335,8 @@ class CommandLineTests(unittest.TestCase):
             run = self.make_run(root, level="Level02")
             text = self.dry_run("--run_dir", str(run))
             self.assertIn("Task: Level02 conveyor, the run's saved settings", text)
-            self.assertIn("world +/-Y, 0.25-0.5 m/s", text)
-            self.assertIn("width 0.4 m, length 4 m, entry inset 0.5 m", text)
+            self.assertIn("world +/-Y, 0.3-0.5 m/s", text)
+            self.assertIn("width 0.5 m, length 4 m, entry inset 0.5 m", text)
             self.assertIn("surface height 0.3-0.6 m, object yaw +/-180 deg", text)
             self.assertIn(str(run / "eval" / "level02_agent_25000_seed2026_"), text)
             self.assertNotIn("Level03", text)
@@ -625,7 +625,7 @@ class EvaluationLoopTests(unittest.TestCase):
         task = FakeTask(torch)
         task.table_level = "Level02"
         task.conveyor_cfg = E.level02_conveyor_config({})
-        task.vel_line_forward_y_level02 = torch.tensor([.25, -.375, -.5, .5])
+        task.vel_line_forward_y_level02 = torch.tensor([.3125, -.375, -.5, .5])
         trainer = SimpleNamespace(env=FakeWrapper(task), agents=Agent(), timesteps=100)
         args = SimpleNamespace(seed=7, envs_per_object=2, episodes_per_object=2, tip_deg=45., closure_radius=.2)
         with mock.patch.dict(sys.modules, modules):
@@ -635,7 +635,7 @@ class EvaluationLoopTests(unittest.TestCase):
             with (Path(root) / "episodes.csv").open() as stream:
                 rows = list(csv.DictReader(stream))
         self.assertEqual({int(row["env_id"]): float(row["belt_vy_mps"]) for row in rows},
-                         {0: .25, 1: -.375, 2: -.5, 3: .5})
+                         {0: .3125, 1: -.375, 2: -.5, 3: .5})
 
     def test_scripted_episodes(self):
         import torch

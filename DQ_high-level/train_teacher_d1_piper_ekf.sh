@@ -9,7 +9,7 @@ Usage: bash DQ_high-level/train_teacher_d1_piper_ekf.sh [--dry-run] [--no-wandb]
 Train the D1 + Piper-L pose/EKF teacher with the exported ONNX low policy, on
 sugar_box (default) or on several objects.
 Defaults: 8192 environments, Level03, 120000 steps, seed 44, CUDA 0, headless.
-  --motion_level Level02   straight conveyor, constant +/-Y, 0.25-0.50 m/s per episode
+  --motion_level Level02   straight conveyor, constant +/-Y, 0.30-0.50 m/s per episode
 
 Objects: the D1 YAML lists 30, each with 30 Contact-GraspNet grasp candidates.
   OBJECTS=shapes selects the deduplicated combined set for fresh training (new PointNet features).

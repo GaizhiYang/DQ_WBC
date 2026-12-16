@@ -39,7 +39,7 @@ def conveyor(n):
 class ConveyorTests(unittest.TestCase):
     def test_settings(self):
         self.assertEqual(level02_conveyor_config({}), {
-            "minSpeed": .25, "maxSpeed": .5, "width": .4, "length": 4., "entryInset": .5,
+            "minSpeed": .30, "maxSpeed": .5, "width": .5, "length": 4., "entryInset": .5,
             "minHeight": .3, "maxHeight": .6, "objectYawLimitDeg": 180.})
         for invalid in ({"minSpeed": .51}, {"minSpeed": 0}, {"maxSpeed": float("nan")},
                         {"minHeight": .61}, {"minHeight": 0}, {"maxHeight": float("inf")},
@@ -79,7 +79,8 @@ class ConveyorTests(unittest.TestCase):
         env._reset_actors(ids)
         start(env, ids)
         v = env.vel_line_forward_y_level02
-        self.assertTrue(((.25 <= v.abs()) & (v.abs() <= .5)).all())
+        self.assertTrue(((.30 <= v.abs()) & (v.abs() <= .5)).all())
+        self.assertLess(float(v.abs().min()), .31)
         self.assertLess(float(v.min()), -.49)
         self.assertGreater(float(v.max()), .49)
         self.assertFalse(env.lin_circle_select.any())

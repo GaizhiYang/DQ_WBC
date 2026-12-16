@@ -6,7 +6,7 @@ The robot has 24 physical DOFs: 16 leg/wheel, 6 arm and 2 finger coordinates. Th
 
 The teacher still supplies one scalar action in column 6: -1 closed, 0 half-open, +1 open. Maximum nominal aperture is 0.1 m. Its previous virtual-joint observation slot now contains the measured aperture, followed by both measured finger coordinates. The frozen locomotion ONNX interface is unchanged.
 
-The current teacher YAML sets `baseCommandVelocityLimit: 1.0`: normalized forward actions map to [-1, 1] m/s. Configurations without this field retain the previous 0.45 m/s (or 0.4 without command curriculum) limit.
+The D1 teacher uses normalized actions. Each high-level step changes the end-effector goal by up to 0.02 m per position component and 0.06 rad per rotation-vector component. Forward commands are limited to ±0.6 m/s (`baseCommandVelocityLimit`) and yaw commands to ±0.6 rad/s. Configurations without `baseCommandVelocityLimit` retain the previous 0.45 m/s limit (0.4 without command curriculum).
 
 `armOrientationRepresentation: rotation6d` encodes the measured and commanded TCP rotations as the first two rotation-matrix columns, removing the Euler singularity near the Piper forward pose. The three rotation actions are bounded axis-angle increments in the arm-base frame, left-composed onto a normalized quaternion goal. Object, EKF forecast and grasp-candidate feature layouts remain unchanged. This adds six observations per frame (default 1295 -> 1301; four frames 5180 -> 5204), so train a new teacher; old teacher weights cannot resume with the new observation interface. Saved configurations without this field retain the legacy RPY interface for playback, but playback still uses the current controller implementation.
 

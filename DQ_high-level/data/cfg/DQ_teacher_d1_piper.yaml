@@ -11,8 +11,8 @@
 env:
   robotStartHeight: 0.45
   robotFrictionRange: [0.8, 0.8]
-  # Normalized vx actions map to [-0.8, 0.8] m/s; yaw limits stay unchanged.
-  baseCommandVelocityLimit: 0.8
+  # Normalized base commands have limits of 0.6 m/s forward and 0.6 rad/s in yaw.
+  baseCommandVelocityLimit: 0.6
   # EE measured/goal rotations use 6D features; rotation actions are local
   # axis-angle increments. Old RPY teacher weights require their saved YAML.
   armOrientationRepresentation: rotation6d
@@ -42,12 +42,12 @@ env:
   D1_bench_task_level: Level03
   # --motion_level Level02. The belt moves along world Y without turning.
   level02Conveyor:
-    minSpeed: 0.25  # m/s
+    minSpeed: 0.30  # m/s
     maxSpeed: 0.50
     minHeight: 0.30  # top surface above ground (m)
     maxHeight: 0.60
     objectYawLimitDeg: 180.0  # uniform +/- offset about world Z from the asset pose
-    width: 0.40     # m along X
+    width: 0.50     # m along X
     length: 4.0     # m along Y
     entryInset: 0.50  # object starts this far from the upstream edge
   # Level03-H: --level03_preset hard (utils/config.py LEVEL03_PRESETS) overlays a rolling
@@ -112,8 +112,8 @@ env:
   actorHistoryFrames: 4
   criticHistoryFrames: 4
   actionScaling: normalized
-  eeDeltaPositionLimit: 0.05
-  eeDeltaRotationLimit: 0.1
+  eeDeltaPositionLimit: 0.02  # m per XYZ component per high-level step
+  eeDeltaRotationLimit: 0.06  # rad per rotation-vector component per high-level step
   successMode: hold
   sgs:
     mode: disabled

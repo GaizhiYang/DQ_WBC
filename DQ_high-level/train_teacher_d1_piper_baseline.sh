@@ -30,7 +30,7 @@ scaling, hold success rule and every other default are shared:
   HITS, SGS, TSIL                       off    off
 Flags for EKF forecasts, critic inputs and these methods are rejected here.
 --motion_level Level02 selects the same straight conveyor as the EKF launcher
-(constant +/-Y, 0.25-0.50 m/s per episode).
+(constant +/-Y, 0.30-0.50 m/s per episode).
 --perception (and --perception_lost_timeout, --perception_invisible_penalty) applies
 the same simulated cameras as in train_teacher_d1_piper_ekf.sh; without an EKF the
 actor keeps the last measured pose during a dropout. Pass it to both launchers.

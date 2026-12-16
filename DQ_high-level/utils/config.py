@@ -63,8 +63,8 @@ def apply_tsil_config(cfg, args, is_eval=False):
 
 def level02_conveyor_config(env_cfg):
     """D1 Level02, including evaluation of checkpoints predating the belt."""
-    settings = {"minSpeed": 0.25, "maxSpeed": 0.50, "minHeight": 0.30, "maxHeight": 0.60,
-                "objectYawLimitDeg": 180.0, "width": 0.40, "length": 4.0, "entryInset": 0.50}
+    settings = {"minSpeed": 0.30, "maxSpeed": 0.50, "minHeight": 0.30, "maxHeight": 0.60,
+                "objectYawLimitDeg": 180.0, "width": 0.50, "length": 4.0, "entryInset": 0.50}
     supplied = env_cfg.get("level02Conveyor", {})
     if not isinstance(supplied, dict) or set(supplied) - set(settings):
         raise ValueError(f"env.level02Conveyor expects a mapping with keys from {sorted(settings)}")
@@ -118,7 +118,7 @@ LEVEL03_PRESETS = {
     "hard": {
         "level03Motion": {
             "rollingStart": True,       # already cruising at reset, in a random direction
-            "maxSpeed": 0.5,            # per local axis: up to ~0.71 m/s combined (base: 0.8 m/s)
+            "maxSpeed": 0.5,            # per local axis, up to ~0.71 m/s combined
             "maxYawRate": 0.7,          # sharper turns (Level03: 0.4 rad/s) ...
             "yawAcceleration": 6.3,     # ... with Level03's yaw response time (6.3 / 0.7 = 3.6 / 0.4)
             "straightProbability": 0.2,
@@ -1113,7 +1113,7 @@ def get_parser():
                         help="Override env.low_policy_path (B1 checkpoint or D1/Piper exported ONNX).")
     parser.add_argument("--motion_level", choices=tuple(f"Level0{i}" for i in range(6)), default=None,
                         help="Override env.D1_bench_task_level. D1 Level02 uses a straight conveyor "
-                             "(0.25-0.50 m/s), Level03 uses smooth local vx/vy and yaw motion.")
+                             "(0.30-0.50 m/s), Level03 uses smooth local vx/vy and yaw motion.")
     parser.add_argument("--level03_preset", choices=tuple(LEVEL03_PRESETS), default=None,
                         help="A named Level03 variant on top of the YAML (D1 only). hard = Level03-H: the carrier "
                              "already cruises at reset, up to 0.5 m/s per axis and 0.7 rad/s with more frequent "
