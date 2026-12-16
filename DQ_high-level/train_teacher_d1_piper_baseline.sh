@@ -29,6 +29,8 @@ scaling, hold success rule and every other default are shared:
   R-online, ESRA-v2                     off    by flag
   HITS, SGS, TSIL                       off    off
 Flags for EKF forecasts, critic inputs and these methods are rejected here.
+--motion_level Level02 selects the same straight conveyor as the EKF launcher
+(constant +/-Y, 0.25-0.50 m/s per episode).
 --perception (and --perception_lost_timeout, --perception_invisible_penalty) applies
 the same simulated cameras as in train_teacher_d1_piper_ekf.sh; without an EKF the
 actor keeps the last measured pose during a dropout. Pass it to both launchers.
@@ -73,6 +75,7 @@ dry_run=false
 use_wandb=true
 velocity_obs=false
 objects="${OBJECTS:-sugar_box}"
+motion_level=Level03
 teacher_args=()
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
@@ -86,6 +89,8 @@ for ((i = 0; i < ${#args[@]}; i++)); do
         # The object choice also sets the default output directory below.
         --object_name) i=$((i + 1)); objects="${args[i]:-}" ;;
         --object_name=*) objects="${arg#*=}" ;;
+        --motion_level) i=$((i + 1)); motion_level="${args[i]:-}" ;;
+        --motion_level=*) motion_level="${arg#*=}" ;;
         # Inputs and methods that the DQ-Net teacher does not have.
         --reach_*|--no_reach_*|--margin_*|--no_margin_*|--esra*|--no_esra*|--hits*|\
         --future_pose*|--no_future_pose*|--ekf_*|--critic_time_obs|--critic_reward_state|\
@@ -131,7 +136,7 @@ run_name="${RUN_NAME:-d1_piper_dqnet_seed${seed}_$(TZ=Asia/Shanghai date +%Y%m%d
 cmd=(
     "$python_bin" train_multistate_DQ_teacher.py
     --cfg_file "$cfg_file"
-    --motion_level Level03 --task B1Z1PickMulti --object_name "$objects"
+    --motion_level "$motion_level" --task B1Z1PickMulti --object_name "$objects"
     --rl_device "$rl_device" --sim_device "${SIM_DEVICE:-$rl_device}"
     --num_envs "${NUM_ENVS:-8192}" --timesteps "${TIMESTEPS:-120000}"
     --roboinfo --small_value_set_zero --rand_control

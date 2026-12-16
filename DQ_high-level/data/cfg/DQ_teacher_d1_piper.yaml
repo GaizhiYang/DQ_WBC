@@ -40,6 +40,16 @@ env:
   controlFrequencyLow: 8
   imgDelayFrame: 4
   D1_bench_task_level: Level03
+  # --motion_level Level02. The belt moves along world Y without turning.
+  level02Conveyor:
+    minSpeed: 0.25  # m/s
+    maxSpeed: 0.50
+    minHeight: 0.30  # top surface above ground (m)
+    maxHeight: 0.60
+    objectYawLimitDeg: 180.0  # uniform +/- offset about world Z from the asset pose
+    width: 0.40     # m along X
+    length: 4.0     # m along Y
+    entryInset: 0.50  # object starts this far from the upstream edge
   # Level03-H: --level03_preset hard (utils/config.py LEVEL03_PRESETS) overlays a rolling
   # start (level03Motion.rollingStart), a faster, sharper-turning carrier and 2-3 m starts
   # on the two blocks below, without stops or reversals. These values stay Level03's.

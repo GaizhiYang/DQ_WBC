@@ -1,0 +1,16 @@
+回放校准的独立检查计划，2026-12-16 上海时间。
+已经查看的开发数据为 45 件 I45 25k 原生 Level03 两波 7311、7312。
+在读取新场景前锁定 calibrate.py 及权重，输入仅取当前搜索耗时矩阵。
+时间对照为 current、fixed06、ONE、full、soft2/4/8、cap09 和 damped09。
+三个拟合器共用 19 项，分别拟合时间、势差、二者。此处的时间是同一 T 在记录台面路径上的回放参照。
+固定考察以下三种留出的回放数据，均为 16 环境/物体，32 回合/物体，45 件。
+fresh  25k  原生 Level03  9473 和 9474
+hard   25k  Level03-H     9473 和 9474
+early  15k  原生 Level03  9473 和 9474
+同时报告手动匀速 7311、7312 的可用记录。失配时保留负结果。
+主读数为塑形差值绝对误差、时间绝对误差与有符号偏差。报告相同时间锚点和邻步。
+不得将标签拟合结果解释成训练策略的成功率增益。
+c43b704cc10595908b0a6c40e42d7f8790afe9f34e31b74f1a0f72d8ae194491  calibrate.py
+adb04ebbc6fd99f98298fecfdb282563a709fcd379c6ebdc4881dd55e587f256  coefficients.csv
+832ef1822ab6af3afe3e5293ca7d1988dbece0686ff1ab6a33e7098e23319156  shadow_metrics.py
+f0b6fb101ab4c4b435fda51c113b926b6d3040283860251fafa570b46e4e6212  forecast.py

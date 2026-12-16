@@ -61,6 +61,29 @@ def apply_tsil_config(cfg, args, is_eval=False):
     return settings
 
 
+def level02_conveyor_config(env_cfg):
+    """D1 Level02, including evaluation of checkpoints predating the belt."""
+    settings = {"minSpeed": 0.25, "maxSpeed": 0.50, "minHeight": 0.30, "maxHeight": 0.60,
+                "objectYawLimitDeg": 180.0, "width": 0.40, "length": 4.0, "entryInset": 0.50}
+    supplied = env_cfg.get("level02Conveyor", {})
+    if not isinstance(supplied, dict) or set(supplied) - set(settings):
+        raise ValueError(f"env.level02Conveyor expects a mapping with keys from {sorted(settings)}")
+    settings.update(supplied)
+    for name, value in settings.items():
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0):
+            raise ValueError(f"env.level02Conveyor.{name} must be finite and positive")
+    if settings["minSpeed"] > settings["maxSpeed"]:
+        raise ValueError("env.level02Conveyor.minSpeed cannot exceed maxSpeed")
+    if settings["minHeight"] > settings["maxHeight"]:
+        raise ValueError("env.level02Conveyor.minHeight cannot exceed maxHeight")
+    if settings["objectYawLimitDeg"] > 180:
+        raise ValueError("env.level02Conveyor.objectYawLimitDeg cannot exceed 180")
+    if settings["entryInset"] >= settings["length"] / 2:
+        raise ValueError("env.level02Conveyor.entryInset must be less than half the length")
+    return settings
+
+
 LEVEL03_MOTION_DEFAULTS = {
     "translationAxes": "xy",
     "minSpeed": 0.25,
@@ -395,6 +418,8 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
         if not sgs["bank_path"] or not Path(sgs["bank_path"]).is_file():
             raise ValueError("SGS training requires an existing validated bank via --sgs_bank or env.sgs.bank_path")
         # The bank loader validates the schema, source task, and physical validation.
+    if env_cfg.get("robotProfile") == "d1_piper_l" and env_cfg["D1_bench_task_level"] == "Level02":
+        env_cfg["level02Conveyor"] = level02_conveyor_config(env_cfg)
     apply_tsil_config(cfg, args, is_eval=is_eval)
     return cfg
 
@@ -1087,7 +1112,8 @@ def get_parser():
     parser.add_argument("--low_policy_path", type=str, default=None,
                         help="Override env.low_policy_path (B1 checkpoint or D1/Piper exported ONNX).")
     parser.add_argument("--motion_level", choices=tuple(f"Level0{i}" for i in range(6)), default=None,
-                        help="Override env.D1_bench_task_level; Level03 uses smooth local vx/vy and yaw motion.")
+                        help="Override env.D1_bench_task_level. D1 Level02 uses a straight conveyor "
+                             "(0.25-0.50 m/s), Level03 uses smooth local vx/vy and yaw motion.")
     parser.add_argument("--level03_preset", choices=tuple(LEVEL03_PRESETS), default=None,
                         help="A named Level03 variant on top of the YAML (D1 only). hard = Level03-H: the carrier "
                              "already cruises at reset, up to 0.5 m/s per axis and 0.7 rad/s with more frequent "

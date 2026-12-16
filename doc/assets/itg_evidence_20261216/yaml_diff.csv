@@ -1,0 +1,9 @@
+A,B,key,A_value,B_value
+I45,C45,env.esra.enabled,True,False
+I45,C45,env.esra.privilegedCritic,True,False
+I45,C45,env.margin.online,True,False
+I45,C45,env.margin.reachModel,'new:mlp',''
+I45,C45,env.margin.reward,True,False
+I45,C45,reward.scales.margin_shaping,1.0,0.0
+I30,B30,env.margin.reward,True,False
+I30,B30,reward.scales.margin_shaping,1.0,0.0

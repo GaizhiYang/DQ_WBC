@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Deterministic per-object evaluation of a saved D1/Piper teacher on its own Level03 task.
+"""Deterministic per-object evaluation of a D1/Piper teacher on Level02 or Level03.
 
 Training's "SuccessRate / <object>" curves come from stochastic rollouts. This
 script replays one checkpoint with the deterministic policy (the action mean)
-on the run's saved task. The run directory supplies the YAML (Level03 resets
-and table motion), the objects and the observation/control settings, as with
+on the run's saved task by default. The run directory supplies the YAML
+(resets and motion), the objects and the observation/control settings, as with
 play_teacher_sgs_ekf.py --task-mode saved. No transition is stored, no PPO
 update runs, and the online T is not trained (env.eval).
 
 From any directory, after conda activate dqwbc:
   bash DQ_high-level/eval_level03_multi.sh --run_dir DQ_high-level/DQ_teacher/d1-piper-pick-multi-ekf/esra_6d_nosup_multi30_s44 --checkpoint 25000
   bash DQ_high-level/eval_level03_multi.sh --run_dir PATH --checkpoint 25000 --dry-run
+  bash DQ_high-level/eval_level03_multi.sh --run_dir PATH --checkpoint 25000 --motion_level Level02
 To compare runs, loop over --run_dir with the same --checkpoint and settings.
+--motion_level Level02 selects the straight D1 conveyor even for a Level03
+checkpoint. D1 Level02 evaluations write to RUN/eval/level02_*.
 --level03_preset hard evaluates the checkpoint on Level03-H instead of the run's
 saved Level03 (zero-shot when the run was trained on Level03); outputs then go
 to RUN/eval/level03h_*. A run trained with the preset replays it by itself.
@@ -102,8 +105,8 @@ from play_teacher_sgs_ekf import resolve_checkpoint
 from utils.camera_model import (FRONT_CAMERA_DEFAULTS, WRIST_CAMERA_DEFAULTS,  # noqa: F401 (re-exported)
                                 camera_coordinates, camera_settings, cameras_from_perception, in_frustum,
                                 make_camera, perception_config, rotate, rpy_matrix)
-from utils.config import (LEVEL03_PRESETS, apply_level03_preset, level03_motion_config, level03_reset_config,
-                          select_objects)
+from utils.config import (LEVEL03_PRESETS, apply_level03_preset, level02_conveyor_config,
+                          level03_motion_config, level03_reset_config, select_objects)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
@@ -385,10 +388,13 @@ def write_outputs(output_dir, summary_payload, records):
     output_dir = Path(output_dir)
     (output_dir / "summary.json").write_text(json.dumps(summary_payload, indent=2) + "\n")
     with (output_dir / "episodes.csv").open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=RECORD_FIELDS)
+        fields = RECORD_FIELDS
+        if records and "belt_vy_mps" in records[0]:
+            fields += ("belt_vy_mps",)
+        writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         for record in records:
-            writer.writerow({key: ("" if record[key] is None else record[key]) for key in RECORD_FIELDS})
+            writer.writerow({key: ("" if record[key] is None else record[key]) for key in fields})
 
 
 # ------------------------------------------------------------ run handling
@@ -402,29 +408,49 @@ def resolve_run_dir(path):
     raise ValueError("Run directory not found: {}".format(path))
 
 
-def evaluation_task(env_cfg, level03_preset=None):
-    """The Level03 variant an evaluation runs: the saved one, or a preset applied on top of it."""
+def evaluation_task(env_cfg, level03_preset=None, motion_level=None):
+    """Describe the effective task, using the same overrides as build_trainer."""
+    if motion_level is not None:
+        if level03_preset is not None:
+            raise ValueError("--motion_level and --level03_preset cannot be combined")
+        if env_cfg.get("robotProfile") != "d1_piper_l":
+            raise ValueError("--motion_level requires a saved D1/Piper teacher")
+        env_cfg = dict(env_cfg, D1_bench_task_level=motion_level)
     if level03_preset is not None:
         env_cfg = apply_level03_preset(deepcopy(env_cfg), level03_preset)
+    level = env_cfg.get("D1_bench_task_level", "Level03")
+    if level != "Level03":
+        task = {"task_level": level, "preset": None, "applied_at_evaluation": motion_level is not None}
+        if level == "Level02" and env_cfg.get("robotProfile") == "d1_piper_l":
+            task["level02Conveyor"] = level02_conveyor_config(env_cfg)
+        return task
     motion, reset = level03_motion_config(env_cfg), level03_reset_config(env_cfg)
     keys = ("rollingStart", "minSpeed", "maxSpeed", "maxYawRate", "yawAcceleration", "linearAcceleration",
             "straightProbability", "turnHoldTime", "driveDuration", "stopProbability", "reverseProbability")
-    return {"preset": env_cfg.get("level03Preset"), "applied_at_evaluation": level03_preset is not None,
+    return {"preset": env_cfg.get("level03Preset"),
+            "applied_at_evaluation": level03_preset is not None or motion_level is not None,
             "level03Motion": {key: motion[key] for key in keys}, "level03Reset": reset}
 
 
 def describe_task(task):
+    where = "applied at evaluation" if task["applied_at_evaluation"] else "the run's saved settings"
+    if "level02Conveyor" in task:
+        return ("Level02 conveyor, {}: world +/-Y, {minSpeed:g}-{maxSpeed:g} m/s, "
+                "width {width:g} m, length {length:g} m, entry inset {entryInset:g} m, "
+                "surface height {minHeight:g}-{maxHeight:g} m, object yaw +/-{objectYawLimitDeg:g} deg").format(
+                    where, **task["level02Conveyor"])
+    if "level03Motion" not in task:
+        return "{}, {}".format(task["task_level"], where)
     motion, reset = task["level03Motion"], task["level03Reset"]
     name = "Level03-H (preset {})".format(task["preset"]) if task["preset"] == "hard" else (
         "Level03 (preset {})".format(task["preset"]) if task["preset"] else "Level03")
-    where = "applied at evaluation" if task["applied_at_evaluation"] else "the run's saved settings"
     distance = "start {:g}-{:g} m".format(*reset["distanceRange"]) if reset else "no visible-start reset"
     return "{}, {}: {} start, carrier <= {:g} m/s per axis and {:g} rad/s, stop/reverse {:g}/{:g}, {}".format(
         name, where, "rolling" if motion["rollingStart"] else "standstill", motion["maxSpeed"],
         motion["maxYawRate"], motion["stopProbability"], motion["reverseProbability"], distance)
 
 
-def load_run(run_dir, checkpoint, objects=None, level03_preset=None):
+def load_run(run_dir, checkpoint, objects=None, level03_preset=None, motion_level=None):
     """Checkpoint, saved YAML, object order and planned timesteps of a saved run."""
     checkpoint = resolve_checkpoint(resolve_run_dir(run_dir), str(checkpoint))
     run_dir = checkpoint.parent.parent
@@ -443,13 +469,14 @@ def load_run(run_dir, checkpoint, objects=None, level03_preset=None):
     return {"run_dir": run_dir, "checkpoint": checkpoint, "config_path": config_path,
             "objects": names, "planned_timesteps": int(metadata.get("planned_timesteps", 120000)),
             "checkpoint_step": int(match.group(1)) if match else None,
-            "task_level": env_cfg.get("D1_bench_task_level"),
+            "saved_task_level": env_cfg.get("D1_bench_task_level"),
+            "task_level": motion_level or env_cfg.get("D1_bench_task_level"),
             "robot_profile": env_cfg.get("robotProfile", "b1z1"),
             "max_episode_length": env_cfg.get("maxEpisodeLength"),
             "hold_steps": env_cfg.get("holdSteps"),
             # Resolved env.perception of the run (training stores the CLI overrides in its YAML).
             "perception": perception_config(env_cfg),
-            "task": evaluation_task(env_cfg, level03_preset)}
+            "task": evaluation_task(env_cfg, level03_preset, motion_level)}
 
 
 def build_trainer(run, args, num_envs):
@@ -463,6 +490,8 @@ def build_trainer(run, args, num_envs):
             "--rl_device", args.device, "--sim_device", args.device, "--headless"]
     if args.level03_preset is not None:
         argv += ["--level03_preset", args.level03_preset]
+    if args.motion_level is not None:
+        argv += ["--motion_level", args.motion_level]
     return get_trainer(is_eval=True, strict_eval=False, argv=argv)
 
 
@@ -647,6 +676,9 @@ def evaluate(trainer, object_names, plan, args):
                         "hard_failure": raw._terminate_buf[index].bool(),
                         "timeout": raw.timeout_buf[index].bool(),
                         "chassis_collision": chassis, "object_fell": object_fell, "robot_fell": robot_fell}
+                    if getattr(raw, "conveyor_cfg", None) is not None:
+                        # Signed episode command, distinct from measured object speed at closure.
+                        columns["belt_vy_mps"] = raw.vel_line_forward_y_level02[index]
                     if front_camera is not None:
                         steps_live = live_steps[index].clamp_min(1.)
                         columns.update({
@@ -728,12 +760,15 @@ def build_parser():
     parser.add_argument("--closure_radius", type=float, default=.2,
                         help="EE-object origin distance for a closing event (default 0.2 m, as the env's lift proxy)")
     parser.add_argument("--output_dir", type=Path,
-                        help="New directory (default: RUN/eval/level03_<checkpoint>_seed<seed>_<time>)")
+                        help="New directory (default: RUN/eval/<level>_<checkpoint>_seed<seed>_<time>)")
     parser.add_argument("--dry-run", action="store_true",
                         help="Print the resolved run, objects and waves without loading Isaac Gym")
-    parser.add_argument("--level03_preset", choices=tuple(LEVEL03_PRESETS), default=None,
-                        help="Evaluate on a named Level03 variant instead of the run's saved Level03 "
-                             "(hard = Level03-H; see train_teacher_d1_piper_ekf.sh --help)")
+    task = parser.add_mutually_exclusive_group()
+    task.add_argument("--motion_level", choices=("Level02", "Level03"),
+                      help="Override a D1 run's saved task level (Level02 = straight conveyor)")
+    task.add_argument("--level03_preset", choices=tuple(LEVEL03_PRESETS), default=None,
+                      help="Evaluate on a named Level03 variant instead of the run's saved Level03 "
+                           "(hard = Level03-H; see train_teacher_d1_piper_ekf.sh --help)")
     cameras = parser.add_argument_group(
         "camera visibility (statistics only; defaults are placeholders until the real mounts are known)")
     front, wrist = DEFAULT_FRONT_CAMERA, DEFAULT_WRIST_CAMERA
@@ -791,7 +826,7 @@ def main(argv=None):
     except ValueError as exc:
         parser.error(str(exc))
     try:
-        run = load_run(args.run_dir, args.checkpoint, args.objects, args.level03_preset)
+        run = load_run(args.run_dir, args.checkpoint, args.objects, args.level03_preset, args.motion_level)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))
     perception = run["perception"]
@@ -804,16 +839,15 @@ def main(argv=None):
     num_envs = len(names) * args.envs_per_object
     if args.output_dir is None:
         stamp = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d_%H%M%S")
+        prefix = "level03h" if run["task"]["preset"] == "hard" else (run["task_level"] or "Level03").lower()
         args.output_dir = run["run_dir"] / "eval" / "{}_{}_seed{}_{}".format(
-            "level03h" if run["task"]["preset"] == "hard" else "level03", run["checkpoint"].stem, args.seed, stamp)
+            prefix, run["checkpoint"].stem, args.seed, stamp)
     args.output_dir = args.output_dir.expanduser().resolve()
     print("Checkpoint: {}\nSaved config: {} ({}, {})\nTask: {}\nObjects ({}): {}\n"
           "Environments: {} ({} per object); waves: {}; episodes per object: {}; seed: {}\nOutput: {}".format(
-              run["checkpoint"], run["config_path"], run["robot_profile"], run["task_level"],
+              run["checkpoint"], run["config_path"], run["robot_profile"], run["saved_task_level"],
               describe_task(run["task"]), len(names), ", ".join(names), num_envs, args.envs_per_object, plan,
               args.episodes_per_object, args.seed, args.output_dir), flush=True)
-    if run["task_level"] != "Level03":
-        print("Note: the saved task level is {}, not Level03.".format(run["task_level"]), flush=True)
     placeholder = (args.front_camera["position"] == DEFAULT_FRONT_CAMERA["position"]
                    and args.front_camera["rpy_deg"] == DEFAULT_FRONT_CAMERA["rpy_deg"])
     if env_perception:
@@ -837,6 +871,8 @@ def main(argv=None):
     trainer = build_trainer(run, args, num_envs)
     raw = trainer.env._env
     try:
+        if run["task_level"] is not None and raw.table_level != run["task_level"]:
+            raise RuntimeError("Expected {}, environment loaded {}".format(run["task_level"], raw.table_level))
         records, facts = evaluate(trainer, names, plan, args)
     finally:
         if getattr(raw, "viewer", None) is not None:

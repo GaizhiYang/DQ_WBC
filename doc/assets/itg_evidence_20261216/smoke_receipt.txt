@@ -1,0 +1,63 @@
+{
+  "description": "Isolated smoke test only. Not a trained policy comparison.",
+  "group": "SOFT4",
+  "train_seed": 44,
+  "train_envs": 90,
+  "step": 24,
+  "physx": {
+    "default_buffer_size_multiplier": 4.0,
+    "max_gpu_contact_pairs": 524288
+  },
+  "scalars": {
+    "Reward components / margin_shaping (mean)": -0.0161692313849926,
+    "Reach / loss": 0.1531442254781723,
+    "Loss / Policy loss": -0.03913409262895584,
+    "Loss / Value loss": 2.3086061477661133
+  },
+  "eval_seed": 17253,
+  "eval": {
+    "num_envs": 45,
+    "waves": 1,
+    "control_steps": 100,
+    "max_episode_length": 100,
+    "hold_steps": 10,
+    "task_level": "Level03",
+    "deterministic_policy": true,
+    "scalers_unchanged": true,
+    "visibility_source": "command-line cameras",
+    "perception": null
+  },
+  "episodes": 45,
+  "success": 0,
+  "logs": {
+    "smoke": {
+      "exit_code": 0,
+      "log_sha256": "49bfce83ba38002e10172ea4783b8bcc081163d2654dcd5a6f04e72601b8d72b",
+      "schedule_warning_count": 0,
+      "peak_kb": 2121816
+    },
+    "smoke_eval": {
+      "exit_code": 0,
+      "log_sha256": "e420d510acef697c5574b9d8b3cdc5c1acc31fb582d8c0f69cf969911babadf8",
+      "schedule_warning_count": 1,
+      "peak_kb": 1958904
+    }
+  },
+  "artifacts_sha256": {
+    "smoke_runs/smoke_SOFT4_s44/events.out.tfevents.1797361845.hehui-Desktop.3157276.0": "90ddea17971a52f00012e7a5c3b15b447976d6f025c5ff0315ba9f252600cd8c",
+    "smoke_runs/smoke_SOFT4_s44/checkpoints/agent_24.pt": "6b930a205b9128cbf8352baa5f7a41cddf16eb61ef912c529c216b6bac6f1e8f",
+    "smoke_runs/smoke_SOFT4_s44/reach_model_final.pt": "4a423e7577d414a258c559d5949dec85da1f2978b8cc4bd9132e0990676f0e41",
+    "smoke_runs/smoke_SOFT4_s44/teacher_run.json": "1e4e606160e765d58e06bddb8341b33a38e64de3c7c1f885a69892a4eabea4a6",
+    "smoke_runs/smoke_SOFT4_s44/itg_variant.json": "621c2685befa5e9dd1ca3dd40de022d34bcf6fdab58e6c5b675156d524b5209b",
+    "smoke_runs/smoke_SOFT4_s44/DQ_teacher_d1_piper_shapes.yaml": "4bec07e3804802e72288933b3a4f5a1faaf2b4b79c8df98e3bae784999d34964",
+    "smoke_eval/standard/episodes.csv": "39d770acfb8df3b6b8460b866b7a3556ecf72f82d04110f7f3fb3d33dc6126ef",
+    "smoke_eval/standard/design.json": "62b8d614f67ce49fcabab182824ea09d0ea646bdfba7f8406f6b2825627a6324"
+  },
+  "source_sha256": {
+    "doc/assets/itg_evidence_20261216/variants.py": "f3059242d52d0b8e9c6461f454cb86028ede6e5837f5c81dc11e5b94e103eae6",
+    "doc/assets/itg_experiments_20261214/run.py": "bcb24912d9657f862eb7f21c398b1d78d35b7257449669c3c000191d02db6a56",
+    "doc/assets/itg_evidence_20261216/coefficients.csv": "adb04ebbc6fd99f98298fecfdb282563a709fcd379c6ebdc4881dd55e587f256",
+    "DQ_high-level/data/asset/d1_shapes/inputs_v1.npz": "e49431b9ddd67128382eca39ea78f1dc045b32ed7d56ca8da96953b102e69540",
+    "DQ_high-level/utils/margin_task.py": "81bf2fc3ec618bace34ecfc03e920cc90ac61c92384d39a97fb5d5eb68bb9242"
+  }
+}
