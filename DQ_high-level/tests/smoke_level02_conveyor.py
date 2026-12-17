@@ -118,11 +118,14 @@ def main():
                 env.check_termination()
                 force = env._contact_forces[:, env._d1_chassis_body_ids].norm(dim=-1)
                 touched |= (force > .01).any(dim=1) & env.table_chassis_collision
-                assert not env.reset_buf.any(), 'side-table contact ended the episode'
+                assert torch.equal(env._terminate_buf.bool(), env.table_chassis_collision)
+                assert torch.equal(env.reset_buf.bool(), env.table_chassis_collision)
                 assert not env._contact_forces[:, env.table_idx].any(), 'chassis hit the moving belt'
             assert touched.all(), 'expected physical chassis contact on both sides'
-            print('Level02 passed. Drills ride flat, lowered sides support cubes and allow chassis '
-                  'contact, and both ends release cargo.')
+            env.reset_idx(ids)
+            assert not env.table_chassis_collision.any(), 'reset did not clear chassis contact'
+            print('Level02 passed. Drills ride flat, lowered sides support cubes, chassis contact '
+                  'triggers reset, and both ends release cargo.')
         finally:
             env.gym.destroy_sim(env.sim)
 

@@ -121,23 +121,21 @@ class TeacherRewardTests(unittest.TestCase):
         self.assertFalse(env.timeout_buf.any())
         self.assertEqual(env._reward_pick_up()[0].tolist(), [1., 0.])
 
-    def test_conveyor_side_contact_allows_continuation_and_success(self):
+    def test_conveyor_side_contact_triggers_reset_and_overrides_success_and_timeout(self):
         for evaluate in (False, True):
             with self.subTest(evaluate=evaluate):
-                env = make_environment([.08, .21, .21, .08, .08])
+                env = make_environment([.08, .21, .21, .08, .21])
                 env.eval = evaluate
                 env.conveyor_cfg = {}
-                env.table_chassis_collision.fill_(True)
-                env.pick_counter[2] = env.hold_steps - 1
+                env.table_chassis_collision[[0, 2, 3]] = True
+                env.pick_counter[[2, 4]] = env.hold_steps - 1
                 env.progress_buf[3] = env.max_episode_length
-                env._cube_root_states[4, 2] = env.table_heights[4] - .05
                 env.check_termination()
-                self.assertEqual(env._terminate_buf.bool().tolist(), [False, False, False, False, True])
-                self.assertEqual(env.reset_buf.bool().tolist(), [False, False, True, True, True])
-                self.assertEqual(env.timeout_buf.tolist(), [False, False, False, True, False])
+                self.assertEqual(env._terminate_buf.bool().tolist(), [True, False, True, True, False])
+                self.assertEqual(env.reset_buf.bool().tolist(), [True, False, True, True, True])
+                self.assertFalse(env.timeout_buf.any())
                 self.assertEqual(env.pick_counter[1].item(), 1)
-                self.assertEqual(env.episode_success.tolist(), [False, False, True, False, False])
-                self.assertTrue(env.table_chassis_collision.all())
+                self.assertEqual(env.episode_success.tolist(), [False, False, False, False, True])
 
     def test_final_hold_collision_is_not_a_success_or_a_positive_sgs_label(self):
         for evaluate in (False, True):

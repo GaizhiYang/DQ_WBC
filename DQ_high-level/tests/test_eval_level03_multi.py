@@ -538,9 +538,7 @@ class FakeTask:
             half = math.sqrt(.5)
             self._cube_root_states[1, 3:7] = torch.tensor([half, 0., 0., half])
         self._cube_root_states[1, 1] = 5. if k[1] in (3, 4) else 0.
-        if getattr(self, "conveyor_cfg", None) is not None:
-            self.table_chassis_collision[:] = True
-        elif k[2] == 3:
+        if k[2] == 3:
             self.table_chassis_collision[2] = self._terminate_buf[2] = True
         if k[3] == 2:
             self._cube_root_states[3, 2] = .3
@@ -641,9 +639,9 @@ class EvaluationLoopTests(unittest.TestCase):
                 rows = list(csv.DictReader(stream))
         self.assertEqual({int(row["env_id"]): float(row["belt_vy_mps"]) for row in rows},
                          {0: .3125, 1: -.375, 2: -.5, 3: .5})
-        self.assertTrue(all(row["chassis_collision"] for row in records))
+        self.assertEqual([row["env_id"] for row in records if row["chassis_collision"]], [2])
         self.assertEqual({row["env_id"]: row["outcome"] for row in records},
-                         {0: "success", 1: "timeout_knocked_over", 2: "timeout_no_grasp", 3: "object_fell"})
+                         {0: "success", 1: "timeout_knocked_over", 2: "chassis_collision", 3: "object_fell"})
 
     def test_scripted_episodes(self):
         import torch
