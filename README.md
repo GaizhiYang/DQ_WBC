@@ -90,6 +90,57 @@ pip install numpy pydelatin tqdm imageio-ffmpeg opencv-python wandb scipy termco
 ```
 
 # 🛠️ Usage
+
+### 固定 Piper-L 抓取传送带物体
+
+在仓库根目录运行。默认开启 W&B，可加 `--no-wandb` 只记录本地日志。
+
+```bash
+conda activate dqwbc
+RL_DEVICE=cuda:1 OBJECTS=all SEED=44 NUM_ENVS=8192 \
+  bash DQ_high-level/train_teacher_fixed_piper_ekf.sh
+```
+
+[固定臂配置](DQ_high-level/data/cfg/DQ_teacher_fixed_piper.yaml)已启用[论文主线](doc/论文主线_拦截时间引导_20261213.md)的位置版 ITG。默认用 30 种物体、每种 30 个抓取候选、4 帧历史和 0.30 / 0.60 / 0.90 秒 EKF 预测。在线 MLP 学习位置到达时间，拦截搜索用于势函数奖励和特权 critic，关闭选择监督。默认 8192 个环境、计划 120000 步。多物体日志和检查点在 `DQ_high-level/DQ_teacher/fixed-piper-conveyor-multi-ekf/<RUN_NAME>/`，可查看 TensorBoard 的 `SuccessRate / total` 与各物体成功率。
+
+- 机械臂固定在 0.55 m 高的工作台上，初始张爪。启用 `env.raisedArmStart` 后，TCP 位于臂基前方 0.42 m、上方 0.42 m，接近轴偏离竖直向下 30°。7 维动作控制末端位姿增量与夹爪，无需底盘 ONNX。
+- 固定臂默认只用一台腕部 D435。在 `env.perception.wristCamera` 中调整外参。相对 `end_effector` 的估计位置为 `[-0.13, 0, -0.16]` m，`rpyDeg` 为 `[17.81, -52.95, -21.93]`，按 Rz(yaw) Ry(pitch) Rx(roll) 旋转，光轴略朝传送带上游。相机坐标为 +X 向前、+Y 向左、+Z 向上。若标定结果使用 OpenCV 坐标，相机旋转矩阵的三列依次取原矩阵的第 3 列、负第 1 列、负第 2 列。平移仍是光心在 TCP 下的位置。
+- 以 [D435 彩色相机视场](https://www.realsenseai.com/products/stereo-depth-camera-d435/) 69° × 42° 和估计光轴深度范围 0.18–1.5 m 为起点，实际部署按使用的图像裁剪、内参、手眼标定和检测器可用距离更新 `fovDeg` 与 `rangeM`。每个高层步及复位时按物体原点投影判定，视野内用仿真位姿模拟一次成功检测，暂未模拟遮挡、检测误差或推理延迟。
+- 未入镜、出视野或位姿无效时，当前帧的物体位姿、预测、抓取候选和相关特权信息置零。缺失标志为 1，清空该环境的 EKF，锁住臂和夹爪关节目标，传送带继续运行。即使在夹持中也要求物体可见。重新检测后从当前 TCP 继续，连续 5 帧测量后预测有效。默认 ESRA 的策略更新跳过强制保持帧，价值网络保留全部转移。可在 W&B 或 TensorBoard 查看 `Perception / measured fraction` 和 `Perception / hold fraction`。
+- `env.eeLinearSpeedLimit` 和 `env.eeAngularSpeedLimit` 分别限制末端平移和旋转指令的向量模长，默认 0.28 m/s 和 0.50 rad/s。高层增量同时受实际周期和 `eeDeltaPositionLimit`、`eeDeltaRotationLimit` 约束。每个 5 ms 物理步再用雅可比矩阵缩放关节目标增量，保留关节限速。实际瞬时速度和制动距离受惯性、接触和控制器跟踪误差影响。
+- `env.conveyor` 控制带面与物体起点。每回合重置时沿 +Y 均匀采样一次带速。训练从 0.15–0.25 m/s 开始，在计划步数的前 20%（默认 24000 步）内将上限线性升到 0.50 m/s。评估始终使用 0.15–0.50 m/s。设置 `speedRampFraction: 0` 可从第一步开始使用完整范围。物体初始与带面同速，之后由物理接触驱动。带面摩擦系数为 0.5，工作区长 2 m，每前进 0.10 m 循环一次。两端的固定端盖遮住回卷处且不增加碰撞。
+- 每次重置按 `yawRangeDeg: [-180, 180]` 均匀采样绕世界 Z 轴的旋转，保留各物体的支撑面和静止高度。起点 Y 在 −0.81 到 −0.70 m 之间，给旋转后的长物体留出空间。
+- `reward.fixedGrasp` 控制固定臂的接近与抬升奖励。每刷新最小距离纪录，10 cm 以内给完整接近奖励，远处最低给 10%。只有末端距物体小于 12 cm 且发出闭爪指令，才奖励抬升高度的新纪录，最高计至 20 cm。连续保持步数每刷新一次本回合纪录得 0.5 分，累计最多 5 分。成功另得 50 分。
+- 默认关闭价值预测裁剪，保留 PPO 的策略比率裁剪。Critic 每帧增加 7 个奖励状态量，Actor 不读取这些状态。可分别用 `--value_clip` 和 `--no_critic_reward_state` 做对照。相机缺失标志使默认每帧从 262 维变为 263 维。新训练请用新的 `RUN_NAME`，不传 `--checkpoint`。评估或续训时根据检查点旁的 `teacher_run.json` 和保存的 YAML 恢复原来的观测、初姿和速度设置。旧 V2 仍使用 34 cm 初始高度与全程真值。
+
+**如何判断回合结果**
+
+在 `env.step()` 后、`env.reset()` 前读取 `raw = env._env`。对已结束回合，`raw.reset_buf.bool() & ~raw.pick_success_recorded` 表示本回合未成功。默认判据见[抓取与保持](DQ_high-level/utils/pick_success.py)、[任务终止](DQ_high-level/envs/b1z1_pickmulti.py)和[传送带出口](DQ_high-level/envs/fixed_piper_pickmulti.py)。
+
+| 结果 | 默认条件 |
+| --- | --- |
+| 成功 | 物体根点相对带面上的静止高度抬升 ≥ 20 cm，距末端 < 20 cm，且夹爪指令 `actions[:, 6] < 0`，连续满足 10 个高层步。训练启用随机控制周期，约 1.4–1.6 秒。判据使用夹爪指令，没有检测接触力。 |
+| 提前失败 | 未满足当步抓取条件且物体中心到达下游边界（Y ≥ 1 m），或物体根点低于带面超过 1.5 cm，或末端局部 Z 跟踪误差 > 20 cm。通用基座异常检查也会终止回合。 |
+| 超时 | 到第 100 个高层步仍未成功且未提前失败。`raw.timeout_buf` 标记超时，最后一步完成保持仍计成功。 |
+
+保持中断会清零连续计数，只要尚未终止就能再抓。提前失败和超时都计入未成功回合。30 类物体训练时，TensorBoard 的 `1 - SuccessRate / total` 对应最近最多 3000 个已结束回合的未成功比例。
+
+要比较拦截时间引导的效果，可保留相同的 ESRA 编码器和 EKF 预测，关闭拦截塑形、特权拦截输入和在线到达时间模型。
+
+```bash
+OBJECTS=all SEED=44 RUN_NAME=esra_noguidance_compact_multi30_s44 \
+  bash DQ_high-level/train_teacher_fixed_piper_ekf.sh \
+  --no_margin_reward --no_esra_privileged_critic --no_reach_online --reach_model ''
+```
+
+以下命令分别检查训练、带面运动和抓取。脚本抓取使用已知带速，仅检验仿真和动作接口。
+
+```bash
+NUM_ENVS=60 bash DQ_high-level/train_teacher_fixed_piper_ekf.sh --no-wandb --stop_after 24
+LD_LIBRARY_PATH="$CONDA_PREFIX/lib:${LD_LIBRARY_PATH:-}" python DQ_high-level/tests/smoke_fixed_piper_conveyor.py
+LD_LIBRARY_PATH="$CONDA_PREFIX/lib:${LD_LIBRARY_PATH:-}" python DQ_high-level/tests/smoke_fixed_piper_conveyor.py --grasp
+```
+
 ### Low-level training
 This part you can totally refer to [VBC's Low-level introduction](https://github.com/Ericonaldo/visual_wholebody/tree/main/low-level), we have provided our low-level model in our github repo: [low-level model of the entity B1Z1](https://github.com/YoungYNG/DQ_WBC/tree/main/DQ_high-level/data/low_model)
 

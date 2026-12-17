@@ -1,0 +1,192 @@
+# Table-mounted Piper-L, 30 objects, position-only ITG.
+ppo:
+  clipPredictedValues: false  # keep the actor's PPO ratio clipping
+env:
+  robotProfile: fixed_piper_l
+  robotStartPose: [0.0, 0.0, 0.55]  # fixed mount and workbench height, metres
+  raisedArmStart: true  # TCP (0.42, 0, 0.42) m in the mount frame, 30 deg off vertical
+  perception:
+    enabled: true
+    # Single D435 on end_effector. Estimated extrinsics, replace after calibration.
+    # Camera axes +X optical, +Y left, +Z up. Wide dimension along the conveyor,
+    # looking 13 deg upstream. FOV is the colour stream, range is a working estimate.
+    wristCamera:
+      enabled: true
+      position: [-0.13, 0.0, -0.16]  # metres in the TCP frame
+      rpyDeg: [17.81, -52.95, -21.93]  # Rz(yaw) Ry(pitch) Rx(roll)
+      fovDeg: [69.0, 42.0]
+      rangeM: [0.18, 1.5]
+    inHandTracking: false
+    criticTruePose: false
+    lostTimeout: 0.0  # wait for entry / re-entry until belt exit or episode end
+  D1_bench_task_level: Conveyor
+  conveyor:
+    speedRange: [0.15, 0.50]  # full range in m/s along +Y, also used for evaluation
+    initialMaxSpeed: 0.25
+    speedRampFraction: 0.20   # fraction of planned training steps, 0 disables the ramp
+    friction: 0.5             # belt surface only, independent of gripper and object
+    width: 0.44
+    length: 2.0
+    centerX: 0.42            # in front of the mount, belt flush with the desktop
+    xJitter: 0.035           # object offset from the centre line, +/- metres
+    startYRange: [-0.81, -0.70]  # keep the longest rotated object inside the working length
+    yawRangeDeg: [-180.0, 180.0]  # uniform world-Z offset from the asset's support pose
+  robotFrictionRange: [0.8, 0.8]
+  armOrientationRepresentation: rotation6d
+  armIkDamping: 0.02
+  armMaxJointTargetVelocity: 1.0
+  # Single equivalent aperture motor: N/m, N*s/m, N. The tendon is a
+  # passive transmission inside the physics solver, not another motor.
+  gripperControl:
+    kp: 50.0
+    kd: 1.5
+    effortLimit: 40.0
+    couplingStiffness: 100000.0
+    couplingDamping: 100.0
+  eeGoalZRange: [-0.6, 0.8]
+  numEnvs: 8192
+  numAgents: 1
+  envSpacing: 3
+  terrainType: plane
+  enableDebugVis: false
+  isFlagrun: false
+  maxEpisodeLength: 100
+  pdControl: true
+  powerScale: 1.0
+  controlFrequencyInv: 4
+  controlFrequencyLow: 8
+  imgDelayFrame: 4
+  cameraVisibilityReset: false
+  liftedSuccessThreshold: 0.2
+  liftedInitThreshold: 0.05
+  baseObjectDisThreshold: 0.35  # shared pick API, no base rewards here
+  holdSteps: 10
+  lastCommands: false
+  compactTeacherObs: true
+  noVelocityObs: true
+  criticTimeObs: true
+  criticRewardStateObs: true
+  actorHistoryFrames: 4
+  criticHistoryFrames: 4
+  actionScaling: normalized
+  eeDeltaPositionLimit: 0.0448  # maximum interval 0.16 s
+  eeDeltaRotationLimit: 0.08
+  eeLinearSpeedLimit: 0.28      # m/s, norm of the TCP goal change
+  eeAngularSpeedLimit: 0.50     # rad/s, rotation vector norm
+  successMode: hold
+  sgs: {mode: disabled}
+  tsil: {enabled: false}
+  margin:
+    reachModel: new:mlp
+    reachGoal: position
+    online: true
+    reward: true
+    potential: intercept
+    keepTracking: true
+    horizonStep: 0.3
+    horizonCount: 16
+    candidates: 30
+    tokens: false
+    curriculum: disabled
+    hits: 'off'
+  esra:
+    enabled: true
+    supervision: false
+    privilegedCritic: true
+    privilegedActor: false
+  posePrediction:
+    enabled: true
+    gfmFuturePoses: true
+    horizons: [0.30, 0.60, 0.90]
+    history: 5
+    qScale: 10.0
+    rScale: 0.0001
+  asset:
+    assetRoot: data/asset
+    assetFileRobot: d1_piper_l/fixed_piper_l.xml
+    assetFileObj: obj_set/
+    # Same rest heights, support poses and grasp candidate indices as D1.
+    asset_multi:
+      green_bowl: {dict_idx: 0, height: 0.026, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      sugar_box: {dict_idx: 1, height: 0.045, orientation: [0.707, 0, 0, 0.707], scale: 1.0}
+      potato_chip_1: {dict_idx: 2, height: 0.086, orientation: [0.0, 0.0, 0.0, 1.0], scale: 0.8}
+      plastic_peach: {dict_idx: 3, height: 0.0, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      plastic_banana: {dict_idx: 4, height: 0.019, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      green_cup: {dict_idx: 5, height: 0.031, orientation: [0.0, 0.0, 1.0, 0.0], scale: 1.0}
+      magic_clean: {dict_idx: 6, height: 0.127, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      power_drill: {dict_idx: 7, height: 0.094, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      soap_dish: {dict_idx: 8, height: 0.021, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      yellow_bowl: {dict_idx: 9, height: 0.026, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      pitcher: {dict_idx: 10, height: 0.12, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      blue_tea_box: {dict_idx: 11, height: 0.037, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      mug: {dict_idx: 12, height: 0.042, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      lipton_tea: {dict_idx: 13, height: 0.043, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      plastic_lemon: {dict_idx: 14, height: 0.0, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      plastic_apple: {dict_idx: 15, height: 0.0, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      plate_holder: {dict_idx: 16, height: 0.002, orientation: [0.7071, 0.0, 0.0, 0.7071], scale: 1.0}
+      book_holder_3: {dict_idx: 17, height: 0.078, orientation: [0, 0, 0.7071, 0.7071], scale: 1.0}
+      blue_moon: {dict_idx: 18, height: 0.124, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      plastic_orange: {dict_idx: 19, height: 0.0, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      pink_tea_box: {dict_idx: 20, height: 0.038, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      bleach_cleanser: {dict_idx: 21, height: 0.124, orientation: [0, 0, 0.7071, 0.7071], scale: 0.5}
+      phillips_screwdriver: {dict_idx: 22, height: 0.016, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      doraemon_bowl: {dict_idx: 23, height: 0.027, orientation: [0.0, 0.0, 1.0, 0.0], scale: 1.0}
+      orange_cup: {dict_idx: 24, height: 0.031, orientation: [0.0, 0.0, 1.0, 0.0], scale: 1.0}
+      blue_cup: {dict_idx: 25, height: 0.031, orientation: [0.0, 0.0, 1.0, 0.0], scale: 1.0}
+      cleanser: {dict_idx: 26, height: 0.088, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      bowl: {dict_idx: 27, height: 0.029, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      clear_box: {dict_idx: 28, height: 0.051, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+      suger_1: {dict_idx: 29, height: 0.04, orientation: [0.0, 0.0, 0.0, 1.0], scale: 1.0}
+  plane:
+    staticFriction: 1.0
+    dynamicFriction: 1.0
+    restitution: 0.0
+physics_engine: physx
+sim:
+  # 200 Hz physics, 7 or 8 blocks of 4 ticks per teacher action.
+  substeps: 1
+  use_gpu_pipeline: true
+  up_axis: z
+  gravity:
+  - 0.0
+  - 0.0
+  - -9.81
+  dt: 0.005
+  physx:
+    use_gpu: true
+    num_threads: 4
+    solver_type: 1
+    num_position_iterations: 8
+    num_velocity_iterations: 0
+    contact_offset: 0.04
+    rest_offset: 0.0
+    bounce_threshold_velocity: 0.2
+    max_depenetration_velocity: 50.0
+    default_buffer_size_multiplier: 100.0
+    max_gpu_contact_pairs: 2097152
+reward:
+  only_positive_rewards: false
+  approachShaping: record
+  shapingGamma: 0.99
+  fixedGrasp:
+    approachFullDistance: 0.10  # metres from TCP to object
+    approachFadeDistance: 0.30
+    approachMinWeight: 0.10
+    liftDistance: 0.12          # also requires a closing command
+  scales:
+    approaching: 0.5
+    lifting: 0.8
+    pick_hold_progress: 0.5    # one payment per new consecutive hold milestone
+    pick_up: 50.0
+    acc_penalty: -0.001
+    ee_orn: 0.01
+    margin_shaping: 1.0
+    # These reward only the mobile base in the D1 task.
+    command_reward: 0.0
+    action_rate: 0.0
+    base_approaching: 0.0
+    grasp_base_height: 0.0
+sensor:
+  enableCamera: false
+  onboard_camera:
+    resolution: [96, 54]

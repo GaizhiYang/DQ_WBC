@@ -12,17 +12,20 @@ from types import SimpleNamespace
 
 from isaacgym import gymapi  # Must precede importing torch.
 import torch
+from isaacgym.torch_utils import quat_conjugate, quat_mul
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from envs.b1z1_pickmulti import B1Z1PickMulti
+from envs.fixed_piper_pickmulti import FixedPiperPickMulti
 from utils.pick_success import RollingEpisodeSuccess
 
 
-def make_task(eval_mode=False, reward_scales=None, num_envs=1, wandb_enabled=False):
+def make_task(eval_mode=False, reward_scales=None, num_envs=1, wandb_enabled=False, task_cls=B1Z1PickMulti):
     """Supply only state used by the real termination and reward methods."""
-    task = object.__new__(B1Z1PickMulti)
+    task = object.__new__(task_cls)
     task.device = "cpu"
     task.num_environments = num_envs
+    task.global_step_counter = 0
     task.eval = eval_mode
     task.pred_success = False
     task.enable_camera = False
@@ -85,6 +88,44 @@ def enable_sgs(task, config_ids, family_ids=(0, 1, 2),
 
 
 class PickTaskTests(unittest.TestCase):
+    def test_conveyor_yaw_spans_a_full_turn_and_keeps_the_support_face(self):
+        n = 4096
+        task = make_task(num_envs=n + 1, task_cls=FixedPiperPickMulti)
+        task.belt = {"xJitter": .035, "startYRange": [-.81, -.70]}
+        task.table_position = (.42, 0., .52)
+        task.table_commands = torch.zeros(n + 1, 5)
+        task.cube_start_pose = gymapi.Transform()
+        task._initial_cube_root_states = task._cube_root_states.clone()
+        task.init_quat = torch.tensor([math.sqrt(.5), 0., 0., math.sqrt(.5)]).repeat(n + 1, 1)
+        task.object_yaw_range = (-math.pi, math.pi)
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(44)
+            task._reset_objs(torch.arange(n))
+        torch.testing.assert_close(task._cube_root_states[-1], task._initial_cube_root_states[-1])
+        q = task._cube_root_states[:n, 3:7]
+        offset = quat_mul(q, quat_conjugate(task.init_quat[:n]))
+        torch.testing.assert_close(offset[:, :2], torch.zeros(n, 2))
+        torch.testing.assert_close(q.norm(dim=-1), torch.ones(n))
+        yaw = 2 * torch.atan2(offset[:, 2], offset[:, 3])
+        bins = torch.histc(yaw, 8, -math.pi, math.pi)
+        self.assertTrue(((bins - n / 8).abs() < n / 32).all(), bins)
+
+    def test_conveyor_exit_timeout_interrupted_hold_and_success(self):
+        task = make_task(num_envs=4, task_cls=FixedPiperPickMulti)
+        task.belt = {"length": 2.}
+        task.table_position = (.42, 0., .52)
+        task.progress_buf[:] = torch.tensor([99, 99, 45, 99])
+        task.pick_counter[:] = 9
+        task._cube_root_states[0, 1] = 1.  # missed at the downstream end
+        task.actions[1:3, 6] = 1.  # released on the last step or mid-episode
+        step_task(task)
+        self.assertEqual(task._terminate_buf.tolist(), [1, 0, 0, 0])
+        self.assertEqual(task.timeout_buf.tolist(), [False, True, False, False])
+        self.assertEqual(task.reset_buf.tolist(), [1, 1, 0, 1])
+        self.assertEqual(task.pick_counter.tolist(), [0, 0, 0, 10])
+        self.assertEqual(task.pick_success_recorded.tolist(), [False, False, False, True])
+        self.assertEqual(task.extras["success_rate"]["SuccessRate / sugar_box"], 1 / 3)
+
     def test_train_and_eval_require_ten_steps_and_award_success_only_once(self):
         traces = []
         for eval_mode in (False, True):

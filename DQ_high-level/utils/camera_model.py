@@ -23,7 +23,8 @@ flange with +z as the approach axis and y as the jaw-closing axis.
     0.11-0.28 m depending on the resolution). An object at the TCP is therefore
     too close for the wrist camera: the last few centimetres are bridged by the
     EKF, then by in-hand tracking once the gripper closes.
-The mounts are assumptions until the hardware is fixed; change them in the YAML.
+The fixed Piper has only a wrist D435. Its mount keeps the TCP in range and
+looks slightly upstream. All mounts are estimates, adjustable in the YAML.
 """
 
 import math
@@ -32,6 +33,8 @@ FRONT_CAMERA_DEFAULTS = {"position": [0.39, 0.0, 0.05], "rpyDeg": [0.0, -10.0, 0
                          "fovDeg": [69.0, 42.0], "rangeM": [0.30, 3.0]}
 WRIST_CAMERA_DEFAULTS = {"enabled": True, "position": [0.065, 0.0, -0.13], "rpyDeg": [-90.0, -90.0, 0.0],
                          "fovDeg": [69.0, 42.0], "rangeM": [0.18, 1.5]}
+FIXED_WRIST_DEFAULTS = dict(WRIST_CAMERA_DEFAULTS, position=[-0.13, 0., -0.16],
+                            rpyDeg=[17.81, -52.95, -21.93])
 PERCEPTION_DEFAULTS = {
     "enabled": False,            # simulate the cameras: dropouts, EKF bridging, staleness input
     "frontCamera": FRONT_CAMERA_DEFAULTS,   # on the robot base (root) frame
@@ -82,7 +85,12 @@ def perception_config(env_cfg):
     unknown = set(supplied) - set(PERCEPTION_DEFAULTS)
     if unknown:
         raise ValueError(f"Unknown env.perception settings: {sorted(unknown)}")
-    settings = dict(PERCEPTION_DEFAULTS, **supplied)
+    fixed = env_cfg.get("robotProfile") == "fixed_piper_l"
+    settings = PERCEPTION_DEFAULTS.copy()
+    if fixed:
+        settings.update(frontCamera=None, wristCamera=FIXED_WRIST_DEFAULTS, inHandTracking=False,
+                        criticTruePose=False, lostTimeout=0.)
+    settings.update(supplied)
     for name in ("enabled", "inHandTracking", "criticTruePose"):
         if type(settings[name]) is not bool:
             raise ValueError(f"env.perception.{name} must be a boolean")
@@ -93,6 +101,16 @@ def perception_config(env_cfg):
         settings[name] = float(value)
     if settings["stalenessClip"] <= 0:
         raise ValueError("env.perception.stalenessClip must be positive")
+    if fixed:
+        settings["frontCamera"] = None
+        settings["wristCamera"] = _camera_settings(settings["wristCamera"], FIXED_WRIST_DEFAULTS,
+                                                   "env.perception.wristCamera", True)
+        if settings["enabled"]:
+            if not settings["wristCamera"]["enabled"] or settings["inHandTracking"] or settings["criticTruePose"]:
+                raise ValueError("Fixed Piper requires the wrist camera alone, without inHandTracking or criticTruePose")
+            if not env_cfg.get("noVelocityObs", True) or env_cfg.get("esra", {}).get("privilegedActor"):
+                raise ValueError("Fixed Piper wrist perception requires noVelocityObs and no ESRA privilegedActor")
+        return settings
     settings["frontCamera"] = _camera_settings(settings["frontCamera"], FRONT_CAMERA_DEFAULTS,
                                                "env.perception.frontCamera", False)
     settings["wristCamera"] = _camera_settings(settings["wristCamera"], WRIST_CAMERA_DEFAULTS,
@@ -131,10 +149,10 @@ def make_camera(parent, position, rpy_deg, fov_deg, range_m):
 
 
 def cameras_from_perception(settings):
-    """(front, wrist or None) cameras of a validated env.perception mapping."""
+    """(front, wrist) cameras of a validated mapping, None for absent cameras."""
     front = settings["frontCamera"]
     wrist = settings["wristCamera"]
-    front_camera = make_camera("base", *(front[key] for key in _CAMERA_KEYS))
+    front_camera = make_camera("base", *(front[key] for key in _CAMERA_KEYS)) if front is not None else None
     wrist_camera = (make_camera("end_effector", *(wrist[key] for key in _CAMERA_KEYS))
                     if wrist["enabled"] else None)
     return front_camera, wrist_camera

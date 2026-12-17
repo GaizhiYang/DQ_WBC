@@ -1,4 +1,8 @@
-"""Simulated camera perception of the D1 teacher (env.perception, utils/camera_model.py).
+"""Simulated camera perception for Piper teachers (env.perception, utils/camera_model.py).
+
+The fixed Piper uses a single wrist camera. A missing measurement clears the
+pose and predictor and stops motion, including at reset and while holding.
+The remaining description applies to the mobile D1.
 
 Every high-level step decides, per environment, whether the object pose is
 measured, and what the actor sees otherwise, the way the real pipeline would:
@@ -26,31 +30,47 @@ class PerceptionTracker:
     def __init__(self, num_envs, device, settings):
         self.settings = settings
         self.front_camera, self.wrist_camera = cameras_from_perception(settings)
+        self.wrist_only = self.front_camera is None
         self.num_envs = int(num_envs)
         self.device = torch.device(device)
         self.last_time = torch.zeros(self.num_envs, dtype=torch.float64, device=self.device)
         self.age = torch.zeros(self.num_envs, device=self.device)
-        self.visible_front = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+        self.visible_front = torch.full((self.num_envs,), not self.wrist_only, dtype=torch.bool, device=self.device)
         self.visible_wrist = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        self.measured = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+        self.measured = self.visible_front.clone()
         self.estimate = torch.zeros(self.num_envs, 7, device=self.device)
         self.estimate[:, 6] = 1.
         self.last_measurement = self.estimate.clone()
+        self.empty_pose = self.estimate.new_tensor([0., 0., 0., 0., 0., 0., 1.])
 
-    def reset(self, env_ids, true_pose, now):
-        """New episode: the object is acquired at the reset (initial measurement)."""
+    def _valid_wrist_pose(self, wrist, pose):
+        return wrist & torch.isfinite(pose).all(-1) & (pose[:, 3:7].norm(dim=-1) > 1e-8)
+
+    def reset(self, env_ids, true_pose, now, wrist=None):
+        """Only the mobile task guarantees acquisition at reset."""
         self.last_time[env_ids] = float(now)
         self.age[env_ids] = 0.
-        self.measured[env_ids] = True
-        self.visible_front[env_ids] = True
-        self.visible_wrist[env_ids] = False
+        self.visible_front[env_ids] = not self.wrist_only
+        if self.wrist_only:
+            if wrist is None:
+                raise ValueError("Wrist visibility is required at fixed-arm reset")
+            self.visible_wrist[env_ids] = wrist
+            measured = self._valid_wrist_pose(wrist, true_pose)
+            self.measured[env_ids] = measured
+            true_pose = torch.where(measured[:, None], true_pose, self.empty_pose)
+        else:
+            self.visible_wrist[env_ids] = False
+            self.measured[env_ids] = True
         self.estimate[env_ids] = true_pose
         self.last_measurement[env_ids] = true_pose
 
     def visibility(self, object_position, base_position, base_quaternion, ee_position, ee_quaternion):
         """(front, wrist) masks: the object origin lies in each camera's frustum and range."""
-        front = in_frustum(camera_coordinates(object_position, base_position, base_quaternion,
-                                              self.front_camera), self.front_camera)
+        if self.wrist_only:
+            front = torch.zeros_like(object_position[..., 0], dtype=torch.bool)
+        else:
+            front = in_frustum(camera_coordinates(object_position, base_position, base_quaternion,
+                                                  self.front_camera), self.front_camera)
         if self.wrist_camera is None:
             return front, torch.zeros_like(front)
         wrist = in_frustum(camera_coordinates(object_position, ee_position, ee_quaternion,
@@ -67,27 +87,38 @@ class PerceptionTracker:
         now = float(now)
         self.visible_front.copy_(front)
         self.visible_wrist.copy_(wrist)
-        measured = front | wrist
-        if self.settings["inHandTracking"]:
-            measured = measured | holding
+        if self.wrist_only:
+            measured = self._valid_wrist_pose(wrist, true_pose)
+            if predictor is not None:
+                # Discard stale velocity before a later re-acquisition.
+                predictor.reset((self.measured & ~measured).nonzero(as_tuple=False).flatten())
+        else:
+            measured = front | wrist
+            if self.settings["inHandTracking"]:
+                measured = measured | holding
         self.measured.copy_(measured)
         self.last_time.copy_(torch.where(measured, torch.full_like(self.last_time, now), self.last_time))
         self.age.copy_((now - self.last_time).clamp_min(0.).to(self.age.dtype))
         ids = measured.nonzero(as_tuple=False).flatten()
-        if ids.numel():
+        if self.wrist_only:
+            self.last_measurement.copy_(torch.where(measured[:, None], true_pose, self.empty_pose))
+        elif ids.numel():
             self.last_measurement[ids] = true_pose[ids]
         if predictor is not None:
             if ids.numel():
                 predictor.push(true_pose[ids], now, ids)
             predictor.predict(self.age)
-            estimate = predictor.current_poses
+            estimate = self.last_measurement if self.wrist_only else predictor.current_poses
         else:
             estimate = self.last_measurement
         self.estimate.copy_(torch.where(measured[:, None], true_pose, estimate))
         return measured
 
     def staleness(self, env_ids=None):
-        """[N, 1] actor input: min(age, stalenessClip) / stalenessClip."""
+        """[N, 1] missing flag on fixed Piper, normalized measurement age on D1."""
+        if self.wrist_only:
+            measured = self.measured if env_ids is None else self.measured[env_ids]
+            return (~measured).float()[:, None]
         clip = self.settings["stalenessClip"]
         age = self.age if env_ids is None else self.age[env_ids]
         return (age.clamp(max=clip) / clip)[:, None]

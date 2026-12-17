@@ -562,6 +562,59 @@ class FakeD1Env(FakeEnv):
         super()._init_margin()
 
 
+class FakeFixedArm(FakeEnv):
+    margin_arm_base_offset = (0., 0., 0.)
+    margin_reach_overrides = {"base_speed": 0., "yaw_rate": 0., "arm_reach": .85}
+
+
+class FixedArmReachTests(unittest.TestCase):
+    def test_only_paired_zero_base_limits_are_allowed(self):
+        for field in ("base_speed", "yaw_rate", "arm_speed", "wrist_speed"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                R.ReachLimits(**{field: 0.}).validate()
+
+    def test_floor_uses_arm_speed_and_planar_reach(self):
+        env = FakeFixedArm(1, {"tokens": False})
+        limits = env.margin_model.limits
+        self.assertTrue(limits.fixed_base)
+        self.assertEqual(limits.arm_offset, 0.)
+        ee = torch.tensor([[.5, 0., 0.]])
+        goals = torch.tensor([[[.5, 0., 0.], [.85, 0., .1], [.6, .61, 0.]]])
+        expected = torch.tensor([[0., math.hypot(.35, .1) / limits.arm_speed, limits.max_time]])
+        torch.testing.assert_close(R.physical_lower_bound(ee, goals, limits), expected)
+        torch.testing.assert_close(R.analytic_time_estimate(ee, goals, limits), expected)
+
+    def test_search_allows_entry_into_workspace_but_excludes_departing_target(self):
+        env = FakeFixedArm(2, {"tokens": False})
+        env._cube_root_states[:, 0] = 1.1
+        # The carrier faces +y. A positive local y velocity moves the object toward -x.
+        env.vel_line_forward_y_level02[:] = torch.tensor([.5, -.5])
+        env._update_margins()
+        self.assertGreater(env.margin_priv[0].item(), 0.)
+        self.assertGreater(env.margin_priv_intercept[0].item(), .3)
+        self.assertLessEqual(env.margin_priv_intercept[0].item(), .601)
+        self.assertLess(env.margin_priv[1].item(), 0.)
+        self.assertEqual(env.margin_priv_intercept[1].item(), env.margin_model.limits.max_time)
+        with self.assertRaisesRegex(ValueError, "max_time"):
+            FakeFixedArm(1, {"tokens": False, "horizonStep": 1., "horizonCount": 9})
+
+    def test_online_mlp_and_saved_model_keep_the_workspace_limit(self):
+        env = FakeFixedArm(2, {"tokens": False, "reachModel": "new:mlp", "online": True})
+        env._cube_root_states[:, 0] = .9
+        env._update_margins()
+        target = env.margin_learner.target
+        torch.testing.assert_close(env.margin_priv_intercept, torch.full((2,), target.limits.max_time))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixed.pt"
+            R.save_reach_model(path, target)
+            restored = FakeFixedArm(2, {"tokens": False, "reachModel": str(path)})
+            self.assertEqual(restored.margin_model.config(), target.config())
+            mobile = R.TimeToReach(STATE_DIM, limits=R.ReachLimits(arm_offset=0.))
+            R.save_reach_model(path, mobile)
+            with self.assertRaisesRegex(ValueError, "workspace"):
+                FakeFixedArm(2, {"tokens": False, "reachModel": str(path)})
+
+
 class RobotGeometryTests(unittest.TestCase):
     def test_b1_keeps_its_limits_mount_and_state_layout(self):
         env = FakeEnv(1, {"tokens": False})

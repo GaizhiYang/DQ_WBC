@@ -15,8 +15,12 @@ held-out gate (env.esra.gateMae; a fixed or analytic T passes at once), 1 until
 T freezes (env.margin.onlineFreezeFraction), then falls linearly to 0 at
 env.esra.annealEndFraction, so the final objective is PPO's.
 
+When the fixed wrist camera cannot measure a pose, the controller ignores
+the sampled action. These transitions remain in GAE and value regression,
+but contribute no actor, entropy, KL or auxiliary terms.
+
 Without env.esra.supervision (the unsupervised cell of the 2x2 design) every
-auxiliary weight is zero and the optimization equals PPO bit for bit; the
+auxiliary weight is zero and the actor uses PPO on controlled steps; the
 attention diagnostics are still logged. w_cons is constant, as in the doc: L_cons
 uses no privileged information and stays as a commitment prior.
 
@@ -115,6 +119,9 @@ class ESRAPPO(PPO):
         settings = esra_env.cfg["env"]["esra"]
         margin = esra_env.cfg["env"].get("margin", {})
         self.esra_env = esra_env
+        tracker = getattr(esra_env, "perception", None)
+        self.missing_pose_index = (esra_env.perception_obs_index
+                                   if getattr(tracker, "wrist_only", False) else None)
         self.esra_supervision = bool(settings["supervision"])
         weight = float(settings["auxWeight"]) if self.esra_supervision else 0.0
         self.esra_weights = {"sel": weight * float(settings["selWeight"]),
@@ -257,29 +264,49 @@ class ESRAPPO(PPO):
                     raw_states = sampled_states
                     sampled_states = self._state_preprocessor(sampled_states, train=not epoch)
 
-                    _, next_log_prob, outputs = self.policy.act({"states": sampled_states, "taken_actions": sampled_actions}, role="policy")
-                    # compute approximate KL divergence
-                    with torch.no_grad():
-                        ratio = next_log_prob - sampled_log_prob
-                        kl_divergence = ((torch.exp(ratio) - 1) - ratio).mean()
-                        kl_divergences.append(kl_divergence)
+                    # The flag in the newest raw frame describes the action
+                    # about to be executed, before the next camera sample.
+                    actor_states = sampled_states
+                    if self.missing_pose_index is not None:
+                        controlled = (raw_states[:, self.missing_pose_index] == 0).nonzero().flatten()
+                        actor_states = sampled_states[controlled]
+                        raw_states = raw_states[controlled]
+                        sampled_actions = sampled_actions[controlled]
+                        sampled_advantages = sampled_advantages[controlled]
+                        sampled_log_prob = sampled_log_prob[controlled]
 
-                    # early stopping with KL divergence
-                    if self._kl_threshold and kl_divergence > self._kl_threshold:
-                        break
+                    if actor_states.shape[0]:
+                        _, next_log_prob, outputs = self.policy.act({"states": actor_states, "taken_actions": sampled_actions}, role="policy")
+                        # compute approximate KL divergence
+                        with torch.no_grad():
+                            ratio = next_log_prob - sampled_log_prob
+                            kl_divergence = ((torch.exp(ratio) - 1) - ratio).mean()
+                            kl_divergences.append(kl_divergence)
 
-                    # compute entropy loss
-                    if self._entropy_loss_scale:
-                        entropy_loss = -self._entropy_loss_scale * self.policy.get_entropy(role="policy").mean()
+                        # early stopping with KL divergence
+                        if self._kl_threshold and kl_divergence > self._kl_threshold:
+                            break
+
+                        # compute entropy loss
+                        if self._entropy_loss_scale:
+                            entropy_loss = -self._entropy_loss_scale * self.policy.get_entropy(role="policy").mean()
+                        else:
+                            entropy_loss = 0
+
+                        # compute policy loss
+                        ratio = torch.exp(next_log_prob - sampled_log_prob)
+                        surrogate = sampled_advantages * ratio
+                        surrogate_clipped = sampled_advantages * torch.clip(ratio, 1.0 - self._ratio_clip, 1.0 + self._ratio_clip)
+
+                        policy_loss = -torch.min(surrogate, surrogate_clipped).mean()
+
+                        # ESRA: auxiliary losses from the same forward pass.
+                        aux_loss, metrics = self._esra_objective(outputs, raw_states, lam)
                     else:
-                        entropy_loss = 0
-
-                    # compute policy loss
-                    ratio = torch.exp(next_log_prob - sampled_log_prob)
-                    surrogate = sampled_advantages * ratio
-                    surrogate_clipped = sampled_advantages * torch.clip(ratio, 1.0 - self._ratio_clip, 1.0 + self._ratio_clip)
-
-                    policy_loss = -torch.min(surrogate, surrogate_clipped).mean()
+                        # Still train V(s) on a minibatch of forced holds.
+                        policy_loss = sampled_states.new_zeros(())
+                        entropy_loss = policy_loss
+                        aux_loss, metrics = None, {}
 
                     # compute value loss
                     predicted_values, _, _ = self.value.act({"states": sampled_states}, role="value")
@@ -289,9 +316,6 @@ class ESRAPPO(PPO):
                                                                        min=-self._value_clip,
                                                                        max=self._value_clip)
                     value_loss = self._value_loss_scale * F.mse_loss(sampled_returns, predicted_values)
-
-                    # ESRA: auxiliary losses from the same forward pass.
-                    aux_loss, metrics = self._esra_objective(outputs, raw_states, lam)
 
                     # optimization step
                     self.optimizer.zero_grad()
@@ -320,7 +344,8 @@ class ESRAPPO(PPO):
                 # update learning rate
                 if self._learning_rate_scheduler:
                     if isinstance(self.scheduler, KLAdaptiveLR):
-                        self.scheduler.step(torch.tensor(kl_divergences).mean())
+                        if kl_divergences:
+                            self.scheduler.step(torch.tensor(kl_divergences).mean())
                     else:
                         self.scheduler.step()
         finally:

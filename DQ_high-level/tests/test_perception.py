@@ -83,6 +83,14 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(C.perception_config(cfg["env"]), C.perception_config({}))
         self.assertEqual(cfg["reward"]["scales"]["object_invisible"], 0.)
 
+    def test_fixed_wrist_rejects_bypasses(self):
+        for override in ({"perception": {"wristCamera": {"enabled": False}}},
+                         {"perception": {"inHandTracking": True}}, {"perception": {"criticTruePose": True}},
+                         {"noVelocityObs": False}, {"esra": {"privilegedActor": True}}):
+            cfg = {"env": {"robotProfile": "fixed_piper_l", **override}}
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                apply_perception_config(cfg, get_params(["--perception"]))
+
 
 class MountGeometryTests(unittest.TestCase):
     """Default D435 mounts; positions relative to the robot root or the TCP."""
@@ -122,6 +130,31 @@ class MountGeometryTests(unittest.TestCase):
         front, wrist = C.cameras_from_perception(config(wristCamera={"enabled": False}))
         self.assertIsNone(wrist)
         self.assertEqual(front["parent"], "base")
+
+    def test_fixed_wrist_sees_incoming_belt_and_tcp_after_an_unseen_start(self):
+        from utils.d1_piper_robot import load_fixed_piper_spec
+
+        cfg = yaml.safe_load((ROOT / "data/cfg/DQ_teacher_fixed_piper.yaml").read_text())
+        settings = apply_perception_config(cfg, get_params([]))
+        self.assertTrue(settings["enabled"])
+        self.assertEqual(settings["lostTimeout"], 0.)
+        front, wrist = C.cameras_from_perception(settings)
+        self.assertIsNone(front)
+        self.assertEqual(wrist["fov_deg"], (69., 42.))
+        self.assertEqual(sees(wrist, [[0., 0., 0.]]), [True])  # grasp at TCP, in working depth range
+        env = cfg["env"]
+        spec = load_fixed_piper_spec(raised_start=env["raisedArmStart"])
+        tcp_rotation = C.rpy_matrix(np.degrees(spec.initial_ee_rpy))
+        belt = env["conveyor"]
+        heights = [asset["height"] for asset in env["asset"]["asset_multi"].values()]
+        # The belt moves along +Y. Check both lateral extremes and both height extremes.
+        for dx in (-belt["xJitter"], belt["xJitter"]):
+            for height in (min(heights), max(heights)):
+                ys = [*belt["startYRange"], -.5, 0., .5]
+                points = np.array([[belt["centerX"] + dx, y, height] for y in ys])
+                local = (points - spec.initial_ee_position) @ tcp_rotation
+                with self.subTest(dx=dx, height=height):
+                    self.assertEqual(sees(wrist, local), [False, False, True, True, False])
 
 
 class CommandLineTests(unittest.TestCase):
@@ -213,6 +246,69 @@ class TrackerTests(unittest.TestCase):
                                           torch.tensor([[.5, 0., .3]]).repeat(3, 1), down)
         self.assertEqual(front.tolist(), [True, False, False])
         self.assertEqual(wrist.tolist(), [False, True, False])
+
+    def test_fixed_wrist_reset_and_partial_reset_require_visibility(self):
+        torch = self.torch
+        settings = C.perception_config({"robotProfile": "fixed_piper_l", "perception": {"enabled": True}})
+        tracker = self.Tracker(3, "cpu", settings)
+        self.assertTrue(tracker.wrist_only)
+        self.assertFalse(tracker.measured.any())
+        identity = self.pose[:, 3:]
+        tcp = self.pose[:, :3]
+        objects = torch.tensor([[1.5, 0., .1], [.5, 0., .1], [.5, 0., -.5]])
+        front, wrist = tracker.visibility(objects, torch.zeros_like(tcp), identity, tcp, identity)
+        self.assertFalse(front.any())  # a chassis camera would see the first object
+        self.assertEqual(wrist.tolist(), [False, True, False])
+        with self.assertRaises(ValueError):
+            tracker.reset(torch.arange(3), self.pose, 0.)
+        tracker.reset(torch.arange(3), self.pose, 0., wrist=wrist)
+        self.assertEqual(tracker.staleness().flatten().tolist(), [1., 0., 1.])
+        empty = torch.tensor([0., 0., 0., 0., 0., 0., 1.])
+        torch.testing.assert_close(tracker.estimate, torch.stack([empty, self.pose[1], empty]))
+        # Neither a held object nor a stray front-camera flag can bypass a missing wrist detection.
+        tracker.update(3., self.pose, ~wrist, wrist, ~wrist)
+        self.assertEqual(tracker.measured.tolist(), [False, True, False])
+        self.assertFalse(tracker.lost().any())
+        tracker.reset(torch.tensor([2, 1]), self.pose[:2], 4., wrist=torch.tensor([True, False]))
+        self.assertEqual(tracker.measured.tolist(), [False, False, True])
+        self.assertEqual(tracker.age.tolist(), [3., 0., 0.])
+        torch.testing.assert_close(tracker.estimate, torch.stack([empty, empty, self.pose[0]]))
+        torch.testing.assert_close(tracker.last_measurement, tracker.estimate)
+
+    def test_fixed_wrist_loss_and_invalid_pose_restart_only_affected_ekfs(self):
+        torch = self.torch
+        from modules.pose_prediction import RollingSE3Predictor
+
+        settings = C.perception_config({"robotProfile": "fixed_piper_l", "perception": {"enabled": True}})
+        tracker = self.Tracker(3, "cpu", settings)
+        predictor = RollingSE3Predictor(3, "cpu", history=3)
+        seen = ~self.no
+        tracker.reset(torch.arange(3), self.pose, 0., wrist=self.no)
+        for k in range(1, 4):
+            self.pose[:, 1] += .02
+            tracker.update(.1 * k, self.pose, self.no, seen, self.no, predictor)
+        self.assertTrue(predictor.valid.all())
+        invalid = self.pose.clone()
+        invalid[1, 0] = float("nan")
+        tracker.update(.4, invalid, self.no, torch.tensor([False, True, True]), seen, predictor)
+        self.assertEqual(tracker.measured.tolist(), [False, False, True])
+        self.assertEqual(predictor.count.tolist(), [0, 0, 3])
+        self.assertEqual(predictor.valid.tolist(), [False, False, True])
+        self.assertTrue(torch.isneginf(predictor.times[:2]).all())
+        empty = torch.tensor([0., 0., 0., 0., 0., 0., 1.])
+        for rows in (tracker.estimate, tracker.last_measurement, predictor.future_poses):
+            torch.testing.assert_close(rows[:2], empty.expand_as(rows[:2]))
+        # The first fresh sample must not extrapolate from the pre-loss velocity.
+        fresh = self.pose.clone()
+        fresh[0, 1] = -.2
+        fresh[1, 3:] = 0.  # invalid rotation despite visible position
+        tracker.update(.5, fresh, self.no, seen, self.no, predictor)
+        self.assertEqual(tracker.measured.tolist(), [True, False, True])
+        self.assertEqual(predictor.count.tolist(), [1, 0, 3])
+        torch.testing.assert_close(predictor.future_poses[0], fresh[0].expand_as(predictor.future_poses[0]))
+        tracker.update(.6, self.pose, self.no, seen, self.no, predictor)
+        tracker.update(.7, self.pose, self.no, seen, self.no, predictor)
+        self.assertEqual(predictor.valid.tolist(), [True, False, True])
 
     def test_ekf_bridges_a_dropout_from_the_current_time(self):
         torch = self.torch

@@ -86,6 +86,8 @@ def teacher_config_path(args, is_eval=False, strict_eval=False):
         raise ValueError("No saved teacher YAML found beside the checkpoint; specify --cfg_file explicitly")
     if getattr(args, "robot_profile", None) == "d1_piper_l":
         return "data/cfg/DQ_teacher_d1_piper.yaml"
+    if getattr(args, "robot_profile", None) == "fixed_piper_l":
+        return "data/cfg/DQ_teacher_fixed_piper.yaml"
     return "data/cfg/DQ_teacher.yaml"
 
 def create_env(cfg, args, camera_6p_tensor, grasp_cv_tensor, cube_init_tensor ):
@@ -107,6 +109,9 @@ def create_env(cfg, args, camera_6p_tensor, grasp_cv_tensor, cube_init_tensor ):
     if cfg["env"].get("robotProfile", "b1z1") == "d1_piper_l":
         from envs.d1_piper_pickmulti import D1PiperPickMulti
         task_class = D1PiperPickMulti
+    elif cfg["env"].get("robotProfile") == "fixed_piper_l":
+        from envs.fixed_piper_pickmulti import FixedPiperPickMulti
+        task_class = FixedPiperPickMulti
     else:
         task_class = eval(args.task)
     _env = task_class(cfg=cfg, rl_device=args.rl_device, sim_device=args.sim_device,
@@ -584,7 +589,10 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     velocity_obs = apply_velocity_obs_config(cfg, args)
     cprint(f"Teacher velocity observations: {'enabled' if velocity_obs else 'disabled'}", "yellow")
     perception = apply_perception_config(cfg, args)
-    if perception["enabled"]:
+    if perception["enabled"] and perception["frontCamera"] is None:
+        cprint(f"Teacher perception: single wrist D435 {perception['wristCamera']}, "
+               f"hold on missing pose, lost timeout {perception['lostTimeout']} s", "yellow")
+    elif perception["enabled"]:
         cprint("Teacher perception (simulated D435 cameras): front {} | wrist {} | in-hand tracking {} | "
                "lost timeout {} s | staleness clip {} s | critic true pose {}".format(
                    perception["frontCamera"], perception["wristCamera"] if perception["wristCamera"]["enabled"]
@@ -630,6 +638,9 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     # A saved run's own limits when evaluating its checkpoint (0.02 m / 0.06 rad if it predates them).
     ee_limits = apply_ee_delta_limits(cfg, args.checkpoint if is_eval else None)
     cprint(f"Teacher EE-goal increment limits per step: {ee_limits}", "yellow")
+    if "eeLinearSpeedLimit" in cfg["env"] or "eeAngularSpeedLimit" in cfg["env"]:
+        cprint(f"Teacher TCP goal limits: {cfg['env'].get('eeLinearSpeedLimit')} m/s, "
+               f"{cfg['env'].get('eeAngularSpeedLimit')} rad/s", "yellow")
     cfg['env']["near_goal_stop"] = args.near_goal_stop
     cfg['env']["obj_move_prob"] = args.obj_move_prob
     if args.debug:
@@ -641,6 +652,9 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         if args.checkpoint:
             checkpoint_steps = checkpoint_step(args.checkpoint)
             cfg["env"]["globalStepCounter"] = checkpoint_steps
+    elif cfg["env"].get("robotProfile") == "fixed_piper_l" and args.checkpoint:
+        # Resume the conveyor schedule before the environment samples its first reset.
+        cfg["env"]["globalStepCounter"] = checkpoint_step(args.checkpoint, required=True)
 
     # Allow the command line to override both the YAML value and the
     # evaluation default above (800 environments).
@@ -793,10 +807,13 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         wandb.save(file_path, policy="now")
         wandb.save("envs/b1z1_" + args.task[4:].lower() + ".py", policy="now")
         wandb.save("train_multistate_DQ_teacher.py", policy="now")
-        if cfg['env'].get('robotProfile') == 'd1_piper_l':
-            for source in ('envs/d1_piper_pickmulti.py', 'utils/d1_piper_policy.py',
+        if cfg['env'].get('robotProfile') in ('d1_piper_l', 'fixed_piper_l'):
+            adapter = ('envs/fixed_piper_pickmulti.py' if cfg['env']['robotProfile'] == 'fixed_piper_l'
+                       else 'utils/d1_piper_policy.py')
+            for source in ('envs/d1_piper_pickmulti.py', adapter,
                            'utils/d1_piper_robot.py', 'utils/d1_piper_gripper.py',
-                           'utils/d1_piper_asset.py', 'data/asset/d1_piper_l/d1_piper_l.xml',
+                           'utils/d1_piper_asset.py', os.path.join(cfg['env']['asset']['assetRoot'],
+                                                                 cfg['env']['asset']['assetFileRobot']),
                            'data/asset/d1_piper_l/d1_piper_l.urdf',
                            'data/asset/d1_piper_l/ASSET_MANIFEST.json'):
                 wandb.save(source, policy='now')

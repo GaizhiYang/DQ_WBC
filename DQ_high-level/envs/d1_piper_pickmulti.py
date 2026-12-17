@@ -46,6 +46,8 @@ def unsupported_margin_features(margin):
 
 
 class D1PiperPickMulti(B1Z1PickMulti):
+    load_robot_spec = staticmethod(load_d1_piper_spec)
+    margin_reach_overrides = {'arm_reach': PIPER_REACH_BOUND}
     collapse_fixed_joints = False
     replace_cylinder_with_capsule = False  # Wheel cylinders must remain wheels.
     # Source PhysX 5 uses analytic cylinders. Gym tessellates them: 32 sides
@@ -61,10 +63,11 @@ class D1PiperPickMulti(B1Z1PickMulti):
     flange_body_name = 'flange_link'
 
     def __init__(self, *args, **kwargs):
-        self.robot_spec = load_d1_piper_spec()
-        self._source_body_properties = read_urdf_body_properties(ASSET_PATH)
         cfg = kwargs['cfg']
         settings = cfg['env']
+        self.robot_spec = (self.load_robot_spec(raised_start=settings.get('raisedArmStart', False))
+                           if self.fixed_arm else self.load_robot_spec())
+        self._source_body_properties = read_urdf_body_properties(ASSET_PATH)
         self.arm_orientation_representation = settings.get('armOrientationRepresentation', 'rpy')
         if self.arm_orientation_representation not in ('rpy', 'rotation6d'):
             raise ValueError('armOrientationRepresentation must be rpy or rotation6d')
@@ -80,12 +83,11 @@ class D1PiperPickMulti(B1Z1PickMulti):
         # R-online geometry (utils/margin_task.py): the query frame sits at the
         # Piper mount; the reach floor uses Piper's reach bound.
         self.margin_arm_base_offset = tuple(self.robot_spec.arm_base_position)
-        self.margin_reach_overrides = {'arm_reach': PIPER_REACH_BOUND}
         kwargs['num_gripper_dof'] = 2
         kwargs['observe_gait_commands'] = False
         kwargs['mask_arm'] = False
         super().__init__(*args, **kwargs)
-        if abs(self.dt - .02) > 1e-8:
+        if not self.fixed_arm and abs(self.dt - .02) > 1e-8:
             raise ValueError('D1 ONNX policy requires a 0.02 s low-level period')
 
     def _configure_grasp_tool_frame(self):
@@ -106,6 +108,9 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self.compact_teacher_obs = self.cfg['env'].get('compactTeacherObs', False)
         self.static_feature_size = self.num_features if self.compact_teacher_obs else 0
         extra = 3 if self.compact_teacher_obs else 10
+        if getattr(self, 'fixed_arm', False):
+            # Compact Piper without leg angles, leg/wheel speeds or commands.
+            extra -= 12 + 16 + 2
         for key in ('numObservations', 'img_numObservations'):
             self.cfg['env'][key] += extra + (6 if self.arm_orientation_representation == 'rotation6d' else 0)
 
@@ -144,23 +149,26 @@ class D1PiperPickMulti(B1Z1PickMulti):
         # explicitly and clip their SUM. Fingers use one separate aperture drive.
 
     def _load_low_level_model(self, **kwargs):
-        self.num_priv = 0
-        self.num_proprio = 57
-        self.history_len = 5
         self.num_gripper_joints = 2
         self.robot_joint_order = torch.tensor(
             self.robot_spec.joint_indices(self.dof_names), device=self.device)
+        arm = slice(self.robot_spec.num_leg_dofs, -self.num_gripper_joints)
+        self.arm_ids = self.robot_joint_order[arm]
+        self.finger_ids = self.robot_joint_order[-self.num_gripper_joints:]
+        self.d1_arm_kp = torch.tensor(self.robot_spec.stiffness[arm], device=self.device)
+        self.d1_arm_kd = torch.tensor(self.robot_spec.damping[arm], device=self.device)
+        self.d1_arm_effort = torch.tensor(self.robot_spec.effort[arm], device=self.device)
+        if self.fixed_arm:
+            return None
+        self.num_priv = 0
+        self.num_proprio = 57
+        self.history_len = 5
         self.locomotion_ids = self.robot_joint_order[:16]
-        self.arm_ids = self.robot_joint_order[16:22]
-        self.finger_ids = self.robot_joint_order[22:]
         self.d1_default_q = torch.tensor(self.robot_spec.default_q[:16], device=self.device)
         self.d1_kp = torch.tensor(self.robot_spec.stiffness[:16], device=self.device)
         self.d1_kd = torch.tensor(self.robot_spec.damping[:16], device=self.device)
         self.d1_effort = torch.tensor(self.robot_spec.effort[:16], device=self.device)
         self.d1_velocity = torch.tensor(self.robot_spec.velocity[:16], device=self.device)
-        self.d1_arm_kp = torch.tensor(self.robot_spec.stiffness[16:22], device=self.device)
-        self.d1_arm_kd = torch.tensor(self.robot_spec.damping[16:22], device=self.device)
-        self.d1_arm_effort = torch.tensor(self.robot_spec.effort[16:22], device=self.device)
         self.d1_history = D1PiperHistory(self.num_envs, self.device)
         return D1PiperPolicy(self.cfg['env']['low_policy_path'], device=self.device)
 
@@ -193,12 +201,12 @@ class D1PiperPickMulti(B1Z1PickMulti):
         return self.low_level_policy(self.low_obs_buf, self.d1_obs_history)
 
     def _compute_torques(self, actions):
-        position, velocity = process_d1_actions(actions, self.d1_default_q)
-        q, dq = self._dof_pos[:, self.locomotion_ids], self._dof_vel[:, self.locomotion_ids]
-        tau = self.d1_kp * (position - q) + self.d1_kd * (velocity - dq)
-        tau = clip_d1_motor_effort(tau, dq, self.d1_effort, self.d1_velocity)
         result = torch.zeros_like(self._dof_pos)
-        result[:, self.locomotion_ids] = tau
+        if not self.fixed_arm:
+            position, velocity = process_d1_actions(actions, self.d1_default_q)
+            q, dq = self._dof_pos[:, self.locomotion_ids], self._dof_vel[:, self.locomotion_ids]
+            tau = self.d1_kp * (position - q) + self.d1_kd * (velocity - dq)
+            result[:, self.locomotion_ids] = clip_d1_motor_effort(tau, dq, self.d1_effort, self.d1_velocity)
         target = self._d1_position_targets[:, self.arm_ids]
         tau_arm = (self.d1_arm_kp * (target - self._dof_pos[:, self.arm_ids])
                    - self.d1_arm_kd * self._dof_vel[:, self.arm_ids])
@@ -257,7 +265,9 @@ class D1PiperPickMulti(B1Z1PickMulti):
     def control_ik(self, dpose):
         # Floating-base Jacobians prepend six base columns. Select by joint name,
         # recomputing the selection after each refresh (index_select is a copy).
-        J = self.jacobian_whole[:, self.gripper_idx, :6, :].index_select(-1, self.arm_ids + 6)
+        fixed = getattr(self, 'fixed_arm', False)
+        row = self.gripper_idx - int(fixed)
+        J = self.jacobian_whole[:, row, :6, :].index_select(-1, self.arm_ids if fixed else self.arm_ids + 6)
         JT = J.transpose(1, 2)
         damping = self.cfg['env'].get('armIkDamping', .02)
         return (JT @ torch.linalg.solve(J @ JT + damping ** 2 * torch.eye(6, device=self.device), dpose)).squeeze(-1)
@@ -278,7 +288,9 @@ class D1PiperPickMulti(B1Z1PickMulti):
         com_world = self._rigid_body_pos[:, ids] + quat_apply(
             body_q.reshape(-1, 4), com_local.reshape(-1, 3)).reshape(self.num_envs, -1, 3)
         pivots = self._rigid_body_pos[:, self._arm_joint_body_ids]
-        axes = self.jacobian_whole[:, ids, 3:6, :].index_select(-1, self.arm_ids + 6).transpose(-1, -2)
+        fixed = getattr(self, 'fixed_arm', False)
+        rows, columns = (ids - 1, self.arm_ids) if fixed else (ids, self.arm_ids + 6)
+        axes = self.jacobian_whole[:, rows, 3:6, :].index_select(-1, columns).transpose(-1, -2)
         lever = com_world[:, :, None, :] - pivots[:, None, :, :]
         linear_jacobian = torch.cross(axes, lever, dim=-1)
         force = -self._arm_body_masses[:, None] * self._arm_gravity_acceleration
@@ -308,11 +320,30 @@ class D1PiperPickMulti(B1Z1PickMulti):
         if step is None or self._arm_ik_cache_step != step:
             self._arm_ik_solution = self._piper_ik.solve(
                 self.curr_ee_goal_cart, local_quat, previous)
+            if hasattr(self, '_holding_for_pose'):
+                # Keep the latched joints even if IK selects another branch.
+                self._arm_ik_solution = torch.where(
+                    self._holding_for_pose[:, None], previous, self._arm_ik_solution)
             self._arm_ik_cache_step = step
-        # The branch-aware solver never bypasses actuator limits or jumps the
-        # simulated arm to a solution: retain the source's 1 rad/s target slew.
-        max_step = self.cfg['env'].get('armMaxJointTargetVelocity', 1.0) * self.sim_params.dt
-        target = previous + (self._arm_ik_solution - previous).clamp(-max_step, max_step)
+        settings = self.cfg['env']
+        dt = self.sim_params.dt
+        max_step = settings.get('armMaxJointTargetVelocity', 1.0) * dt
+        delta = self._arm_ik_solution - previous
+        if getattr(self, 'fixed_arm', False) and (
+                'eeLinearSpeedLimit' in settings or 'eeAngularSpeedLimit' in settings):
+            # Scale the joint step as a whole. Clipping axes separately can
+            # turn an almost pure translation into a rapid wrist rotation.
+            # The fixed articulation's Jacobian omits the root body row.
+            jac = self.jacobian_whole[:, self.gripper_idx - 1, :6].index_select(-1, self.arm_ids)
+            twist = torch.bmm(jac, delta.unsqueeze(-1)).squeeze(-1)
+            steps = delta.abs().amax(dim=-1, keepdim=True) / max_step
+            for axis, key in ((0, 'eeLinearSpeedLimit'), (3, 'eeAngularSpeedLimit')):
+                if key in settings:
+                    distance = twist[:, axis:axis + 3].norm(dim=-1, keepdim=True)
+                    steps = torch.maximum(steps, distance / (settings[key] * dt))
+            target = previous + delta / steps.clamp_min(1.)
+        else:
+            target = previous + delta.clamp(-max_step, max_step)
         self._arm_position_target.copy_(torch.maximum(torch.minimum(target, upper), lower))
         self._arm_target_episode.copy_(self.episode_counter)
         result = torch.zeros_like(self._dof_pos)
@@ -334,7 +365,37 @@ class D1PiperPickMulti(B1Z1PickMulti):
             self.curr_ee_goal_orn_quat[ids] = quaternion
         self.curr_ee_goal_orn_rpy[ids] = torch.stack(euler_from_quat(quaternion), -1)
 
+    def _hold_without_pose(self, action_tensor):
+        """Latch measured joint and jaw positions once on losing a detection."""
+        hold = ~self.perception.measured
+        if not hasattr(self, '_holding_for_pose'):
+            self._holding_for_pose = torch.zeros_like(hold)
+        fresh = self._arm_target_episode != self.episode_counter
+        enter = (hold & (fresh | ~self._holding_for_pose))[:, None]
+        self._arm_position_target[:] = torch.where(
+            enter, self._dof_pos[:, self.arm_ids], self._arm_position_target)
+        self.gripper_dof_pos[:] = torch.where(
+            enter, self._dof_pos[:, self.finger_ids], self.gripper_dof_pos)
+
+        # Discard any pending Cartesian motion. On reacquisition integrate
+        # from the settled TCP. On reset use the configured initial goal,
+        # since rigid-body tensors can still describe the previous episode.
+        rebase = ((hold != self._holding_for_pose) & ~fresh)[:, None]
+        root = self._robot_root_states[:, 3:7]
+        position = quat_rotate_inverse(root, self.ee_pos - self.arm_base)
+        rotation = quat_mul(quat_conjugate(root), self.ee_orn)
+        self.curr_ee_goal_cart[:] = torch.where(rebase, position, self.curr_ee_goal_cart)
+        if self.arm_orientation_representation == 'rotation6d':
+            self.curr_ee_goal_orn_quat[:] = torch.where(rebase, rotation, self.curr_ee_goal_orn_quat)
+        else:
+            rpy = torch.stack(euler_from_quat(rotation), dim=-1)
+            self.curr_ee_goal_orn_rpy[:] = torch.where(rebase, rpy, self.curr_ee_goal_orn_rpy)
+        self._holding_for_pose = hold
+        return action_tensor.masked_fill(hold[:, None], 0.)
+
     def pre_physics_step(self, action_tensor):
+        if self.fixed_arm and getattr(self, 'perception', None) is not None:
+            action_tensor = self._hold_without_pose(action_tensor)
         # Keep the shared translation, aperture, velocity and action-history
         # contract. Replace only Euler-angle accumulation for the new D1 actor.
         position, orientation = super().pre_physics_step(action_tensor)
@@ -348,7 +409,11 @@ class D1PiperPickMulti(B1Z1PickMulti):
 
     def set_gripper(self):
         opening = (self.actions[:, 6:7].clamp(-1., 1.) + 1.) * .5
-        self.gripper_dof_pos[:] = opening * opening.new_tensor(self.robot_spec.gripper_open)
+        target = opening * opening.new_tensor(self.robot_spec.gripper_open)
+        if hasattr(self, '_holding_for_pose'):
+            # A zero policy action means half-open, so preserve the aperture.
+            target = torch.where(self._holding_for_pose[:, None], self.gripper_dof_pos, target)
+        self.gripper_dof_pos[:] = target
 
     def _reset_actors(self, env_ids):
         super()._reset_actors(env_ids)
@@ -414,9 +479,12 @@ class D1PiperPickMulti(B1Z1PickMulti):
         physical_q = self._dof_pos[ids][:, self.robot_joint_order]
         # The former dummy DOF is a derived measurement, never a separate motor
         # or the commanded opening. Contact-blocked jaws remain observable.
-        width = physical_q[:, 22:23] - physical_q[:, 23:24]
+        width = physical_q[:, -2:-1] - physical_q[:, -1:]
         commands = self.commands[ids]
-        if self.compact_teacher_obs:
+        if getattr(self, 'fixed_arm', False):
+            observed_q = torch.cat((physical_q[:, :6], width), -1)
+            commands = commands[:, :0]
+        elif self.compact_teacher_obs:
             # Policy order per leg is hip, thigh, calf, wheel. The velocity
             # block below deliberately retains the four wheel speeds.
             leg_q = physical_q[:, :16].unflatten(1, (4, 4))[:, :, :3].flatten(1)
@@ -425,7 +493,7 @@ class D1PiperPickMulti(B1Z1PickMulti):
         else:
             observed_q = torch.cat((physical_q[:, :22], width, physical_q[:, 22:]), -1)
         blocks = [object_pose, ee, observed_q,
-                  self._dof_vel[ids][:, self.robot_joint_order[:22]] * .05,
+                  self._dof_vel[ids][:, self.robot_joint_order[:-2]] * .05,
                   commands, self.curr_ee_goal_cart[ids], goal_orientation]
         if self.num_velocity_obs:
             velocity = quat_rotate_inverse(self.base_yaw_quat[ids], root[:, 7:10])
@@ -447,9 +515,12 @@ class D1PiperPickMulti(B1Z1PickMulti):
         # Object (6), TCP (9), legs, arm, gripper, joint velocities (22),
         # base commands and TCP goal (9). Derive query offsets in that order.
         legs, fingers, commands = (12, 1, 2) if self.compact_teacher_obs else (16, 3, 3)
+        fixed = getattr(self, 'fixed_arm', False)
+        if fixed:
+            legs, fingers, commands = 0, 1, 0
         arm_start = start + 6 + 9 + legs
         gripper_start = arm_start + 6
-        command_start = gripper_start + fingers + 22
+        command_start = gripper_start + fingers + (6 if fixed else 22)
         robot_end = command_start + commands + 9
         extras = (getattr(self, 'num_esra_obs', 0) + self.num_margin_obs + self.num_critic_state_obs
                   + self.num_critic_time_obs + self.num_future_pose_obs + self.num_tsil_obs
@@ -521,6 +592,10 @@ class D1PiperPickMulti(B1Z1PickMulti):
         return reward, reward
 
     def _reward_acc_penalty(self):
-        penalty = (self._dof_vel[:, self.arm_ids] - self._last_dof_vel[:, self.arm_ids]).norm(dim=-1) / self.dt
-        reward = 1. - torch.exp(-penalty)
+        delta = (self._dof_vel[:, self.arm_ids] - self._last_dof_vel[:, self.arm_ids]).norm(dim=-1)
+        interval = self.dt * self.control_freq_low if self.fixed_arm else self.dt
+        # Typical fixed-arm exploration produces a norm near 10 rad/s².
+        # Normalize before the exponential so exploratory actions stay distinguishable.
+        scale = 10. if self.fixed_arm else 1.
+        reward = 1. - torch.exp(-delta / (interval * scale))
         return reward, reward

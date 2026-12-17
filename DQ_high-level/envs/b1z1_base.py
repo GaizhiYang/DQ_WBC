@@ -52,6 +52,8 @@ class AddGaussianNoise(object):
         return self.__class__.__name__ + '(mean={0}, std={1})'.format(self.mean, self.std)
 
 class B1Z1Base(RewardVecTask):
+    fixed_arm = False
+
     def __init__(self, cfg, rl_device, sim_device, graphics_device_id, headless, 
                  virtual_screen_capture: bool = False, force_render: bool = False, 
                  use_roboinfo: bool = True, observe_gait_commands: bool = True, 
@@ -319,14 +321,16 @@ class B1Z1Base(RewardVecTask):
         self._rigid_body_state = self.gym.acquire_rigid_body_state_tensor(self.sim)
         self._contact_force_tensor = self.gym.acquire_net_contact_force_tensor(self.sim)
         self._jacobian_tensor = self.gym.acquire_jacobian_tensor(self.sim, "robot")
-        self._force_sensor_tensor = self.gym.acquire_force_sensor_tensor(self.sim)
+        if self.sensor_indices:
+            self._force_sensor_tensor = self.gym.acquire_force_sensor_tensor(self.sim)
         
         self.gym.refresh_dof_state_tensor(self.sim)
         self.gym.refresh_actor_root_state_tensor(self.sim)
         self.gym.refresh_rigid_body_state_tensor(self.sim)
         self.gym.refresh_net_contact_force_tensor(self.sim)
         self.gym.refresh_jacobian_tensors(self.sim)
-        self.gym.refresh_force_sensor_tensor(self.sim)
+        if self.sensor_indices:
+            self.gym.refresh_force_sensor_tensor(self.sim)
         
         self._root_states = gymtorch.wrap_tensor(self._actor_root_state)
         
@@ -357,7 +361,9 @@ class B1Z1Base(RewardVecTask):
 
         self.jacobian_whole = gymtorch.wrap_tensor(self._jacobian_tensor)
         self.gripper_idx = self.gym.find_actor_rigid_body_index(self.envs[0], self.robot_handles[0], getattr(self, "ee_body_name", "ee_gripper_link"), gymapi.DOMAIN_ENV)
-        self.ee_j_eef = self.jacobian_whole[:, self.gripper_idx, :6, -(6 + self.num_gripper_dof):-self.num_gripper_dof]
+        # PhysX omits the root body row for a fixed articulation.
+        ee_row = self.gripper_idx - int(self.fixed_arm)
+        self.ee_j_eef = self.jacobian_whole[:, ee_row, :6, -(6 + self.num_gripper_dof):-self.num_gripper_dof]
         self.ee_pos = rigid_body_state_reshaped[:, self.gripper_idx, 0:3]
         self.ee_orn = rigid_body_state_reshaped[:, self.gripper_idx, 3:7]
         
@@ -378,7 +384,7 @@ class B1Z1Base(RewardVecTask):
         contact_force_tensor = gymtorch.wrap_tensor(self._contact_force_tensor)
         self._contact_forces = contact_force_tensor.view(self.num_envs, bodies_per_env, 3)
         
-        if not self.floating_base:
+        if not self.floating_base and self.sensor_indices:
             self.force_sensor_tensor = gymtorch.wrap_tensor(self._force_sensor_tensor).view(self.num_envs, -1, 6)
             self.foot_contacts_from_sensor = self.force_sensor_tensor.norm(dim=-1) > 2.0
         
@@ -398,7 +404,7 @@ class B1Z1Base(RewardVecTask):
         self.is_walking = torch.zeros(self.num_envs, dtype=torch.int, device=self.device,
                                         requires_grad=False)
         
-        if not self.floating_base:
+        if not self.floating_base and not self.fixed_arm:
             self.low_obs_history_buf = torch.zeros(self.num_envs, 10, self.num_proprio, dtype=torch.float, device=self.device, requires_grad=False)
         
         if self.rand_cmd_scale:
@@ -412,7 +418,7 @@ class B1Z1Base(RewardVecTask):
                     torch_rand_float(0.7, 1.3, (self.num_envs, 6), device=self.device)
                 ], dim=1)
         
-        if not self.floating_base:
+        if not self.floating_base and not self.fixed_arm:
             low_action_scale = [0.4, 0.45, 0.45] * 2 + [0.4, 0.45, 0.45] * 2 + [2.1, 0.6, 0.6, 0, 0, 0]
             self.low_action_scale = torch.tensor(low_action_scale, device=self.device)
             
@@ -834,7 +840,7 @@ class B1Z1Base(RewardVecTask):
         asset_options.replace_cylinder_with_capsule = getattr(self, "replace_cylinder_with_capsule", True)
         asset_options.slices_per_cylinder = getattr(self, "slices_per_cylinder", asset_options.slices_per_cylinder)
         asset_options.flip_visual_attachments = False
-        asset_options.fix_base_link = False
+        asset_options.fix_base_link = self.fixed_arm
         asset_options.density = 1000.0
         asset_options.angular_damping = 0.
         asset_options.linear_damping = 0.
@@ -945,6 +951,8 @@ class B1Z1Base(RewardVecTask):
             if self.robot_start_distance_range is not None:
                 start_distance = np.random.uniform(*self.robot_start_distance_range)
             robot_start_pose.p = gymapi.Vec3(-start_distance, 2.0, self.cfg["env"].get("robotStartHeight", 0.66))
+            if self.fixed_arm:
+                robot_start_pose.p = gymapi.Vec3(*self.robot_start_pose)
             robot_start_pose.r = gymapi.Quat(0, 0, 0, 1)
             robot_handle = self.gym.create_actor(env_ptr, robot_asset, robot_start_pose, "robot", col_group,
                                                  getattr(self, "robot_collision_filter", col_filter), 0)
@@ -1173,17 +1181,21 @@ class B1Z1Base(RewardVecTask):
             self.command_scale[env_ids] = torch_rand_float(0.5, 1.0, (len(env_ids),1), device=self.device).squeeze()
 
     def _refresh_sim_tensors(self):
-        self._last_dof_vel = self._dof_vel.clone()
+        # The fixed arm samples velocity once per teacher action. Multiple
+        # refreshes (including the one just before reward) must preserve it.
+        if not self.fixed_arm:
+            self._last_dof_vel = self._dof_vel.clone()
         self.gym.refresh_dof_state_tensor(self.sim)
         self.gym.refresh_actor_root_state_tensor(self.sim)
         self.gym.refresh_rigid_body_state_tensor(self.sim)
 
-        self.gym.refresh_force_sensor_tensor(self.sim)
+        if self.sensor_indices:
+            self.gym.refresh_force_sensor_tensor(self.sim)
         self.gym.refresh_dof_force_tensor(self.sim)
         self.gym.refresh_net_contact_force_tensor(self.sim)
         self.gym.refresh_jacobian_tensors(self.sim)
         
-        if not self.floating_base:
+        if not self.floating_base and self.sensor_indices:
             self.foot_contacts_from_sensor = self.force_sensor_tensor.norm(dim=-1) > 2.0
 
         self._update_base_yaw_quat()
@@ -2072,7 +2084,7 @@ class B1Z1Base(RewardVecTask):
         # Within a single high-level cycle, the physical simulation is executed a total of 8 * 4 = 32 times, or 7 * 4 = 28 steps.
         time1 = time.time()
         for low_step in range(self.control_freq_low):
-            if not self.floating_base:
+            if not self.floating_base and not self.fixed_arm:
                 self._compute_low_level_observations()
                 with torch.no_grad():
                     low_actions = self._infer_low_level_actions()
@@ -2148,17 +2160,18 @@ class B1Z1Base(RewardVecTask):
         legacy compares with the physical clip limits; normalized compares with 1.
         Tanh outputs never saturate by construction, so that path is not reported.
         """
-        if self.cfg["env"].get("useTanh", False) or raw_actions.shape[-1] != len(ACTION_DIMENSION_NAMES):
+        names = ACTION_DIMENSION_NAMES[:7] if getattr(self, "fixed_arm", False) else ACTION_DIMENSION_NAMES
+        if self.cfg["env"].get("useTanh", False) or raw_actions.shape[-1] != len(names):
             return
         if self.action_scaling == "normalized":
-            limits = raw_actions.new_ones(len(ACTION_DIMENSION_NAMES))
+            limits = raw_actions.new_ones(len(names))
         else:
             base_vx = self.cfg['env'].get('baseCommandVelocityLimit',
                                            0.45 if self.commands_curriculum else 0.4)
             position, rotation = ee_delta_limits(self.cfg["env"])
-            limits = raw_actions.new_tensor([position] * 3 + [rotation] * 3 + [1.0, base_vx, 0.6])
+            limits = raw_actions.new_tensor([position] * 3 + [rotation] * 3 + [1.0, base_vx, 0.6])[:len(names)]
         saturated = (raw_actions.abs() > limits).float().mean(0)
-        self.extras["action_saturation"] = dict(zip(ACTION_DIMENSION_NAMES, saturated.unbind()))
+        self.extras["action_saturation"] = dict(zip(names, saturated.unbind()))
 
     def pre_physics_step(self, action_tensor):
         if (not self.stu_distill) and self.global_step_counter <= (self.total_timesteps/5):
@@ -2167,9 +2180,27 @@ class B1Z1Base(RewardVecTask):
             action_delay = 0
         # normalized: execute, store and observe the clipped unit action, then
         # multiply by the physical limits below. PPO keeps the raw sample.
-        normalized = self.cfg["env"].get("actionScaling", "legacy") == "normalized"
+        settings = self.cfg["env"]
+        normalized = settings.get("actionScaling", "legacy") == "normalized"
+        position_limit, rotation_limit = ee_delta_limits(settings)
         if normalized:
             action_tensor = action_tensor.clamp(-1., 1.)
+        if getattr(self, "fixed_arm", False) and (
+                "eeLinearSpeedLimit" in settings or "eeAngularSpeedLimit" in settings):
+            # rand_control changes the period. Limit each 3-D increment's norm
+            # in action units before saving it in the executed-action history.
+            if not normalized:
+                action_tensor = action_tensor.clone()
+            duration = self.dt * self.control_freq_low
+            for start, limit, key in ((0, position_limit, "eeLinearSpeedLimit"),
+                                      (3, rotation_limit, "eeAngularSpeedLimit")):
+                if key in settings:
+                    scale = 1. if normalized or settings["useTanh"] else limit
+                    max_norm = scale * min(1., settings[key] * duration / limit)
+                    vector = action_tensor[:, start:start + 3]
+                    if not normalized:
+                        vector.clamp_(-scale, scale)
+                    vector.mul_(max_norm / vector.norm(dim=1, keepdim=True).clamp_min(max_norm))
 
         # -------------------------receive commands----------------------------
         self.action_history_buf = torch.cat([self.action_history_buf[:, 1:], action_tensor[:, None, :]], dim=1)
@@ -2196,7 +2227,6 @@ class B1Z1Base(RewardVecTask):
         # -------------------------delta based on current ee goal----------------------------
         # Per-step increment limits: env.eeDeltaPositionLimit (m per axis) and
         # env.eeDeltaRotationLimit (rad per RPY channel); without them 0.02 / 0.06.
-        position_limit, rotation_limit = ee_delta_limits(self.cfg["env"])
         if self.cfg["env"]["useTanh"] or normalized: #### 特别注意好像high预测出来的pos只是一个delta_pos值，下面代码找到的目标pos值是用现在的pos加上delta_pos
             self.delta_goal_cart = self.actions[:, :3] * position_limit
         else:
@@ -2223,6 +2253,13 @@ class B1Z1Base(RewardVecTask):
         self.ee_goal_global_orn_quat = ee_goal_orn_quat.clone()
         # -------------------------delta based on current ee goal----------------------------
         self.set_gripper()
+        self.clipped_actions[:, :3] = self.delta_goal_cart
+        self.clipped_actions[:, 3:6] = self.delta_goal_orn
+        self.clipped_actions[:, 6] = self.actions[:, 6].clamp(-1., 1.)
+        if getattr(self, "fixed_arm", False):
+            self._last_dof_vel.copy_(self._dof_vel)
+            self.command_history_buf = torch.cat([self.command_history_buf[:, 1:], self.clipped_actions[:, None, :]], dim=1)
+            return ee_goal_cart, ee_goal_orn_quat
         self.clip_commands()
         if (not self.pitch_control) and (not self.floating_base):
             self.commands[:, 1] = 0
@@ -2246,9 +2283,6 @@ class B1Z1Base(RewardVecTask):
         if self.cfg["env"].get("smallValueSetZero", False):
             self.commands[:, :] *= (torch.logical_or(torch.abs(self.commands[:, 0]) > LIN_VEL_X_CLIP, torch.abs(self.commands[:, 2]) > ANG_VEL_YAW_CLIP)).unsqueeze(1)
         # -------------------------receive commands----------------------------
-        self.clipped_actions[:, :3] = self.delta_goal_cart[:].clone()
-        self.clipped_actions[:, 3:6] = self.delta_goal_orn[:].clone()
-        self.clipped_actions[:, 6] = self.actions[:, 6].clamp(-1., 1.)
         if self.pitch_control:
             self.clipped_actions[:, 7:] = self.commands[:].clone()
         else:

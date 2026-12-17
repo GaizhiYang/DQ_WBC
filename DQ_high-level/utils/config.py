@@ -241,7 +241,49 @@ def level03_reset_config(env_cfg):
     return settings
 
 
-ROBOT_PROFILES = ("b1z1", "d1_piper_l")
+PIPER_PROFILES = ("d1_piper_l", "fixed_piper_l")
+ROBOT_PROFILES = ("b1z1",) + PIPER_PROFILES
+WORKBENCH_FRONT_X = .14  # front edge relative to the fixed Piper mount, in metres
+
+
+def validate_conveyor_config(env):
+    """Positions are relative to the arm mount. The belt moves along +Y."""
+    if env.get("D1_bench_task_level") != "Conveyor":
+        raise ValueError("fixed_piper_l requires D1_bench_task_level: Conveyor")
+    if not env.get("compactTeacherObs"):
+        raise ValueError("fixed_piper_l requires compactTeacherObs")
+    belt = env.get("conveyor")
+    if not isinstance(belt, dict):
+        raise ValueError("fixed_piper_l requires env.conveyor")
+
+    def finite(value):
+        return type(value) in (int, float) and math.isfinite(value)
+
+    for key in ("speedRange", "startYRange", "yawRangeDeg"):
+        pair = belt.get(key)
+        if (not isinstance(pair, (list, tuple)) or len(pair) != 2
+                or not all(map(finite, pair)) or pair[0] > pair[1]):
+            raise ValueError(f"env.conveyor.{key} must be an ordered finite [min, max]")
+    for key in ("width", "length", "centerX", "xJitter"):
+        if not finite(belt.get(key)):
+            raise ValueError(f"env.conveyor.{key} must be finite")
+    if belt["speedRange"][0] <= 0:
+        raise ValueError("env.conveyor.speedRange must be positive")
+    ramp = belt.get("speedRampFraction", 0.)
+    if not finite(ramp) or not 0 <= ramp <= 1:
+        raise ValueError("env.conveyor.speedRampFraction must be in [0, 1]")
+    initial = belt.get("initialMaxSpeed")
+    if ramp and (not finite(initial) or not belt["speedRange"][0] <= initial <= belt["speedRange"][1]):
+        raise ValueError("env.conveyor.initialMaxSpeed must be within speedRange when ramping")
+    friction = belt.get("friction", 2.)
+    if not finite(friction) or friction < 0:
+        raise ValueError("env.conveyor.friction must be finite and nonnegative")
+    if not -belt["length"] / 2 < belt["startYRange"][0] <= belt["startYRange"][1] < 0:
+        raise ValueError("env.conveyor.startYRange must lie on the upstream half of the belt")
+    if not 0 <= belt["xJitter"] < belt["width"] / 2:
+        raise ValueError("env.conveyor.xJitter must be inside the belt")
+    if belt["centerX"] - belt["width"] / 2 <= WORKBENCH_FRONT_X:
+        raise ValueError(f"Conveyor overlaps the workbench, which extends {WORKBENCH_FRONT_X} m in front of the mount")
 
 
 def apply_teacher_robot_config(cfg, args):
@@ -281,14 +323,17 @@ def teacher_robot_start_pose(env_cfg, is_eval=False):
 
 
 def validate_teacher_robot_config(cfg, args):
-    """The D1 port supports the ordinary pose-based PPO teacher and R-online.
+    """The Piper teachers support pose-based PPO and R-online.
 
     R-online is env.margin with a reach model, online T and margin shaping;
     margin tokens, the margin curriculum (needs SGS) and HITS are not ported.
     """
     env_cfg = cfg["env"]
-    if env_cfg.get("robotProfile", "b1z1") != "d1_piper_l":
+    if env_cfg.get("D1_bench_task_level") == "Conveyor" and env_cfg.get("robotProfile") != "fixed_piper_l":
+        raise ValueError("Conveyor requires the fixed_piper_l robot profile")
+    if env_cfg.get("robotProfile", "b1z1") not in PIPER_PROFILES:
         return
+    fixed = env_cfg["robotProfile"] == "fixed_piper_l"
     if args.task not in ("", "B1Z1PickMulti"):
         raise ValueError("D1/Piper teacher requires --task B1Z1PickMulti")
     args.task = "B1Z1PickMulti"
@@ -307,11 +352,32 @@ def validate_teacher_robot_config(cfg, args):
             unsupported.append("HITS")
     if cfg.get("sensor", {}).get("enableCamera", False):
         unsupported.append("camera observations")
-    for flag in ("fixed_base", "pitch_control", "observe_gait_commands"):
+    flags = ["pitch_control", "observe_gait_commands"]
+    if fixed:
+        flags += ["near_goal_stop", "obj_move_prob", "low_policy_path"]
+    else:
+        flags.append("fixed_base")
+    for flag in flags:
         if getattr(args, flag, False):
             unsupported.append("--" + flag)
     if unsupported:
-        raise ValueError("D1/Piper baseline does not support " + ", ".join(unsupported))
+        raise ValueError(f"{env_cfg['robotProfile']} does not support " + ", ".join(unsupported))
+    if fixed:
+        validate_conveyor_config(env_cfg)
+        if type(env_cfg.get("raisedArmStart", False)) is not bool:
+            raise ValueError("env.raisedArmStart must be a boolean")
+        validate_ee_delta_limits(env_cfg)
+        grasp = cfg.get("reward", {}).get("fixedGrasp")
+        if grasp is not None:
+            keys = ("approachFullDistance", "approachFadeDistance", "approachMinWeight", "liftDistance")
+            if not isinstance(grasp, dict) or not all(
+                    type(grasp.get(key)) in (int, float) and math.isfinite(grasp[key]) for key in keys):
+                raise ValueError(f"reward.fixedGrasp requires finite values for {keys}")
+            if not 0 <= grasp["approachFullDistance"] < grasp["approachFadeDistance"]:
+                raise ValueError("reward.fixedGrasp requires 0 <= approachFullDistance < approachFadeDistance")
+            if not 0 <= grasp["approachMinWeight"] <= 1 or grasp["liftDistance"] <= 0:
+                raise ValueError("reward.fixedGrasp requires approachMinWeight in [0, 1] and liftDistance > 0")
+        return
     policy_path = env_cfg.get("low_policy_path", "")
     if not isinstance(policy_path, str) or not policy_path.lower().endswith(".onnx"):
         raise ValueError("D1/Piper env.low_policy_path must point to the exported .onnx policy")
@@ -325,20 +391,44 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
         raise ValueError("--stop_after must be positive")
     env_cfg = cfg["env"]
     apply_teacher_robot_config(cfg, args)
-    if env_cfg.get("robotProfile") == "d1_piper_l":
+    if env_cfg.get("robotProfile") in PIPER_PROFILES:
         # The launcher passes the current YAML even on resume. Old runs have
         # no compactTeacherObs key and must keep their original input shapes.
         if args.checkpoint:
             saved = _saved_teacher_settings(args.checkpoint)
             if saved is not None:
                 env_cfg["compactTeacherObs"] = saved[1].get("compactTeacherObs", False)
+                if env_cfg["robotProfile"] == "fixed_piper_l":
+                    # The missing-pose channel changes the frame width. Replay
+                    # the run's own camera, arm start and command limits together.
+                    old_env = saved[1]
+                    if args.critic_reward_state is None:
+                        env_cfg["criticRewardStateObs"] = old_env.get("criticRewardStateObs", False)
+                    env_cfg["perception"] = old_env.get("perception", {})
+                    env_cfg["raisedArmStart"] = old_env.get("raisedArmStart", False)
+                    for key in ("eeLinearSpeedLimit", "eeAngularSpeedLimit", *LEGACY_EE_DELTA_LIMITS):
+                        if key in old_env:
+                            env_cfg[key] = old_env[key]
+                        else:
+                            env_cfg.pop(key, None)
         if not isinstance(env_cfg.setdefault("compactTeacherObs", False), bool):
             raise ValueError("env.compactTeacherObs must be a boolean")
+    if env_cfg.get("robotProfile") == "fixed_piper_l":
+        if args.critic_reward_state is None:
+            args.critic_reward_state = env_cfg.get("criticRewardStateObs", False)
+        env_cfg["criticRewardStateObs"] = args.critic_reward_state
+        ppo = cfg.setdefault("ppo", {})
+        if args.value_clip is None:
+            args.value_clip = ppo.get("clipPredictedValues", True)
+        if not isinstance(args.value_clip, bool):
+            raise ValueError("ppo.clipPredictedValues must be a boolean")
+        ppo["clipPredictedValues"] = args.value_clip
     if getattr(args, "motion_level", None) is not None:
         env_cfg["D1_bench_task_level"] = args.motion_level
     if getattr(args, "level03_preset", None) is not None:
         apply_level03_preset(env_cfg, args.level03_preset)
-    env_cfg["level03Motion"] = level03_motion_config(env_cfg)
+    if env_cfg.get("robotProfile") != "fixed_piper_l":
+        env_cfg["level03Motion"] = level03_motion_config(env_cfg)
     reset_cfg = level03_reset_config(env_cfg)
     if reset_cfg is not None:
         env_cfg["level03Reset"] = reset_cfg
@@ -352,7 +442,7 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
         sgs["bank_path"] = args.sgs_bank
     if sgs["mode"] not in ("disabled", "uniform", "sgs"):
         raise ValueError("env.sgs.mode must be disabled, uniform, or sgs")
-    if sgs["mode"] != "disabled" and env_cfg["level03Motion"]["rollingStart"]:
+    if sgs["mode"] != "disabled" and env_cfg.get("level03Motion", {}).get("rollingStart"):
         raise ValueError("SGS banks replay carrier states recorded from rest; "
                          "env.level03Motion.rollingStart needs env.sgs.mode disabled")
     if sgs["bank_size"] is not None and (type(sgs["bank_size"]) is not int or sgs["bank_size"] <= 0):
@@ -614,8 +704,10 @@ def ee_delta_limits(env_cfg):
 
 
 def validate_ee_delta_limits(env_cfg):
-    for name, default in LEGACY_EE_DELTA_LIMITS.items():
-        value = env_cfg.get(name, default)
+    for name in (*LEGACY_EE_DELTA_LIMITS, "eeLinearSpeedLimit", "eeAngularSpeedLimit"):
+        if name not in env_cfg:
+            continue
+        value = env_cfg[name]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
             raise ValueError(f"env.{name} must be positive and finite")
     return ee_delta_limits(env_cfg)
@@ -696,8 +788,8 @@ def apply_perception_config(cfg, args):
         if not math.isfinite(penalty) or penalty < 0:
             raise ValueError("--perception_invisible_penalty must be finite and non-negative")
         cfg["reward"]["scales"]["object_invisible"] = -float(penalty)
-    if settings["enabled"] and cfg["env"].get("robotProfile", "b1z1") != "d1_piper_l":
-        raise ValueError("env.perception is implemented for the D1/Piper teacher (--robot_profile d1_piper_l)")
+    if settings["enabled"] and cfg["env"].get("robotProfile") not in PIPER_PROFILES:
+        raise ValueError("env.perception requires a Piper teacher")
     return settings
 
 
@@ -1019,8 +1111,8 @@ def validate_esra_config(env_cfg):
         if margin.get("candidates", 30) != 30:
             raise ValueError("ESRA labels index the 30 observed candidates: env.margin.candidates must be 30")
     if settings["enabled"]:
-        if env_cfg.get("robotProfile", "b1z1") != "d1_piper_l":
-            raise ValueError("env.esra.enabled is implemented for the D1/Piper teacher (--robot_profile d1_piper_l)")
+        if env_cfg.get("robotProfile", "b1z1") not in PIPER_PROFILES:
+            raise ValueError("env.esra.enabled requires the D1/Piper or fixed Piper teacher (d1_piper_l or fixed_piper_l)")
         if env_cfg.get("armOrientationRepresentation", "rpy") != "rotation6d":
             raise ValueError("env.esra.enabled needs armOrientationRepresentation: rotation6d (the EE frame)")
         if env_cfg.get("lastCommands", False):
@@ -1071,8 +1163,8 @@ def get_parser():
                         help="Override env.robotProfile; asset and low-policy defaults come from the selected YAML.")
     parser.add_argument("--low_policy_path", type=str, default=None,
                         help="Override env.low_policy_path (B1 checkpoint or D1/Piper exported ONNX).")
-    parser.add_argument("--motion_level", choices=tuple(f"Level0{i}" for i in range(6)), default=None,
-                        help="Override env.D1_bench_task_level; Level03 uses smooth local vx/vy and yaw motion.")
+    parser.add_argument("--motion_level", choices=tuple(f"Level0{i}" for i in range(6)) + ("Conveyor",), default=None,
+                        help="Override env.D1_bench_task_level. Conveyor is for fixed_piper_l only.")
     parser.add_argument("--level03_preset", choices=tuple(LEVEL03_PRESETS), default=None,
                         help="A named Level03 variant on top of the YAML (D1 only). hard = Level03-H: the carrier "
                              "already cruises at reset, up to 0.5 m/s per axis and 0.7 rad/s with more frequent "
@@ -1143,7 +1235,7 @@ def get_parser():
                         help="step: command_reward starts at total_timesteps/2 (original). constant: "
                              "from the first step. ramp: linear over the first 20%% of training.")
     parser.add_argument("--value_clip", dest="value_clip", action="store_true",
-                        help="PPO-style clipped value loss (the current default).")
+                        help="Clip value predictions (off by default for the fixed Piper conveyor).")
     parser.add_argument("--no_value_clip", dest="value_clip", action="store_false",
                         help="Unclipped value loss, e.g. for the Andrychowicz et al. 2021 ablation.")
     parser.set_defaults(value_clip=None)
@@ -1244,11 +1336,10 @@ def get_parser():
     parser.add_argument("--future_pose_horizons", type=float, nargs="+", default=None, metavar="SECONDS")
     perception = parser.add_mutually_exclusive_group()
     perception.add_argument("--perception", dest="perception", action="store_true",
-                            help="env.perception: simulated D435 cameras (chassis + wrist); measurements only while "
-                                 "the object is in view (or held), EKF bridging, a time-since-measurement actor "
-                                 "input, the true pose for the critic and a lost-track termination.")
+                            help="Simulated D435 perception. Fixed Piper holds when the wrist loses sight. "
+                                 "D1 uses chassis + wrist cameras with EKF bridging.")
     perception.add_argument("--no_perception", dest="perception", action="store_false",
-                            help="Ground-truth object pose at every step (the default).")
+                            help="Ground-truth object pose at every step.")
     parser.set_defaults(perception=None)
     parser.add_argument("--perception_lost_timeout", type=float, default=None, metavar="SECONDS",
                         help="env.perception.lostTimeout: seconds without a measurement before failure (0: never).")

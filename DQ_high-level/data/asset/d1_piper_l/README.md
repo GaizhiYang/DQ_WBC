@@ -20,6 +20,15 @@ The converter preserves source geometry, fixed links, joint frames/limits, masse
 python -m utils.d1_piper_asset data/asset/d1_piper_l/d1_piper_l.urdf data/asset/d1_piper_l/d1_piper_l.xml
 ```
 
+The tabletop teacher uses `fixed_piper_l.xml`. The converter starts at
+`piper_base_link`, with six arm joints, two finger joints and the same tendon.
+`FixedPiperPickMulti` fixes that root at the workbench height when importing
+the asset. To regenerate it from `DQ_high-level`, run
+
+```bash
+python -m utils.d1_piper_asset data/asset/d1_piper_l/d1_piper_l.urdf data/asset/d1_piper_l/fixed_piper_l.xml --fixed-piper
+```
+
 Run `python tests/validate_d1_piper_gripper.py` with the dqwbc environment for empty motion, motor-disabled asymmetric loading, unilateral obstruction, sugar-box holding at 1g/2g, and release checks. Measured full-protocol coupling error was below 0.043 mm; this is a compliant solver constraint rather than an exact algebraic equality. These controller checks do not establish trained grasp success.
 
 For a tabletop grasp with the entire robot, run `python tests/validate_d1_static_grasp.py --device cuda:0 --graphics-device 0 --num-envs 4`. It uses the production ONNX standing controller and scripted approach/close/lift/hold commands on a freely simulated 100 g sugar box. Fixtures span arm-base distances 0.35–0.50 m. No object attachment, lifting force or joint-state injection is used after initialization. The report distinguishes a 20 cm lift held for four seconds from the subsequent release/drop; this checks mechanical execution, not learned-teacher success. Add `--video --video-fps 10 --num-envs 1` for a lighter offscreen recording.

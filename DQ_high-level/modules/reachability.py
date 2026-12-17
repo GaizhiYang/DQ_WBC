@@ -191,6 +191,7 @@ class ReachLimits:
 
     The defaults are B1Z1's; other robots override fields (reach_limits_for).
     The floor needs upper bounds of every speed and of the reach.
+    A fixed base has zero translation and yaw speed.
     """
     base_speed: float = 0.45       # m/s, |vx| command limit (clip_commands)
     yaw_rate: float = 0.6          # rad/s, |wz| command limit (pre_physics_step)
@@ -203,10 +204,15 @@ class ReachLimits:
     # (reach_limits_for). Only pose goals use it; position models keep this default.
     wrist_speed: float = 0.75
 
+    @property
+    def fixed_base(self):
+        return self.base_speed == 0 and self.yaw_rate == 0
+
     def validate(self):
         for name, value in asdict(self).items():
+            allow_zero = name == "arm_offset" or (self.fixed_base and name in ("base_speed", "yaw_rate"))
             if (isinstance(value, bool) or not math.isfinite(float(value))
-                    or value < 0 or (value == 0 and name != "arm_offset")):
+                    or value < 0 or (value == 0 and not allow_zero)):
                 raise ValueError(f"reach limit {name} must be positive and finite")
         if self.nominal_reach > self.arm_reach:
             raise ValueError("nominal_reach must not exceed arm_reach")
@@ -257,6 +263,10 @@ def physical_lower_bound(ee_query, goals, limits):
     ee_speed = arm_base_speed + limits.yaw_rate * limits.arm_reach + limits.arm_speed
     direct = (goals - ee_query[:, None, :]).norm(dim=-1) / ee_speed
     planar = goals[..., :2].norm(dim=-1)
+    if limits.fixed_base:
+        # A target outside the fixed arm's planar workspace stays unreachable
+        # even if the predictor has never seen such a hindsight goal.
+        return direct.clamp(max=limits.max_time).masked_fill(planar > limits.arm_reach, limits.max_time)
     walk = (planar - limits.arm_reach).clamp_min(0.) / arm_base_speed
     return torch.maximum(direct, walk).clamp(max=limits.max_time)
 
@@ -267,6 +277,8 @@ def analytic_time_estimate(ee_query, goals, limits):
     Turn toward the goal, walk until it is nominal_reach away, then move the
     arm. A heuristic estimate, not a bound: it ignores acceleration limits.
     """
+    if limits.fixed_base:
+        return physical_lower_bound(ee_query, goals, limits)
     planar = goals[..., :2].norm(dim=-1)
     needs_walk = planar > limits.nominal_reach
     bearing = torch.atan2(goals[..., 1], goals[..., 0]).abs()

@@ -1,4 +1,4 @@
-"""D1/Piper-L robot contract for the Isaac Gym walking teacher.
+"""Robot contracts for the mobile and fixed Piper-L teachers.
 
 The locomotion/arm actuator values and reset posture follow the exported run
 2026-11-29_21-36-36_fixed_stand_forward. The gripper uses one aperture drive
@@ -7,7 +7,7 @@ This module uses only the standard library so asset validation and FK checks
 can run without importing either Isaac Gym or Isaac Lab.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import math
 from pathlib import Path
@@ -22,6 +22,7 @@ ARM_JOINT_NAMES = tuple("joint%d" % index for index in range(1, 7))
 GRIPPER_JOINT_NAMES = ("gripper_joint1", "gripper_joint2")
 DOF_NAMES = LEG_JOINT_NAMES + ARM_JOINT_NAMES + GRIPPER_JOINT_NAMES
 ASSET_FILE = "d1_piper_l/d1_piper_l.xml"  # Native PhysX tendon is imported via MJCF.
+FIXED_ASSET_FILE = "d1_piper_l/fixed_piper_l.xml"
 ASSET_PATH = Path(__file__).resolve().parents[1] / "data" / "asset" / "d1_piper_l/d1_piper_l.urdf"
 
 
@@ -171,7 +172,8 @@ class D1PiperSpec:
         """Canonical joint indices into a simulator's possibly reordered DOFs."""
         actual_names = tuple(actual_names)
         if len(actual_names) != len(set(actual_names)) or set(actual_names) != set(self.dof_names):
-            raise ValueError("D1/Piper requires exactly its 24 physical joints; got %r" % (actual_names,))
+            raise ValueError("Expected the %d physical joints of %s, got %r" %
+                             (len(self.dof_names), self.asset_file, actual_names))
         return tuple(actual_names.index(name) for name in self.dof_names)
 
     def ordered(self, field, actual_names):
@@ -228,6 +230,34 @@ def load_d1_piper_spec(urdf_path=None):
     )
     if not all(lo <= q <= hi for q, lo, hi in zip(spec.default_q, lower, upper)):
         raise ValueError("D1/Piper reset posture exceeds URDF limits")
+    return spec
+
+
+@lru_cache(maxsize=4)
+def load_fixed_piper_spec(urdf_path=None, *, raised_start=True):
+    """Keep the same actuators and TCP on a tabletop-mounted, arm-only Piper-L."""
+    mobile = load_d1_piper_spec(urdf_path)
+    if raised_start:
+        # TCP (0.42, 0, 0.42) m above the mount, jaws along Y. Tilting
+        # 30 degrees from vertical leaves joint 5 over 10 degrees of travel.
+        arm_q = (0., 1.518993, -1.760604, 0., 1.376075, 0.)
+    else:
+        # Legacy checkpoint reset at (0.42, 0, 0.34) m, 20 degrees off vertical.
+        arm_q = (0., 1.550097, -1.580445, 0., 1.339345, 0.)
+    position, rpy = arm_forward_kinematics(arm_q, urdf_path)
+    fields = ("dof_names", "stiffness", "damping", "effort", "velocity",
+              "source_static_friction_effort", "gym_friction_coefficient", "armature",
+              "lower", "upper")
+    arm_fields = {key: getattr(mobile, key)[mobile.num_leg_dofs:] for key in fields}
+    spec = replace(
+        mobile, **arm_fields, asset_file=FIXED_ASSET_FILE, base_link="piper_base_link",
+        arm_base_position=(0., 0., 0.), initial_base_height=.55,
+        default_q=arm_q + mobile.gripper_open, initial_ee_position=position, initial_ee_rpy=rpy,
+        leg_joint_names=(), foot_links=(), chassis_link="", chassis_body_links=(),
+        chassis_center=(), chassis_half_extents=(), chassis_boxes=(),
+    )
+    if not all(lo <= q <= hi for q, lo, hi in zip(spec.default_q, spec.lower, spec.upper)):
+        raise ValueError("Fixed Piper reset posture exceeds URDF limits")
     return spec
 
 

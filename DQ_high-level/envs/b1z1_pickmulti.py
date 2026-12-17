@@ -348,12 +348,6 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self._update_curr_dist()
         if getattr(self, "approach_shaping", "record") == "potential":
             self._reset_shaping_potential(env_ids)
-        if self.object_pose_predictor is not None:
-            # SGS bypasses the ordinary reset path. Seed the restored A-frame pose
-            # before observations, without carrying history across episodes.
-            self.object_pose_predictor.reset(env_ids)
-            self.object_pose_predictor.push(
-                self._current_object_pose_in_arm_frame(env_ids), self.gym.get_sim_time(self.sim), env_ids)
         self._reset_perception(env_ids)
         if getattr(self, "tsil_enabled", False):
             self._reset_tsil_state(env_ids)
@@ -458,7 +452,9 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
             raise ValueError("Future pose observations require object features and lastCommands=False")
         self.pose_prediction_horizons = self.pose_prediction_cfg.get("horizons", [0.30, 0.60])
         self.num_future_pose_obs = 6 * len(self.pose_prediction_horizons) + 1 if prediction_enabled else 0
-        self.num_velocity_obs = 0 if self.cfg["env"].get("noVelocityObs", False) else 5
+        fixed_camera = (self.cfg["env"].get("robotProfile") == "fixed_piper_l"
+                        and (self.cfg["env"].get("perception") or {}).get("enabled", False))
+        self.num_velocity_obs = 0 if self.cfg["env"].get("noVelocityObs", fixed_camera) else 5
         removed_velocity_dim = 5 - self.num_velocity_obs
         # Episode progress for the critic only: the time limit ends episodes as
         # true terminals, so the value of a state depends on the steps left.
@@ -488,8 +484,8 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         if self.perception_enabled:
             if self.no_feature or self.cfg["env"].get("lastCommands", False):
                 raise ValueError("env.perception requires object features and lastCommands=False")
-            if self.cfg["env"].get("robotProfile", "b1z1") != "d1_piper_l":
-                raise ValueError("env.perception is implemented for the D1/Piper teacher")
+            if self.cfg["env"].get("robotProfile") not in ("d1_piper_l", "fixed_piper_l"):
+                raise ValueError("env.perception requires a Piper teacher")
         self.num_perception_obs = 1 if self.perception_enabled else 0
         self.num_truth_obs = 6 if self.perception_enabled and self.perception_cfg["criticTruePose"] else 0
         teacher_extra_obs = (self.num_future_pose_obs + self.num_tsil_obs + self.num_critic_time_obs
@@ -498,7 +494,7 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         # Student states already exclude both velocities, so their size stays fixed.
         super()._setup_obs_and_action_info(
             removed_dim=9+30*6+2-removed_velocity_dim+teacher_extra_obs,
-            num_action=9,
+            num_action=7 if getattr(self, "fixed_arm", False) else 9,
             num_obs=38+30*6+2+self.num_features-1-removed_velocity_dim+teacher_extra_obs,
         )
         # The channel sits just before the forecast block, so the forecast and
@@ -671,7 +667,7 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         obj_asset = self.ycb_asset_list[obj_idx]
         obj_height = self.obj_height[obj_idx]
 
-        table_pos = [0.0, 2.0, self.table_dims.z / 2]
+        table_pos = getattr(self, "table_position", (0.0, 2.0, self.table_dims.z / 2))
         self.table_heights[i] = table_pos[-1] + self.table_dims.z / 2
 
         table_start_pose = gymapi.Transform()
@@ -715,14 +711,16 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
 
         self.table_heights = torch.zeros(self.num_envs, device=self.device, dtype=torch.float)
         # table
-        self.table_dimz = 0.1
-        self.table_dims = gymapi.Vec3(0.2, 0.2, self.table_dimz)
+        size = getattr(self, "table_size", (0.2, 0.2, 0.1))
+        self.table_dimz = size[2]
+        self.table_dims = gymapi.Vec3(*size)
         table_options = gymapi.AssetOptions()
         table_options.fix_base_link = False
+        table_options.disable_gravity = self.fixed_arm
         table_options.density = 50000
         self.table_asset = self.gym.create_box(self.sim, self.table_dims.x, self.table_dims.y, self.table_dims.z, table_options)
         table_rigid_shape_props = self.gym.get_asset_rigid_shape_properties(self.table_asset)
-        table_rigid_shape_props[0].friction = 2.0
+        table_rigid_shape_props[0].friction = self.belt.get("friction", 2.0) if self.fixed_arm else 2.0
         self.gym.set_asset_rigid_shape_properties(self.table_asset, table_rigid_shape_props)
 
 
@@ -847,7 +845,7 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
                 
 
                 
-    def _reset_objs(self, env_ids):
+    def _reset_objs(self, env_ids, yaw_range=(-np.pi / 12., np.pi / 12.)):
         if len(env_ids)==0:
             return
         
@@ -861,8 +859,7 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self._cube_root_states[env_ids,7:13] = 0.0
         self._cube_root_states[env_ids,2] = self.table_heights[env_ids] + self.init_height[env_ids]
         
-        yaw_limit = np.pi / 12.0  # World-z yaw offset in [-15, 15] degrees.
-        rand_yaw_box = torch_rand_float(-yaw_limit, yaw_limit, (len(env_ids), 1), device=self.device).squeeze(1)
+        rand_yaw_box = torch_rand_float(*yaw_range, (len(env_ids), 1), device=self.device).squeeze(1)
         zero = torch.zeros_like(rand_yaw_box)
         # Left multiplication rotates about world z, preserving the object's support face.
         self._cube_root_states[env_ids, 3:7] = quat_mul(
@@ -969,24 +966,34 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         if getattr(self, "approach_shaping", "record") == "potential":
             # Distances were refreshed by the simulate() above: Phi(s_0).
             self._reset_shaping_potential(env_ids)
-        if self.object_pose_predictor is not None:
-            # super()._reset_envs computes observations immediately after this
-            # method. Clear old history BEFORE that first new-episode observation.
-            self.object_pose_predictor.reset(env_ids)
-            self.object_pose_predictor.push(
-                self._current_object_pose_in_arm_frame(env_ids), self.gym.get_sim_time(self.sim), env_ids)
         self._reset_perception(env_ids)
         if getattr(self, "tsil_enabled", False):
             self._reset_tsil_state(env_ids)
         return
 
     def _reset_perception(self, env_ids):
-        """New episode: the object is acquired at the reset (the initial measurement)."""
-        if getattr(self, "perception", None) is None:
+        """Seed only measured poses, before the first observation of a new episode."""
+        tracker = getattr(self, "perception", None)
+        predictor = self.object_pose_predictor
+        if tracker is None and predictor is None:
             return
-        self.perception.reset(env_ids, self._current_object_pose_in_arm_frame(env_ids),
-                              self.gym.get_sim_time(self.sim))
-        self.perception_lost[env_ids] = False
+        now = self.gym.get_sim_time(self.sim)
+        pose = self._current_object_pose_in_arm_frame(env_ids)
+        if tracker is not None:
+            wrist = None
+            if tracker.wrist_only:
+                root = self._robot_root_states[env_ids]
+                _, wrist = tracker.visibility(self._cube_root_states[env_ids, :3], root[:, :3], root[:, 3:7],
+                                              self.ee_pos[env_ids], self.ee_orn[env_ids])
+            tracker.reset(env_ids, pose, now, wrist)
+            self.perception_lost[env_ids] = False
+        if predictor is not None:
+            predictor.reset(env_ids)
+            if tracker is not None:
+                measured = tracker.measured[env_ids]
+                env_ids, pose = env_ids[measured], pose[measured]
+            if env_ids.numel():
+                predictor.push(pose, now, env_ids)
 
     def _update_perception(self):
         """Camera visibility, dropout-aware EKF update and the actor's pose estimate."""
@@ -1111,6 +1118,13 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
                 # Perception: the actor's staleness channel before the ESRA block and,
                 # in front of it, the critic-only true object pose in frame A.
                 tracker = getattr(self, "perception", None)
+                if tracker is not None and tracker.wrist_only:
+                    # A neutral pose still produces object-specific grasp offsets.
+                    # Remove those and privileged pose-dependent inputs on loss.
+                    missing = ~tracker.measured[env_ids, None]
+                    for block in (grasp_predict_world_pos_flat, grasp_predict_world_rpy_flat,
+                                  future_obs, esra_obs, critic_state_obs):
+                        block.masked_fill_(missing, 0.)
                 perception_obs = (tracker.staleness(env_ids).to(obs.dtype)
                                   if tracker is not None and self.num_perception_obs
                                   else obs.new_empty((len(env_ids), 0)))

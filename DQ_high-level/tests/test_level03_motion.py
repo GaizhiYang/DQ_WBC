@@ -565,7 +565,7 @@ class RollingStartHookTests(unittest.TestCase):
         env._table_root_states[:, :2] = torch.tensor([[1., 2.], [0., 0.], [-1., .5]])
         env._cube_root_states[:, :2] = env._table_root_states[:, :2] + torch.tensor([[.1, 0.], [0., .2], [0., 0.]])
         selected = torch.tensor([0, 1])
-        self.start_rolling_carrier(env, selected)
+        RollingStartHookTests.start_rolling_carrier(env, selected)
         local = env.level03_motion.velocity()[selected]
         torch.testing.assert_close(env.table_commands[selected, :2], local[:, :2], atol=0, rtol=0)
         torch.testing.assert_close(env.table_commands[selected, 5], local[:, 2], atol=0, rtol=0)

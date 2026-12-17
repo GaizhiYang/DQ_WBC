@@ -131,6 +131,9 @@ class InterceptionMarginMixin:
             if abs(model.limits.arm_offset - limits.arm_offset) > 1e-6:
                 raise ValueError(f"reach model {spec} was trained for an arm base {model.limits.arm_offset:.3f} m "
                                  f"from the yaw axis; this robot's is {limits.arm_offset:.3f} m")
+            if (model.limits.fixed_base != limits.fixed_base or
+                    (limits.fixed_base and abs(model.limits.arm_reach - limits.arm_reach) > 1e-6)):
+                raise ValueError(f"reach model {spec} does not match the fixed arm workspace")
             checks = [("arm_speed", "EE increment"), ("base_speed", "vx command limit")]
             if pose:
                 checks.append(("wrist_speed", "EE rotation increment"))
@@ -140,6 +143,10 @@ class InterceptionMarginMixin:
                     print(f"WARNING: reach model {spec} assumes {name} {getattr(model.limits, name):.3f} m/s, "
                           f"but this run's {source} allows {getattr(limits, name):.3f} m/s. "
                           "Retrain T with a teacher that uses these limits (or use --reach_online).")
+        # The finite cap represents unreachable goals for a fixed arm. A
+        # horizon at or above that cap would give them nonnegative margins.
+        if limits.fixed_base and self.margin_horizon_list[-1] >= model.limits.max_time:
+            raise ValueError("fixed-arm interception horizons must be shorter than reach max_time")
         self.margin_model = model.to(device).eval()
         # A parallel gripper turned by pi about its approach axis (TCP z) grasps the
         # same way: with pose goals each candidate takes the faster of the two.

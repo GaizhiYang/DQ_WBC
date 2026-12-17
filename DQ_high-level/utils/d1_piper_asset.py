@@ -20,6 +20,7 @@ import numpy as np
 
 CONVERTER_VERSION = 1
 FINGER_TENDON_NAME = "piper_finger_coupling"
+FIXED_PIPER_MODEL = "fixed_piper_l"
 DEFAULT_URDF = Path(__file__).resolve().parents[1] / "data/asset/d1_piper_l/d1_piper_l.urdf"
 
 
@@ -88,8 +89,8 @@ def _signature(source):
     return "d1_piper_asset version=%d urdf_sha256=%s" % (CONVERTER_VERSION, digest)
 
 
-def generate_mjcf(urdf_path, output_path):
-    """Convert D1/Piper (or its extracted gripper) and add a fixed tendon.
+def generate_mjcf(urdf_path, output_path, *, fixed_piper=False):
+    """Convert D1/Piper, its arm subtree or an extracted gripper with a fixed tendon.
 
     The virtual `gripper` joint must already be fixed in the source URDF.
     Mesh paths are relative because Gym incorrectly prefixes absolute paths.
@@ -112,7 +113,17 @@ def generate_mjcf(urdf_path, output_path):
     available = {joint.get("name") for joint in joints if joint.get("type") != "fixed"}
     if not {"gripper_joint1", "gripper_joint2"}.issubset(available):
         raise ValueError("Both physical finger joints are required")
-    out = ET.Element("mujoco", model=root.get("name", "d1_piper_l"))
+    model = root.get("name", "d1_piper_l")
+    root_link = roots[0]
+    if fixed_piper:
+        # Start at the arm mount, without the D1-to-mount transform. Traversing
+        # just its descendants also omits all unused chassis and wheel meshes.
+        model = FIXED_PIPER_MODEL
+        root_link = "piper_base_link"
+        if root_link not in links:
+            raise ValueError("The fixed Piper-L requires piper_base_link")
+        by_child.pop(root_link, None)
+    out = ET.Element("mujoco", model=model)
     out.append(ET.Comment(_signature(source)))
     ET.SubElement(out, "compiler", angle="radian", coordinate="local", inertiafromgeom="false")
     assets = ET.SubElement(out, "asset")
@@ -182,7 +193,7 @@ def generate_mjcf(urdf_path, output_path):
         for child in children[name]:
             add_body(child, body)
 
-    add_body(roots[0], world)
+    add_body(root_link, world)
     tendon = ET.SubElement(ET.SubElement(out, "tendon"), "fixed",
                            name=FINGER_TENDON_NAME, limited="true", range="0 0")
     for name in ("gripper_joint1", "gripper_joint2"):
@@ -209,7 +220,7 @@ def ensure_mjcf_asset(urdf_path, output_path):
     destination = Path(output_path)
     signature = _signature(urdf_path)
     if not destination.is_file() or signature not in destination.read_text():
-        return generate_mjcf(urdf_path, destination)
+        return generate_mjcf(urdf_path, destination, fixed_piper=destination.stem == FIXED_PIPER_MODEL)
     return destination
 
 
@@ -218,9 +229,18 @@ def validate_mjcf_source(mjcf_path, urdf_path=None):
     source = DEFAULT_URDF if urdf_path is None else Path(urdf_path)
     asset = Path(mjcf_path)
     regenerate = "python -m utils.d1_piper_asset %s %s" % (source, asset)
+    fixed_piper = asset.stem == FIXED_PIPER_MODEL
+    if fixed_piper:
+        regenerate += " --fixed-piper"
     if not asset.is_file() or _signature(source) not in asset.read_text():
         raise ValueError("Missing or stale D1 MJCF asset. Regenerate with: " + regenerate)
     root = ET.parse(asset).getroot()
+    if fixed_piper:
+        mount = root.find("worldbody/body")
+        if (mount is None or mount.get("name") != "piper_base_link"
+                or not np.array_equal(_numbers(mount.get("pos", "0 0 0")), [0., 0., 0.])
+                or not np.array_equal(_numbers(mount.get("quat", "1 0 0 0")), [1., 0., 0., 0.])):
+            raise ValueError("Expected a standalone Piper-L arm. Regenerate with: " + regenerate)
     tendons = root.findall("tendon/fixed")
     expected = [("gripper_joint1", "1"), ("gripper_joint2", "1")]
     if (len(tendons) != 1 or tendons[0].get("name") != FINGER_TENDON_NAME
@@ -273,5 +293,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("urdf_path", type=Path)
     parser.add_argument("output_path", type=Path)
+    parser.add_argument("--fixed-piper", action="store_true",
+                        help="Export only the arm and gripper rooted at piper_base_link")
     args = parser.parse_args()
-    print(generate_mjcf(args.urdf_path, args.output_path))
+    print(generate_mjcf(args.urdf_path, args.output_path, fixed_piper=args.fixed_piper))

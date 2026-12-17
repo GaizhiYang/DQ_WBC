@@ -315,6 +315,45 @@ class LayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rotation6d"):
             self.d1_layout(arm_orientation_representation="rpy")
 
+    def test_fixed_piper_has_no_commands_and_keeps_belt_speed_and_time_critic_only(self):
+        for reward_channels in (0, 7):
+            with self.subTest(reward_channels=reward_channels):
+                self.check_fixed_piper_inputs(reward_channels)
+
+    def check_fixed_piper_inputs(self, reward_channels):
+        width, actions = 255 + reward_channels, 7
+        future = 49 + reward_channels
+        layout = self.d1_layout(fixed_arm=True, compact_teacher_obs=True, static_feature_size=1024,
+                                num_critic_state_obs=reward_channels,
+                                cfg={"env": {"numActions": actions, "numObservations": 1024 + width}})
+        self.assertEqual((layout["arm_joints"], layout["gripper"], layout["commands"]), (15, [21, 1], [28, 0]))
+        self.assertEqual((layout["future_poses"], layout["future_valid"], layout["last_action"]),
+                         (future, future + 18, [width - 7, 7]))
+        env = SimpleNamespace(cfg={"env": {"posePrediction": {"gfmFuturePoses": True},
+                                           "esra": dict(ESRA_SETTINGS, privilegedCritic=True)}},
+                              esra_frame_layout=lambda: layout, num_future_pose_obs=FUTURE,
+                              static_feature_size=1024, actor_history_frames=4, critic_history_frames=4,
+                              critic_state_obs_index=48 - width if reward_channels else None,
+                              num_critic_state_obs=reward_channels, critic_time_obs_index=future - 1 - width,
+                              esra_obs_index=37 - width, num_esra_obs=PRIV)
+        obs = torch.randn(3, 1024 + 4 * width)
+        obs[:, 1024:].reshape(3, 4, width)[:, :, future + 18] = 1.
+        for cls in (Policy, Value):
+            model = cls(obs.shape[-1], actions, "cpu", 1024, 128, None, None, None, **teacher_gfm_kwargs(env))
+            self.assertEqual(model.net[0].in_features, 412 if cls is Policy else 452 + 4 * reward_channels)
+            if cls is Policy:
+                model.attach_state_scaler(ESRAStateScaler(obs.shape[-1], unclipped=model.stacked_geometry_channels(),
+                                                          device="cpu"))
+            state = obs.clone().requires_grad_()
+            output = model.compute({"states": state}, "policy" if cls is Policy else "value")[0]
+            self.assertEqual(output.shape, (3, actions if cls is Policy else 1))
+            output.sum().backward()
+            grad = state.grad[:, 1024:].reshape(3, 4, width)
+            self.assertEqual(bool(grad[:, :, 37:future].abs().sum()), cls is Value)
+            if reward_channels:
+                self.assertEqual(bool(grad[:, :, 48:48 + reward_channels].abs().sum()), cls is Value)
+            self.assertTrue(grad[:, :, future:future + 19].abs().sum() > 0)
+
     def test_compact_d1_actor_and_critic_share_one_feature_per_history(self):
         # Same three EKF horizons and privileged critic as esra_pos_nosup_multi30.
         layout = self.d1_layout(compact_teacher_obs=True, static_feature_size=1024,
@@ -632,10 +671,13 @@ def make_agent(agent_class, settings=None, env=None, seed=0):
     return agent
 
 
-def run_rollout(agent, start=0):
+def run_rollout(agent, start=0, missing=None):
     """Transitions in SequentialTrainer's order (act and record without gradients)."""
     for step in range(start, start + 4):
         states, next_states = raw_states(8, seed=10 + step), raw_states(8, seed=20 + step)
+        if missing is not None:
+            states[:, agent.missing_pose_index] = missing
+            next_states[:, agent.missing_pose_index] = missing
         torch.manual_seed(100 + step)
         with torch.no_grad():
             actions = agent.act(states, step, 100)[0]
@@ -653,6 +695,31 @@ def latest(agent, name):
 
 
 class AgentTests(unittest.TestCase):
+    def test_fixed_wrist_skips_ignored_actions_and_keeps_value_targets(self):
+        env = TinyEnv({"supervision": True})
+        env.perception = SimpleNamespace(wrist_only=True)
+        env.perception_obs_index = ESRA_INDEX - 1
+        agent = make_agent(ESRAPPO, env=env)
+        before_policy = copy.deepcopy(agent.policy.state_dict())
+        before_value = copy.deepcopy(agent.value.state_dict())
+        run_rollout(agent, missing=torch.ones(8))
+        self.assertTrue(all(torch.equal(before_policy[k], v) for k, v in agent.policy.state_dict().items()))
+        self.assertTrue(any(not torch.equal(before_value[k], v) for k, v in agent.value.state_dict().items()))
+        self.assertEqual(latest(agent, "Loss / Policy loss"), 0.)
+
+        original = agent._esra_objective
+        controlled = []
+
+        def check_rows(outputs, states, lam):
+            self.assertFalse(states[:, env.perception_obs_index].any())
+            controlled.append(len(states))
+            return original(outputs, states, lam)
+
+        agent._esra_objective = check_rows
+        run_rollout(agent, start=4, missing=torch.arange(8) % 2)
+        self.assertEqual(sum(controlled), 4 * 4 * 2)  # visible rows x rollout x epochs
+        self.assertTrue(any(not torch.equal(before_policy[k], v) for k, v in agent.policy.state_dict().items()))
+
     def test_without_supervision_the_update_equals_ppo(self):
         plain = run_rollout(make_agent(PPO))
         # The default consWeight is nonzero: it acts only with supervision.
