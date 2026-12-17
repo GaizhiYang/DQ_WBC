@@ -29,6 +29,8 @@ scaling, hold success rule and every other default are shared:
   R-online, ESRA-v2                     off    by flag
   HITS, SGS, TSIL                       off    off
 Flags for EKF forecasts, critic inputs and these methods are rejected here.
+--motion_level Level02 selects the same straight conveyor as the EKF launcher
+(constant +/-Y, 0.30-0.50 m/s per episode).
 --perception (and --perception_lost_timeout, --perception_invisible_penalty) applies
 the same simulated cameras as in train_teacher_d1_piper_ekf.sh; without an EKF the
 actor keeps the last measured pose during a dropout. Pass it to both launchers.
@@ -39,7 +41,8 @@ this repository's Level03 task and rewards, and 8192 environments x 120000 steps
 (the paper: 6000 x 80000).
 
 Objects, as in train_teacher_d1_piper_ekf.sh: the D1 YAML lists 30.
-  OBJECTS=sugar_box (default) | OBJECTS=all | OBJECTS=green_bowl,mug,... (or --object_name ...)
+  OBJECTS=shapes selects the deduplicated combined set for fresh training (new PointNet features).
+  OBJECTS=sugar_box (default) | OBJECTS=all (original 30) | OBJECTS=green_bowl,mug,... (or --object_name ...)
 One object writes to DQ_teacher/d1-piper-pick-<object>-dqnet by default; all or a
 list writes to DQ_teacher/d1-piper-pick-multi-dqnet. Compare with the method runs
 in DQ_teacher/d1-piper-pick-*-ekf at the same OBJECTS and SEED.
@@ -49,7 +52,7 @@ run's frames, velocity, EKF and critic settings); one object per call with --obj
 Environment overrides:
   PYTHON_BIN       Python from the activated dqwbc environment (default: python)
   LOW_POLICY_PATH  Alternative D1/Piper exported policy.onnx (default: path in YAML)
-  OBJECTS          Objects: one name, a comma-separated list, or all (default: sugar_box)
+  OBJECTS          Objects: one name, a comma-separated list, all or shapes (default: sugar_box)
   NUM_ENVS         Parallel environments (default: 8192)
   TIMESTEPS        Planned training steps (default: 120000)
   SEED             Random seed (default: 44)
@@ -72,6 +75,7 @@ dry_run=false
 use_wandb=true
 velocity_obs=false
 objects="${OBJECTS:-sugar_box}"
+motion_level=Level03
 teacher_args=()
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
@@ -85,6 +89,8 @@ for ((i = 0; i < ${#args[@]}; i++)); do
         # The object choice also sets the default output directory below.
         --object_name) i=$((i + 1)); objects="${args[i]:-}" ;;
         --object_name=*) objects="${arg#*=}" ;;
+        --motion_level) i=$((i + 1)); motion_level="${args[i]:-}" ;;
+        --motion_level=*) motion_level="${arg#*=}" ;;
         # Inputs and methods that the DQ-Net teacher does not have.
         --reach_*|--no_reach_*|--margin_*|--no_margin_*|--esra*|--no_esra*|--hits*|\
         --future_pose*|--no_future_pose*|--ekf_*|--critic_time_obs|--critic_reward_state|\
@@ -107,7 +113,12 @@ case "${level03_preset-}" in
     hard) preset_suffix="-l03h" ;;
     *) echo "--level03_preset must be hard (got '${level03_preset}')" >&2; exit 2 ;;
 esac
+cfg_file=data/cfg/DQ_teacher_d1_piper.yaml
 case "$objects" in
+    shapes)
+        objects=all
+        cfg_file=data/cfg/DQ_teacher_d1_piper_shapes.yaml
+        default_experiment_dir="DQ_teacher/d1-piper-pick-shapes-dqnet${preset_suffix}" ;;
     all|*,*) default_experiment_dir="DQ_teacher/d1-piper-pick-multi-dqnet${preset_suffix}" ;;
     *) default_experiment_dir="DQ_teacher/d1-piper-pick-${objects//_/-}-dqnet${preset_suffix}" ;;
 esac
@@ -124,8 +135,8 @@ run_name="${RUN_NAME:-d1_piper_dqnet_seed${seed}_$(TZ=Asia/Shanghai date +%Y%m%d
 # counts passed as teacher arguments come later and replace it.
 cmd=(
     "$python_bin" train_multistate_DQ_teacher.py
-    --cfg_file data/cfg/DQ_teacher_d1_piper.yaml
-    --motion_level Level03 --task B1Z1PickMulti --object_name "$objects"
+    --cfg_file "$cfg_file"
+    --motion_level "$motion_level" --task B1Z1PickMulti --object_name "$objects"
     --rl_device "$rl_device" --sim_device "${SIM_DEVICE:-$rl_device}"
     --num_envs "${NUM_ENVS:-8192}" --timesteps "${TIMESTEPS:-120000}"
     --roboinfo --small_value_set_zero --rand_control

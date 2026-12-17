@@ -23,6 +23,7 @@ def make_task(eval_mode=False, reward_scales=None, num_envs=1, wandb_enabled=Fal
     task = object.__new__(B1Z1PickMulti)
     task.device = "cpu"
     task.num_environments = num_envs
+    task.global_step_counter = 0  # Multi-object success-rate logging.
     task.eval = eval_mode
     task.pred_success = False
     task.enable_camera = False

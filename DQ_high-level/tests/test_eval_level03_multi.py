@@ -1,4 +1,4 @@
-"""CPU checks for eval_level03_multi.py (deterministic per-object Level03 evaluation).
+"""CPU checks for eval_level03_multi.py (per-object Level02 and Level03 evaluation).
 
 Most tests need neither Isaac Gym nor torch: outcome classification, the wave
 plan, the tilt measure, the aggregates and the --dry-run command line. The
@@ -73,6 +73,7 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(outcome(success=True, timeout=True, ever_lifted=True), "success")
 
     def test_hard_failures_follow_the_env_priority(self):
+        self.assertEqual(outcome(hard_failure=True, physics_failed=True, chassis_collision=True), "physics_failed")
         self.assertEqual(outcome(hard_failure=True, chassis_collision=True, object_fell=True), "chassis_collision")
         self.assertEqual(outcome(chassis_collision=True), "chassis_collision")
         self.assertEqual(outcome(hard_failure=True, object_fell=True, robot_fell=True), "object_fell")
@@ -293,12 +294,12 @@ class SummaryTests(unittest.TestCase):
 
 
 class CommandLineTests(unittest.TestCase):
-    def make_run(self, root, object_name="all", perception=None):
+    def make_run(self, root, object_name="all", perception=None, level="Level03"):
         run = Path(root) / "group" / "run"
         (run / "checkpoints").mkdir(parents=True)
         for name in ("agent_5000.pt", "agent_25000.pt", "best_agent.pt"):
             (run / "checkpoints" / name).write_bytes(b"")
-        config = {"env": {"D1_bench_task_level": "Level03", "robotProfile": "d1_piper_l",
+        config = {"env": {"D1_bench_task_level": level, "robotProfile": "d1_piper_l",
                           "asset": {"asset_multi": {name: {"dict_idx": index}
                                                     for index, name in enumerate(("mug", "pitcher", "bowl"))}}}}
         if perception is not None:
@@ -329,6 +330,59 @@ class CommandLineTests(unittest.TestCase):
             text = self.dry_run("--run_dir", str(run), "--objects", "bowl,mug")
             self.assertIn("checkpoints/agent_25000.pt", text)
             self.assertIn("Objects (2): bowl, mug", text)
+
+    def test_saved_level02_d1_uses_the_conveyor_without_an_override(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.make_run(root, level="Level02")
+            text = self.dry_run("--run_dir", str(run))
+            self.assertIn("Task: Level02 conveyor, the run's saved settings", text)
+            self.assertIn("world +/-Y, 0.3-0.5 m/s", text)
+            self.assertIn("width 0.3 m, length 4 m, entry inset 0.5 m", text)
+            self.assertIn("table gap 0.05 m, side tables 0.05 m wide, open ends", text)
+            self.assertIn("side tops 0.05 m below the belt, power_drill on its side", text)
+            self.assertIn("surface height 0.3-0.6 m, object yaw +/-180 deg", text)
+            self.assertIn(str(run / "eval" / "level02_agent_25000_seed2026_"), text)
+            self.assertNotIn("Level03", text)
+            self.assertFalse((run / "eval").exists())
+            task = E.load_run(run, 25000)["task"]
+            self.assertFalse(task["applied_at_evaluation"])
+            self.assertEqual(task["level02Conveyor"]["entryInset"], .5)
+            self.assertNotIn("level03Motion", task)
+
+    def test_conveyor_uses_custom_settings_and_ignores_saved_level03_preset(self):
+        env = {"D1_bench_task_level": "Level03", "level03Preset": "hard", "robotProfile": "d1_piper_l",
+               "level02Conveyor": {"minSpeed": .4, "maxSpeed": .4, "entryInset": .3,
+                                    "minHeight": .45, "maxHeight": .55, "objectYawLimitDeg": 90.}}
+        task = E.evaluation_task(env, motion_level="Level02")
+        self.assertIsNone(task["preset"])
+        self.assertIn("0.4-0.4 m/s", E.describe_task(task))
+        self.assertIn("surface height 0.45-0.55 m, object yaw +/-90 deg", E.describe_task(task))
+        self.assertEqual(task["level02Conveyor"]["entryInset"], .3)
+        self.assertEqual(env["D1_bench_task_level"], "Level03")
+        self.assertNotIn("level02Conveyor", E.evaluation_task({"D1_bench_task_level": "Level02"}))
+
+    def test_level02_override_reaches_teacher_and_does_not_mutate_the_run(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.make_run(root)
+            argv = ["--run_dir", str(run), "--motion_level", "Level02"]
+            text = self.dry_run(*argv)
+            self.assertIn("(d1_piper_l, Level03)", text)
+            self.assertIn("Task: Level02 conveyor, applied at evaluation", text)
+            self.assertIn(str(run / "eval" / "level02_agent_25000_seed2026_"), text)
+            info = E.load_run(run, 25000, motion_level="Level02")
+            self.assertEqual(info["task_level"], "Level02")
+            self.assertTrue(info["task"]["applied_at_evaluation"])
+            self.assertEqual(E.load_run(run, 25000)["task_level"], "Level03")
+            get_trainer = mock.Mock()
+            with mock.patch.dict(sys.modules, {
+                    "train_multistate_DQ_teacher": SimpleNamespace(get_trainer=get_trainer)}):
+                E.build_trainer(info, E.build_parser().parse_args(argv), 6)
+            options = get_trainer.call_args[1]
+            self.assertFalse(options["strict_eval"])
+            flags = options["argv"]
+            self.assertEqual(flags[flags.index("--motion_level") + 1], "Level02")
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.dry_run(*argv, "--level03_preset", "hard")
 
     def test_dry_run_reports_the_cameras(self):
         with tempfile.TemporaryDirectory() as root:
@@ -484,7 +538,9 @@ class FakeTask:
             half = math.sqrt(.5)
             self._cube_root_states[1, 3:7] = torch.tensor([half, 0., 0., half])
         self._cube_root_states[1, 1] = 5. if k[1] in (3, 4) else 0.
-        if k[2] == 3:
+        if getattr(self, "conveyor_cfg", None) is not None:
+            self.table_chassis_collision[:] = True
+        elif k[2] == 3:
             self.table_chassis_collision[2] = self._terminate_buf[2] = True
         if k[3] == 2:
             self._cube_root_states[3, 2] = .3
@@ -568,6 +624,27 @@ def evaluation_harness(torch):
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "the evaluation loop needs torch")
 class EvaluationLoopTests(unittest.TestCase):
+    def test_conveyor_columns_preserve_each_episode_direction_and_speed(self):
+        import torch
+        modules, Agent = evaluation_harness(torch)
+        task = FakeTask(torch)
+        task.table_level = "Level02"
+        task.conveyor_cfg = E.level02_conveyor_config({})
+        task.vel_line_forward_y_level02 = torch.tensor([.3125, -.375, -.5, .5])
+        trainer = SimpleNamespace(env=FakeWrapper(task), agents=Agent(), timesteps=100)
+        args = SimpleNamespace(seed=7, envs_per_object=2, episodes_per_object=2, tip_deg=45., closure_radius=.2)
+        with mock.patch.dict(sys.modules, modules):
+            records, facts = E.evaluate(trainer, ["a", "b"], [2], args)
+        with tempfile.TemporaryDirectory() as root:
+            E.write_outputs(root, facts, records)
+            with (Path(root) / "episodes.csv").open() as stream:
+                rows = list(csv.DictReader(stream))
+        self.assertEqual({int(row["env_id"]): float(row["belt_vy_mps"]) for row in rows},
+                         {0: .3125, 1: -.375, 2: -.5, 3: .5})
+        self.assertTrue(all(row["chassis_collision"] for row in records))
+        self.assertEqual({row["env_id"]: row["outcome"] for row in records},
+                         {0: "success", 1: "timeout_knocked_over", 2: "timeout_no_grasp", 3: "object_fell"})
+
     def test_scripted_episodes(self):
         import torch
 

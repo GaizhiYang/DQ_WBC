@@ -9,9 +9,14 @@ Usage: bash DQ_high-level/train_teacher_d1_piper_ekf.sh [--dry-run] [--no-wandb]
 Train the D1 + Piper-L pose/EKF teacher with the exported ONNX low policy, on
 sugar_box (default) or on several objects.
 Defaults: 8192 environments, Level03, 120000 steps, seed 44, CUDA 0, headless.
+  --motion_level Level02   straight conveyor, constant +/-Y, 0.30-0.50 m/s per episode
+                          0.30 x 4 m belt, 0.05 m gaps and 0.05 m fixed side tables, open ends
+                          Side tables sit 0.05 m below the belt. The power drill starts on its side.
+                          Chassis contact with a side table does not end the episode.
 
 Objects: the D1 YAML lists 30, each with 30 Contact-GraspNet grasp candidates.
-  OBJECTS=sugar_box (default) | OBJECTS=all | OBJECTS=green_bowl,mug,... (or --object_name ...)
+  OBJECTS=shapes selects the deduplicated combined set for fresh training (new PointNet features).
+  OBJECTS=sugar_box (default) | OBJECTS=all (original 30) | OBJECTS=green_bowl,mug,... (or --object_name ...)
 Environment i gets object i % N (8192 environments / 30 objects = 273 per object).
 One object keeps DQ_teacher/d1-piper-pick-<object>-ekf as the default output;
 all or a list uses DQ_teacher/d1-piper-pick-multi-ekf. TensorBoard then shows
@@ -26,7 +31,9 @@ SGS, TSIL, margin tokens, the margin curriculum
 and HITS are disabled. R-online (online time-to-reach T plus interception
 shaping, all off by default) is enabled with:
   --reach_model new:mlp --reach_online --margin_reward
-(ablations: --margin_potential slack, --no_margin_keep_tracking, --reach_model analytic).
+Reward-only ablations: --margin_potential current_time (T to current grasps),
+  --margin_potential current_distance (current grasp distance / 0.8 m/s), or --margin_potential slack.
+Other ablations: --no_margin_keep_tracking, --reach_model analytic.
 6D T (ESRA-v2 doc 4.1, second stage): add --reach_goal pose. T then targets the
 EE pose, its floor adds the turning time, and the interception search (shaping
 and ESRA labels) uses each candidate's TCP rotation, either way about its approach axis.
@@ -67,7 +74,7 @@ Level03-H (harder carrier dynamics; Level03 itself is unchanged):
 Environment overrides:
   PYTHON_BIN       Python from the activated dqwbc environment (default: python)
   LOW_POLICY_PATH  Alternative D1/Piper exported policy.onnx (default: path in YAML)
-  OBJECTS          Objects: one name, a comma-separated list, or all (default: sugar_box)
+  OBJECTS          Objects: one name, a comma-separated list, all or shapes (default: sugar_box)
   NUM_ENVS         Parallel environments (default: 8192)
   TIMESTEPS        Planned training steps (default: 120000)
   SEED             Random seed (default: 44)
@@ -92,6 +99,7 @@ dry_run=false
 use_wandb=true
 velocity_obs=false
 objects="${OBJECTS:-sugar_box}"
+motion_level=Level03
 teacher_args=()
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
@@ -105,6 +113,8 @@ for ((i = 0; i < ${#args[@]}; i++)); do
         # The object choice also sets the default output directory below.
         --object_name) i=$((i + 1)); objects="${args[i]:-}" ;;
         --object_name=*) objects="${arg#*=}" ;;
+        --motion_level) i=$((i + 1)); motion_level="${args[i]:-}" ;;
+        --motion_level=*) motion_level="${arg#*=}" ;;
         # Passed on to the teacher; Level03-H runs also get their own default directory.
         --level03_preset) i=$((i + 1)); level03_preset="${args[i]:-}"
             teacher_args+=("$arg" "$level03_preset") ;;
@@ -121,7 +131,12 @@ case "${level03_preset-}" in
     hard) preset_suffix="-l03h" ;;
     *) echo "--level03_preset must be hard (got '${level03_preset}')" >&2; exit 2 ;;
 esac
+cfg_file=data/cfg/DQ_teacher_d1_piper.yaml
 case "$objects" in
+    shapes)
+        objects=all
+        cfg_file=data/cfg/DQ_teacher_d1_piper_shapes.yaml
+        default_experiment_dir="DQ_teacher/d1-piper-pick-shapes-ekf${preset_suffix}" ;;
     all|*,*) default_experiment_dir="DQ_teacher/d1-piper-pick-multi-ekf${preset_suffix}" ;;
     *) default_experiment_dir="DQ_teacher/d1-piper-pick-${objects//_/-}-ekf${preset_suffix}" ;;
 esac
@@ -135,8 +150,8 @@ run_name="${RUN_NAME:-d1_piper_ekf_seed${seed}_$(TZ=Asia/Shanghai date +%Y%m%d_%
 
 cmd=(
     "$python_bin" train_multistate_DQ_teacher.py
-    --cfg_file data/cfg/DQ_teacher_d1_piper.yaml
-    --motion_level Level03 --task B1Z1PickMulti --object_name "$objects"
+    --cfg_file "$cfg_file"
+    --motion_level "$motion_level" --task B1Z1PickMulti --object_name "$objects"
     --rl_device "$rl_device" --sim_device "${SIM_DEVICE:-$rl_device}"
     --num_envs "${NUM_ENVS:-8192}" --timesteps "${TIMESTEPS:-120000}"
     --roboinfo --small_value_set_zero --rand_control

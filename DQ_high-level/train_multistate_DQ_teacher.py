@@ -664,9 +664,14 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     args.intervel = intervel
     cube_predict_info_path = "contact_grasp_info_mul"
     cube_root_states_info_path = "30all_nomove_cube_root_states5.pt"
-    camera_6p_tensor, grasp_cv_tensor, cube_init_tensor = get_predict_point(cube_predict_info_path=cube_predict_info_path
-                                                                            ,cube_root_states_info_path=cube_root_states_info_path,num_env=cfg['env']['numEnvs'],
-                                                                            intervel=intervel,delta_height=0.1,object_indices=object_indices)
+    if cfg["env"]["asset"].get("shapeBank"):
+        # These grasps are already expressed in each object's local frame.
+        # No historical camera or recorded table pose is involved.
+        camera_6p_tensor = grasp_cv_tensor = cube_init_tensor = None
+    else:
+        camera_6p_tensor, grasp_cv_tensor, cube_init_tensor = get_predict_point(
+            cube_predict_info_path=cube_predict_info_path, cube_root_states_info_path=cube_root_states_info_path,
+            num_env=cfg['env']['numEnvs'], intervel=intervel, delta_height=0.1, object_indices=object_indices)
     env_num = cfg['env']['numEnvs']
     cprint(f"env_num is {env_num}", "yellow")
     # Save the selected assets and overrides before the environment mutates cfg.

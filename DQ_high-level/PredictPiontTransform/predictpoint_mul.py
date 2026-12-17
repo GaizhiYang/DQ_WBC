@@ -4,12 +4,19 @@ from scipy.spatial.transform import Rotation as R
 from typing import Tuple
 
 class PredictPoint:
-    def __init__(self, camera_tensor, grasp_tensor, obj_init_tensor, device="cpu"):
+    def __init__(self, camera_tensor, grasp_tensor, obj_init_tensor, device="cpu", object_grasps=None):
         """
         camera_tensor: Tensor of shape (N, n, 6) - [pos(3), rpy(3)] in world frame
         grasp_tensor: Tensor of shape (N, n, 4, 4) - grasp transform relative to CV camera
         obj_init_tensor: Tensor of shape (N, n, 6) - [pos(3), rpy(3)] in world frame
         """
+        # D1 shape sets already store the validated object-frame transforms.
+        # The environment installs the Piper TCP correction immediately after init.
+        if object_grasps is not None:
+            self.device = device
+            self.N, self.n = object_grasps.shape[:2]
+            self.T_grasp_in_obj = object_grasps.to(device)
+            return
         if torch.isnan(grasp_tensor).any() or torch.isinf(grasp_tensor).any():
             raise ValueError("NaN or inf in grasp_tensor")
 

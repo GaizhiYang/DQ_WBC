@@ -93,6 +93,19 @@ def differing_keys(left, right):
 
 
 class BaselineLauncherTests(unittest.TestCase):
+    def test_level02_conveyor_on_both_launchers(self):
+        for script in (BASELINE, METHOD):
+            for flags in (("--motion_level", "Level02"), ("--motion_level=Level02",)):
+                with self.subTest(script=script, flags=flags):
+                    args = launcher_args(script, *flags, OBJECTS="shapes")
+                    env = resolved_config(args)["env"]
+                    self.assertEqual(env["D1_bench_task_level"], "Level02")
+                    self.assertEqual(len(env["asset"]["asset_multi"]), 45)
+                    self.assertEqual(env["level02Conveyor"], config.level02_conveyor_config({}))
+                    self.assertEqual(config.ee_delta_limits(env), (.02, .06))
+                    self.assertEqual(env["baseCommandVelocityLimit"], .6)
+                    self.assertEqual(env["actionScaling"], "normalized")
+
     def test_defaults_are_one_frame_without_velocities_and_every_method_off(self):
         args = launcher_args(BASELINE)
         self.assertEqual((args.object_name, args.experiment_dir, args.wandb_name),

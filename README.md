@@ -1,3 +1,95 @@
+## Level02 传送带抓取实验（D1 + Piper-L）
+
+在仓库根目录执行 `conda activate dqwbc`。先跑 **ITG** 和 **GFM + EKF**，再跑 **B** 检验拦截时间奖励的作用。训练默认启用 W&B，如需关闭，在命令末尾加 `--no-wandb`。
+
+各组使用去重后的 45 件物体（`OBJECTS=shapes`），种子 44，训练到 30,000 步。传送带沿 ±Y 直线运动，速度 0.30～0.50 m/s，宽 0.50 m，高 0.30～0.60 m，物体初始偏航角随机偏移 ±180°。[场景与动作限幅配置](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml)
+
+### ITG 主实验
+
+```bash
+OBJECTS=shapes SEED=44 RUN_NAME=esra_itg_pos_level02_shapes45_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --motion_level Level02 --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal position --esra_privileged_critic --margin_reward --margin_potential intercept --stop_after 30000
+```
+
+### GFM + EKF 对比基线
+
+```bash
+OBJECTS=shapes SEED=44 RUN_NAME=gfm_ekf_level02_shapes45_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --motion_level Level02 --future_pose_horizons 0.30 0.60 0.90 --stop_after 30000
+```
+
+### B 消融，关闭拦截时间奖励，保留特权 critic 和两项追踪奖励
+
+```bash
+OBJECTS=shapes SEED=44 RUN_NAME=esra_no_margin_level02_shapes45_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --motion_level Level02 --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal position --esra_privileged_critic --no_margin_reward --stop_after 30000
+```
+
+<details>
+<summary>其他对比与消融实验（无 EKF、NS、DIST）</summary>
+
+**DQ-Net 基线**使用 GFM，关闭 EKF。Actor 和 critic 各看 1 帧，关闭 critic 的回合进度输入。
+
+```bash
+OBJECTS=shapes SEED=44 RUN_NAME=dqnet_level02_shapes45_s44 bash DQ_high-level/train_teacher_d1_piper_baseline.sh --motion_level Level02 --stop_after 30000
+```
+
+**NS** 用到达当前抓点的时间计算奖励。
+
+```bash
+OBJECTS=shapes SEED=44 RUN_NAME=esra_current_time_level02_shapes45_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --motion_level Level02 --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal position --esra_privileged_critic --margin_reward --margin_potential current_time --stop_after 30000
+```
+
+**DIST** 用到当前最近抓点的距离计算奖励。
+
+```bash
+OBJECTS=shapes SEED=44 RUN_NAME=esra_current_distance_level02_shapes45_s44 bash DQ_high-level/train_teacher_d1_piper_ekf.sh --motion_level Level02 --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online --reach_goal position --esra_privileged_critic --margin_reward --margin_potential current_distance --stop_after 30000
+```
+
+</details>
+
+<details>
+<summary>Level02 评估命令（25k 检查点，每件物体 100 回合）</summary>
+
+等对应训练目录生成 `checkpoints/agent_25000.pt` 后，执行该组命令。共用评估脚本通过 `--motion_level Level02` 选择传送带场景。每组共 4,500 回合，结果保存在该组的 `eval/level02_*` 目录。
+
+**ITG**
+
+```bash
+bash DQ_high-level/eval_level03_multi.sh --run_dir DQ_high-level/DQ_teacher/d1-piper-pick-shapes-ekf/esra_itg_pos_level02_shapes45_s44 --motion_level Level02 --checkpoint 25000 --seed 2026 --envs_per_object 20 --episodes_per_object 100
+```
+
+**GFM + EKF**
+
+```bash
+bash DQ_high-level/eval_level03_multi.sh --run_dir DQ_high-level/DQ_teacher/d1-piper-pick-shapes-ekf/gfm_ekf_level02_shapes45_s44 --motion_level Level02 --checkpoint 25000 --seed 2026 --envs_per_object 20 --episodes_per_object 100
+```
+
+**B**
+
+```bash
+bash DQ_high-level/eval_level03_multi.sh --run_dir DQ_high-level/DQ_teacher/d1-piper-pick-shapes-ekf/esra_no_margin_level02_shapes45_s44 --motion_level Level02 --checkpoint 25000 --seed 2026 --envs_per_object 20 --episodes_per_object 100
+```
+
+**DQ-Net（无 EKF）**
+
+```bash
+bash DQ_high-level/eval_level03_multi.sh --run_dir DQ_high-level/DQ_teacher/d1-piper-pick-shapes-dqnet/dqnet_level02_shapes45_s44 --motion_level Level02 --checkpoint 25000 --seed 2026 --envs_per_object 20 --episodes_per_object 100
+```
+
+**NS**
+
+```bash
+bash DQ_high-level/eval_level03_multi.sh --run_dir DQ_high-level/DQ_teacher/d1-piper-pick-shapes-ekf/esra_current_time_level02_shapes45_s44 --motion_level Level02 --checkpoint 25000 --seed 2026 --envs_per_object 20 --episodes_per_object 100
+```
+
+**DIST**
+
+```bash
+bash DQ_high-level/eval_level03_multi.sh --run_dir DQ_high-level/DQ_teacher/d1-piper-pick-shapes-ekf/esra_current_distance_level02_shapes45_s44 --motion_level Level02 --checkpoint 25000 --seed 2026 --envs_per_object 20 --episodes_per_object 100
+```
+
+</details>
+
+---
+
 git -C /home/hehui/DQ_WBC add -f DQ_high-level/DQ_teacher/d1-piper-pick-multi-dqnet/dqnet_multi30_s44_no_vel
 
 

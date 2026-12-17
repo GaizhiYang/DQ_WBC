@@ -632,7 +632,7 @@ def make_agent(agent_class, settings=None, env=None, seed=0):
     return agent
 
 
-def run_rollout(agent, start=0):
+def run_rollout(agent, start=0, defer_update=False):
     """Transitions in SequentialTrainer's order (act and record without gradients)."""
     for step in range(start, start + 4):
         states, next_states = raw_states(8, seed=10 + step), raw_states(8, seed=20 + step)
@@ -644,7 +644,8 @@ def run_rollout(agent, start=0):
                                     next_states=next_states, terminated=torch.zeros(8, 1, dtype=torch.bool),
                                     truncated=torch.zeros(8, 1, dtype=torch.bool), infos={}, timestep=step,
                                     timesteps=100)
-        agent.post_interaction(step, 100)
+        if not defer_update or step < start + 3:
+            agent.post_interaction(step, 100)
     return agent
 
 
@@ -653,6 +654,45 @@ def latest(agent, name):
 
 
 class AgentTests(unittest.TestCase):
+    def test_invalid_terminal_bootstrap_is_ignored(self):
+        def update(invalid):
+            agent = run_rollout(make_agent(ESRAPPO), defer_update=True)
+            agent.memory.get_tensor_by_name("terminated")[-1, 5] = True
+            if invalid:
+                agent._current_next_states[5] = float("nan")
+            agent.post_interaction(3, 100)
+            return agent
+
+        clean, invalid = update(False), update(True)
+        for name in ("returns", "advantages"):
+            torch.testing.assert_close(clean.memory.get_tensor_by_name(name),
+                                       invalid.memory.get_tensor_by_name(name), atol=0, rtol=0)
+        torch.testing.assert_close(clean.policy.state_dict(), invalid.policy.state_dict(), atol=0, rtol=0)
+
+    def test_nonfinite_rollout_stops_before_scaler_or_optimizer_updates(self):
+        for name in ("rewards", "values", "last_values", "states", "actions", "log_prob"):
+            with self.subTest(name=name):
+                agent = run_rollout(make_agent(ESRAPPO), defer_update=True)
+                if name == "last_values":
+                    agent._current_next_states[5] = float("nan")
+                    step = 4
+                else:
+                    agent.memory.get_tensor_by_name(name)[1, 5, 0] = float("inf")
+                    step = 2
+                with self.assertRaisesRegex(FloatingPointError, f"{name} at step={step} env=5 channel=0"):
+                    agent.post_interaction(3, 100)
+                self.assertEqual(agent._state_preprocessor.current_count, 1)
+                self.assertEqual(agent._value_preprocessor.current_count, 1)
+                self.assertFalse(agent.optimizer.state)
+
+    def test_bad_critic_gradient_stops_before_shared_clip_or_optimizer_step(self):
+        agent = run_rollout(make_agent(ESRAPPO), defer_update=True)
+        agent.value.net[-1].bias.register_hook(lambda grad: torch.full_like(grad, float("nan")))
+        with self.assertRaisesRegex(RuntimeError, "total gradients at step=4 epoch=1 minibatch=1.*non-finite"):
+            agent.post_interaction(3, 100)
+        self.assertTrue(torch.isfinite(agent.policy.net[-1].weight.grad).all())
+        self.assertFalse(agent.optimizer.state)
+
     def test_without_supervision_the_update_equals_ppo(self):
         plain = run_rollout(make_agent(PPO))
         # The default consWeight is nonzero: it acts only with supervision.

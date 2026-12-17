@@ -550,7 +550,8 @@ class XYMotionTests(unittest.TestCase):
 
 
 class RollingStartHookTests(unittest.TestCase):
-    start_rolling_carrier = source_method("b1z1_pickmulti.py", "B1Z1PickMulti", "_start_rolling_carrier")
+    start_rolling_carrier = staticmethod(
+        source_method("b1z1_pickmulti.py", "B1Z1PickMulti", "_start_rolling_carrier"))
 
     def test_table_and_object_start_with_the_carrier_velocity(self):
         torch.manual_seed(5)

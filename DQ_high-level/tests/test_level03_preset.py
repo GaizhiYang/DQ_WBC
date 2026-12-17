@@ -70,9 +70,11 @@ class PresetConfigTests(unittest.TestCase):
         self.assertEqual(base["level03Reset"]["distanceRange"], saved["level03Reset"]["distanceRange"])
         self.assertIs(config.level03_motion_config({})["rollingStart"], False)
 
-    def test_the_robot_stays_faster_and_the_response_time_matches_level03(self):
+    def test_hard_keeps_the_robot_limit_and_level03_response_time(self):
         base, hard = resolve([]), resolve(["--level03_preset", "hard"])
-        self.assertLess(math.sqrt(2) * hard["level03Motion"]["maxSpeed"], hard["baseCommandVelocityLimit"] - .05)
+        # The carrier's per-axis limits are independent of the D1 forward command.
+        self.assertEqual(base["baseCommandVelocityLimit"], .6)
+        self.assertEqual(hard["baseCommandVelocityLimit"], base["baseCommandVelocityLimit"])
 
         def steering_tau(motion):
             return 4 * motion["maxYawRate"] / (math.e * motion["yawAcceleration"])

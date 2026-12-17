@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run from any directory after activating the dqwbc environment.
-# Deterministic per-object Level03 evaluation; see eval_level03_multi.py --help.
+# Uses the saved task by default. Add --motion_level Level02 for the D1 conveyor.
 set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 python_bin="${PYTHON_BIN:-python}"

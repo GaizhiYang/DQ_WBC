@@ -179,9 +179,33 @@ class ESRAPPO(PPO):
         return total, metrics
 
     @staticmethod
-    def _gradient_norm(parameters):
-        norms = [p.grad.detach().norm() for p in parameters if p.grad is not None]
-        return torch.stack(norms).norm() if norms else torch.zeros(())
+    def _check_rollout(timestep, **tensors):
+        """Validate [time, env, channel] tensors before they affect running statistics."""
+        # A state rollout can be > 1 GiB. Reduce on device and transfer only the
+        # flags together. Locate individual entries only on the failure path.
+        bounds = torch.stack([v for x in tensors.values() for v in torch.aminmax(x)])
+        finite = torch.isfinite(bounds.view(-1, 2)).all(dim=1).tolist()
+        for (name, tensor), ok in zip(tensors.items(), finite):
+            if ok:
+                continue
+            for step, frame in enumerate(tensor, start=timestep + 2 - len(tensor)):
+                bad = ~torch.isfinite(frame)
+                if bad.any():
+                    env, channel = divmod(bad.byte().argmax().item(), frame.shape[-1])
+                    raise FloatingPointError(
+                        f"ESRA PPO non-finite {name} at step={step} env={env} channel={channel} "
+                        f"value={frame[env, channel].item()} (update step={timestep + 1})")
+
+    @staticmethod
+    def _clip_gradients(parameters, limit, kind, timestep, epoch, batch):
+        # Check before rescaling. One bad critic gradient would otherwise turn
+        # every actor gradient into NaN through the shared clipping coefficient.
+        try:
+            return nn.utils.clip_grad_norm_(parameters, limit if limit > 0 else float("inf"),
+                                            error_if_nonfinite=True).detach()
+        except RuntimeError as error:
+            raise RuntimeError(f"ESRA PPO {kind} gradients at step={timestep + 1} "
+                               f"epoch={epoch + 1} minibatch={batch + 1}: {error}") from error
 
     # ------------------------------------------------------- vendored PPO update
     def _update(self, timestep: int, timesteps: int) -> None:
@@ -189,23 +213,24 @@ class ESRAPPO(PPO):
         def compute_gae(rewards: torch.Tensor,
                         dones: torch.Tensor,
                         values: torch.Tensor,
-                        next_values: torch.Tensor,
+                        last_values: torch.Tensor,
                         discount_factor: float = 0.99,
                         lambda_coefficient: float = 0.95) -> torch.Tensor:
             advantage = 0
             advantages = torch.zeros_like(rewards)
-            not_dones = dones.logical_not()
             memory_size = rewards.shape[0]
 
             # advantages computation
             for i in reversed(range(memory_size)):
                 next_values = values[i + 1] if i < memory_size - 1 else last_values
-                advantage = rewards[i] - values[i] + discount_factor * not_dones[i] * (next_values + lambda_coefficient * advantage)
+                bootstrap = torch.where(dones[i], 0., next_values + lambda_coefficient * advantage)
+                advantage = rewards[i] - values[i] + discount_factor * bootstrap
                 advantages[i] = advantage
             # returns computation
             returns = advantages + values
             # normalize advantages
             advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
+            self._check_rollout(timestep, returns=returns, advantages=advantages)
 
             return returns, advantages
 
@@ -214,13 +239,21 @@ class ESRAPPO(PPO):
             self.value.train(False)
             last_values, _, _ = self.value.act({"states": self._state_preprocessor(self._current_next_states.float())}, role="value")
             self.value.train(True)
-        last_values = self._value_preprocessor(last_values, inverse=True)
-
+        rewards = self.memory.get_tensor_by_name("rewards")
+        dones = self.memory.get_tensor_by_name("terminated")
         values = self.memory.get_tensor_by_name("values")
-        returns, advantages = compute_gae(rewards=self.memory.get_tensor_by_name("rewards"),
-                                          dones=self.memory.get_tensor_by_name("terminated"),
+        # Terminal next observations can be invalid. They never contribute to
+        # GAE, even if the critic returns NaN (multiplication by zero keeps NaN).
+        last_values = last_values.masked_fill(dones[-1], 0.)
+        self._check_rollout(timestep, rewards=rewards, values=values, last_values=last_values.unsqueeze(0),
+                            states=self.memory.get_tensor_by_name("states"),
+                            actions=self.memory.get_tensor_by_name("actions"),
+                            log_prob=self.memory.get_tensor_by_name("log_prob"))
+        last_values = self._value_preprocessor(last_values, inverse=True)
+        returns, advantages = compute_gae(rewards=rewards,
+                                          dones=dones,
                                           values=values,
-                                          next_values=last_values,
+                                          last_values=last_values,
                                           discount_factor=self._discount_factor,
                                           lambda_coefficient=self._lambda)
         explained_variance = 1 - (returns - values).var() / returns.var().clamp_min(1e-8)
@@ -251,8 +284,8 @@ class ESRAPPO(PPO):
                 kl_divergences = []
 
                 # mini-batches loop
-                for sampled_states, sampled_actions, sampled_log_prob, sampled_values, sampled_returns, sampled_advantages \
-                        in sampled_batches:
+                for batch, (sampled_states, sampled_actions, sampled_log_prob, sampled_values, sampled_returns,
+                            sampled_advantages) in enumerate(sampled_batches):
 
                     raw_states = sampled_states
                     sampled_states = self._state_preprocessor(sampled_states, train=not epoch)
@@ -299,12 +332,11 @@ class ESRAPPO(PPO):
                         # The auxiliary gradient is clipped on its own first, so it
                         # can never shrink the PPO gradient through the shared clip.
                         aux_loss.backward(retain_graph=True)
-                        metrics["aux grad norm"] = self._gradient_norm(policy_parameters)
-                        if self.esra_aux_grad_clip > 0:
-                            nn.utils.clip_grad_norm_(policy_parameters, self.esra_aux_grad_clip)
+                        metrics["aux grad norm"] = self._clip_gradients(
+                            policy_parameters, self.esra_aux_grad_clip, "auxiliary", timestep, epoch, batch)
                     (policy_loss + entropy_loss + value_loss).backward()
-                    if self._grad_norm_clip > 0:
-                        metrics["total grad norm"] = nn.utils.clip_grad_norm_(all_parameters, self._grad_norm_clip).detach()
+                    metrics["total grad norm"] = self._clip_gradients(
+                        all_parameters, self._grad_norm_clip, "total", timestep, epoch, batch)
                     self.optimizer.step()
 
                     for name, value in metrics.items():

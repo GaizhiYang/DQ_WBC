@@ -8,8 +8,8 @@ From any directory, after conda activate dqwbc:
   bash DQ_high-level/play_teacher_sgs_ekf.sh --run_dir PATH --task-mode saved
   bash DQ_high-level/play_teacher_sgs_ekf.sh --run_dir PATH --task-mode saved --object_name mug
 
-full_task is the original Level02 task: ordinary resets at 2 m, no SGS bank
-sampling, and the training hold-success rule. Saved YAML/teacher_run.json,
+full_task selects Level02 (D1 conveyor or legacy B1 carrier) with ordinary
+resets at 2 m, no SGS sampling and the training hold rule. Saved YAML/teacher_run.json,
 policy, observation scaler and online reach learner are restored together.
 Use --task-mode saved to retain the run's task level and start configuration,
 including D1/Piper Level03 experiments. A multi-object run records one object
@@ -58,7 +58,7 @@ def build_parser():
     parser.add_argument("--run_dir", type=Path, default=DEFAULT_RUN, help="Training run containing teacher_run.json and checkpoints/")
     parser.add_argument("--checkpoint", default="latest", help="latest (default), best, step number, filename, or checkpoint path")
     parser.add_argument("--task-mode", choices=("full_task", "saved"), default="full_task",
-                        help="full_task: legacy Level02 evaluation; saved: retain the run's task configuration")
+                        help="full_task: Level02 evaluation; saved: retain the run's task configuration")
     parser.add_argument("--object_name", default="sugar_box",
                         help="Object to record; it must be among the run's training objects (default: sugar_box)")
     parser.add_argument("--episodes", type=int, default=5, help="Number of complete episodes (default: 5)")
@@ -110,6 +110,9 @@ class EpisodeVideo:
             # Pull back if the moving table gets farther from the robot.
             scale = max(1.0, float(np.linalg.norm(robot[:2] - cube[:2])) / 2.4)
             eye = target + np.array([0.25, -3.25, 1.75]) * scale
+            if raw.conveyor_cfg is not None:
+                # Oblique view keeps travel along the belt visible in the frame.
+                eye = target + np.array([2.25, -2.55, 2.1]) * scale
         else:
             target = cube.copy()
             eye = target + np.array([-0.9, -1.25, 0.65])
@@ -121,6 +124,8 @@ class EpisodeVideo:
         rgb = np.asarray(rgba).reshape(self.args.height, self.args.width, 4)[..., :3].copy()
         elapsed = float(raw.gym.get_sim_time(raw.sim)) - self.start_time
         label = "{} | episode {} | {:.2f} s | 1x".format(raw.table_level, self.episode, elapsed)
+        if raw.conveyor_cfg is not None:
+            label += " | belt Y {:+.3f} m/s".format(raw.vel_line_forward_y_level02[0].item())
         if status:
             label += " | " + status
         cv2.rectangle(rgb, (0, 0), (self.args.width, 64), (25, 25, 25), -1)

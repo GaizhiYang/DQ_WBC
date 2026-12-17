@@ -8,7 +8,7 @@ from collections import defaultdict
 from termcolor import cprint
 
 from .reward_vec_task import RewardVecTask
-from utils.config import (validate_action_scaling, ee_delta_limits, level03_motion_config,
+from utils.config import (validate_action_scaling, ee_delta_limits, level02_conveyor_config, level03_motion_config,
                           level03_reset_config)
 from utils.low_level_model import ActorCritic
 from utils.table_motion import RemoteCarMotion
@@ -103,8 +103,14 @@ class B1Z1Base(RewardVecTask):
         self.states_history_buf_list = []
         self.last_table_x_lin_pose = 0
         self.camera_history_len = 3
-        self.table_level = "Level01"
         self.table_level = self.cfg["env"]["D1_bench_task_level"]
+        # B1/Z1 SGS banks store the original small carrier's poses and turns.
+        self.conveyor_cfg = None
+        self.level02_speed_range = (0.15, 0.30)
+        if self.table_level == "Level02" and cfg["env"].get("robotProfile") == "d1_piper_l":
+            self.conveyor_cfg = level02_conveyor_config(cfg["env"])
+            self.level02_speed_range = (self.conveyor_cfg["minSpeed"], self.conveyor_cfg["maxSpeed"])
+            cprint(f"[Level02] Straight conveyor along +/-Y, {self.level02_speed_range} m/s", "cyan")
         self.level03_motion_cfg = level03_motion_config(self.cfg["env"])
         self.level03_reset_cfg = level03_reset_config(self.cfg["env"])
         self.level03_linear_acceleration = self.level03_motion_cfg["linearAcceleration"]
@@ -294,7 +300,8 @@ class B1Z1Base(RewardVecTask):
         self.rand_change_step = torch.randint(low=40, high=60, size=(self.num_envs,), device=self.device)
         rand_sign = torch.randint(0, 2, (self.num_envs,), device=self.device) * 2 - 1  # -1 or 1
         rand_magnitude = torch.rand(self.num_envs, device=self.device) * (0.15 - 0.0) + 0  # [0,0.15]
-        rand_magnitude_level02 = torch.rand(self.num_envs, device=self.device) * (0.3 - 0.15) + 0.15  # [0.15,0.3]
+        low, high = self.level02_speed_range
+        rand_magnitude_level02 = torch.rand(self.num_envs, device=self.device) * (high - low) + low
         rand_magnitude_level03 = torch.rand(self.num_envs, device=self.device) * (0.212 - 0) + 0  # [0.0,0.212]
         self.vel_line_forward_y = rand_sign * rand_magnitude
         self.vel_line_forward_y_level02 = rand_sign * rand_magnitude_level02
@@ -1126,7 +1133,8 @@ class B1Z1Base(RewardVecTask):
 
         rand_sign = torch.randint(0, 2, (len(env_ids),), device=self.device) * 2 - 1  
         rand_magnitude = torch.rand(len(env_ids), device=self.device) * (0.15 - 0.0) + 0.0  
-        rand_magnitude_level02 = torch.rand(len(env_ids), device=self.device) * (0.3 - 0.15) + 0.15  
+        low, high = self.level02_speed_range
+        rand_magnitude_level02 = torch.rand(len(env_ids), device=self.device) * (high - low) + low
         rand_magnitude_level03 = torch.rand(len(env_ids), device=self.device) * (0.212 - 0.0) + 0.0
         self.vel_line_forward_y[env_ids] = rand_sign * rand_magnitude
         self.vel_line_forward_y_level02[env_ids] = rand_sign * rand_magnitude_level02
@@ -1182,7 +1190,9 @@ class B1Z1Base(RewardVecTask):
         self.gym.refresh_dof_force_tensor(self.sim)
         self.gym.refresh_net_contact_force_tensor(self.sim)
         self.gym.refresh_jacobian_tensors(self.sim)
-        
+        if hasattr(self, "physics_failed"):
+            self._guard_conveyor_physics()
+
         if not self.floating_base:
             self.foot_contacts_from_sensor = self.force_sensor_tensor.norm(dim=-1) > 2.0
 
@@ -1895,7 +1905,8 @@ class B1Z1Base(RewardVecTask):
         self.table_commands[:,5] = 0
         self.table_commands[:,2] = 0
         
-    def compute_table_command_level_02(self): ## fixed 0.15--0.30m/s in y direction or cicle_trajectory movement
+    def compute_table_command_level_02(self):
+        """Legacy B1/Z1 carrier. D1's constant belt command is set once at reset."""
         self.num_steps_to_change_mode[...] += 1
         mask_step_change = (self.num_steps_to_change_mode % (self.rand_change_step*6*self.increase_to_change_step)==0)
         self.increase_to_change_step[mask_step_change]+=1
@@ -1979,7 +1990,37 @@ class B1Z1Base(RewardVecTask):
         self.table_commands[:,5] = 0
         self.table_commands[:,2] = self.vel_line_z_fix
 
+    def _stage_conveyor(self):
+        """Set the belt's pre-integration pose and world velocity for one tick.
+
+        Reusing the same local face lets PhysX keep static friction anchors
+        across re-anchoring, braking the cargo. The uniform box is symmetric
+        under a half turn about X. Alternate equivalent faces to renew those
+        anchors without changing its footprint, heading or angular velocity.
+        """
+        self._conveyor_face ^= 1
+        self._conveyor_roots[:, 3:7] = self._conveyor_faces[self._conveyor_face]
+        self._table_root_states.copy_(self._conveyor_roots)
+
     def floating_table_control(self):
+        if hasattr(self, "_conveyor_roots"):
+            # Re-anchor the surface before every PhysX tick. A healthy
+            # robot/object is never re-submitted, so cargo can leave freely.
+            self._stage_conveyor()
+            actor_ids = self._conveyor_ids
+            failed = getattr(self, "_failed_ids", None)
+            if failed is not None and failed.numel():
+                # Gym allows one indexed root upload per simulate(). Include
+                # the quarantined rows in the existing conveyor submission.
+                robots = self._robot_actor_ids[failed].int()
+                self.gym.set_dof_state_tensor_indexed(
+                    self.sim, gymtorch.unwrap_tensor(self._dof_state),
+                    gymtorch.unwrap_tensor(robots), len(robots))
+                actor_ids = torch.cat((actor_ids, robots, self._cube_actor_ids[failed].int()))
+            self.gym.set_actor_root_state_tensor_indexed(
+                self.sim, gymtorch.unwrap_tensor(self._root_states),
+                gymtorch.unwrap_tensor(actor_ids), len(actor_ids))
+            return
         if self.table_level == "Level01":
             self.compute_table_command_level_01()
         elif self.table_level == "Level02":

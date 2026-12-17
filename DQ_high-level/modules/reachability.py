@@ -511,8 +511,8 @@ def expectile_loss(prediction, target, tau):
 class HindsightBuffer:
     """Ring buffer of the last `window` post-step states of every environment.
 
-    A pair (start, end) is valid when both entries belong to the same episode;
-    its goal is the EE position (goal="pose": position and 6D rotation) at the
+    Both endpoints must be finite and belong to the same episode.
+    The goal is the EE position (plus 6D rotation for goal="pose") at the
     end expressed in the start's query frame and its label is the elapsed time
     between them.
     """
@@ -548,7 +548,14 @@ class HindsightBuffer:
         self.origin[slot] = origin
         self.yaw[slot] = yaw
         self.time[slot] = episode_time
-        self.episode[slot] = episode_id
+        # Validate after casting to the buffer dtype. The episode sentinel
+        # excludes either endpoint from training and validation without a host sync.
+        fields = [self.state[slot], self.ee[slot], self.origin[slot],
+                  self.yaw[slot, :, None], self.time[slot, :, None]]
+        if self.ee_quat is not None:
+            fields.append(self.ee_quat[slot])
+        finite = torch.isfinite(torch.cat(fields, dim=-1)).all(dim=-1)
+        self.episode[slot] = torch.where(finite, episode_id, -1)
         self.head = (slot + 1) % self.window
         self.filled = min(self.filled + 1, self.window)
 
@@ -653,7 +660,11 @@ class ReachLearner:
                 loss = expectile_loss(prediction, labels, self.expectile)
                 self.optimizer.zero_grad(set_to_none=True)
                 loss.backward()
-                nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
+                try:
+                    nn.utils.clip_grad_norm_(self.model.parameters(), 1.0, error_if_nonfinite=True)
+                except RuntimeError as error:
+                    raise RuntimeError(f"ReachLearner gradients at update={self.updates + 1} "
+                                       f"before optimizer and EMA steps: {error}") from error
                 self.optimizer.step()
                 self._update_target()
                 self.updates += 1
