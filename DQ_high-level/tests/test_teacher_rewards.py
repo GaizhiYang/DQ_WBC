@@ -109,6 +109,18 @@ class TeacherRewardTests(unittest.TestCase):
                 reward, _ = env._reward_limit_yaw_rotation_penalty()
                 self.assertEqual((reward < 0).tolist(), [abs(yaw) > 60 for yaw in angles])
 
+    def test_physics_failure_beats_final_hold_and_timeout(self):
+        env = make_environment([.21, .21])
+        env.pick_counter.fill_(env.hold_steps - 1)
+        env.progress_buf.fill_(env.max_episode_length)
+        env.physics_failed = torch.tensor([False, True])
+        env.check_termination()
+        self.assertEqual(env.episode_success.tolist(), [True, False])
+        self.assertEqual(env._terminate_buf.bool().tolist(), [False, True])
+        self.assertTrue(env.reset_buf.bool().all())
+        self.assertFalse(env.timeout_buf.any())
+        self.assertEqual(env._reward_pick_up()[0].tolist(), [1., 0.])
+
     def test_final_hold_collision_is_not_a_success_or_a_positive_sgs_label(self):
         for evaluate in (False, True):
             with self.subTest(evaluate=evaluate):

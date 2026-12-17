@@ -71,6 +71,16 @@ def quaternion_box_axes(q: torch.Tensor) -> torch.Tensor:
 
 
 @torch.jit.script
+def _separating_axes(axes_a: torch.Tensor, axes_b: torch.Tensor):
+    cross_axes = torch.cross(axes_a[:, :, None, :].expand(-1, 3, 3, -1),
+                             axes_b[:, None, :, :].expand(-1, 3, 3, -1),
+                             dim=-1).reshape(-1, 9, 3)
+    cross_norm = cross_axes.norm(p=2, dim=-1, keepdim=True)
+    cross_axes = cross_axes / cross_norm.clamp_min(1.e-6)
+    return torch.cat((axes_a, axes_b, cross_axes), dim=1), cross_norm > 1.e-6
+
+
+@torch.jit.script
 def box_separation(
     center_a: torch.Tensor, quat_a: torch.Tensor, half_a: torch.Tensor,
     center_b: torch.Tensor, quat_b: torch.Tensor, half_b: torch.Tensor,
@@ -81,19 +91,30 @@ def box_separation(
     Parallel cross-product axes are discarded to avoid degenerate constraints.
     """
     axes_a, axes_b = quaternion_box_axes(quat_a), quaternion_box_axes(quat_b)
-    cross_axes = torch.cross(axes_a[:, :, None, :].expand(-1, 3, 3, -1),
-                             axes_b[:, None, :, :].expand(-1, 3, 3, -1),
-                             dim=-1).reshape(-1, 9, 3)
-    cross_norm = cross_axes.norm(p=2, dim=-1, keepdim=True)
-    cross_axes = cross_axes / cross_norm.clamp_min(1.e-6)
-    axes = torch.cat((axes_a, axes_b, cross_axes), dim=1)
+    axes, valid_cross = _separating_axes(axes_a, axes_b)
     distance = torch.bmm(axes, (center_b - center_a).unsqueeze(-1)).squeeze(-1).abs()
     radius_a = (torch.bmm(axes, axes_a.transpose(1, 2)).abs() * half_a).sum(-1)
     radius_b = (torch.bmm(axes, axes_b.transpose(1, 2)).abs() * half_b).sum(-1)
     gaps = distance - radius_a - radius_b
-    gaps[:, 6:] = torch.where(cross_norm.squeeze(-1) > 1.e-6, gaps[:, 6:],
+    gaps[:, 6:] = torch.where(valid_cross.squeeze(-1), gaps[:, 6:],
                              torch.full_like(gaps[:, 6:], -float("inf")))
     return gaps.max(dim=-1).values
+
+
+@torch.jit.script
+def _touching(
+    gap: torch.Tensor, chassis_contact_force: torch.Tensor, pair_rest_offset: float,
+) -> torch.Tensor:
+    """Overlap is sufficient, even with cancelling forces; near contact needs force.
+
+    PhysX can hold surfaces apart by their rest offsets. A 2 mm solver tolerance
+    covers this case only when the chassis itself has contact force (> 0.01 N).
+    Object, feet, arm and gripper contact forces never enter the predicate.
+    """
+    touching = gap <= 1.e-5  # floating-point tolerance, 0.01 mm
+    solver_contact = ((gap <= max(0., pair_rest_offset) + .002)
+                      & (chassis_contact_force.norm(p=2, dim=-1) > .01))
+    return touching | solver_contact
 
 
 @torch.jit.script
@@ -102,15 +123,35 @@ def table_chassis_contact(
     table_center: torch.Tensor, table_quat: torch.Tensor, table_half: torch.Tensor,
     chassis_contact_force: torch.Tensor, pair_rest_offset: float,
 ) -> torch.Tensor:
-    """Overlap is sufficient, even with cancelling forces; near contact needs force.
-
-    PhysX can hold surfaces apart by their rest offsets. A 2 mm solver tolerance
-    covers this case only when the chassis itself has contact force (> 0.01 N).
-    Object, feet, arm and gripper contact forces never enter the predicate.
-    """
     gap = box_separation(chassis_center, chassis_quat, chassis_half,
                          table_center, table_quat, table_half)
-    touching = gap <= 1.e-5  # floating-point tolerance, 0.01 mm
-    solver_contact = ((gap <= max(0., pair_rest_offset) + .002)
-                      & (chassis_contact_force.norm(p=2, dim=-1) > .01))
-    return touching | solver_contact
+    return _touching(gap, chassis_contact_force, pair_rest_offset)
+
+
+@torch.jit.script
+def conveyor_chassis_contact(
+    centers: torch.Tensor, orientations: torch.Tensor, half_extents: torch.Tensor,
+    wall_centers: torch.Tensor, wall_half_extents: torch.Tensor,
+    forces: torch.Tensor, pair_rest_offset: float,
+) -> torch.Tensor:
+    """Per-environment contact between oriented chassis boxes and axis-aligned walls.
+
+    Poses and forces use [environment, box, component]. Half extents are
+    shared across environments. Compute each chassis box's 15 SAT axes once
+    and project both side tables together, keeping the belt and its ends open.
+    """
+    n, boxes, walls = centers.size(0), centers.size(1), wall_centers.size(1)
+    chassis_axes = quaternion_box_axes(orientations.reshape(-1, 4))
+    world = torch.eye(3, dtype=centers.dtype, device=centers.device)
+    axes, valid_cross = _separating_axes(chassis_axes, world.expand(n * boxes, -1, -1))
+    project = torch.bmm(axes, chassis_axes.transpose(1, 2)).abs()
+    radius = (project.view(n, boxes, 15, 3) * half_extents[:, None, :]).sum(-1)
+    offsets = (wall_centers[:, None, :, :] - centers[:, :, None, :]).reshape(-1, walls, 3)
+    gaps = torch.bmm(axes, offsets.transpose(1, 2)).abs()
+    gaps -= radius.reshape(-1, 15, 1)
+    gaps -= torch.matmul(axes.abs(), wall_half_extents.transpose(0, 1))
+    gaps[:, 6:].masked_fill_(~valid_cross, -float("inf"))
+    # All candidate walls share the force of the same chassis body. Reduce
+    # over walls before testing force, then over the separate chassis boxes.
+    nearest = gaps.amax(1).amin(1).view(n, boxes)
+    return _touching(nearest, forces, pair_rest_offset).any(1)

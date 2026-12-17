@@ -1190,7 +1190,9 @@ class B1Z1Base(RewardVecTask):
         self.gym.refresh_dof_force_tensor(self.sim)
         self.gym.refresh_net_contact_force_tensor(self.sim)
         self.gym.refresh_jacobian_tensors(self.sim)
-        
+        if hasattr(self, "physics_failed"):
+            self._guard_conveyor_physics()
+
         if not self.floating_base:
             self.foot_contacts_from_sensor = self.force_sensor_tensor.norm(dim=-1) > 2.0
 
@@ -2002,12 +2004,22 @@ class B1Z1Base(RewardVecTask):
 
     def floating_table_control(self):
         if hasattr(self, "_conveyor_roots"):
-            # Re-anchor the surface before every PhysX tick. Only the belt is
-            # submitted here, so a grasped object can leave it freely.
+            # Re-anchor the surface before every PhysX tick. A healthy
+            # robot/object is never re-submitted, so cargo can leave freely.
             self._stage_conveyor()
+            actor_ids = self._conveyor_ids
+            failed = getattr(self, "_failed_ids", None)
+            if failed is not None and failed.numel():
+                # Gym allows one indexed root upload per simulate(). Include
+                # the quarantined rows in the existing conveyor submission.
+                robots = self._robot_actor_ids[failed].int()
+                self.gym.set_dof_state_tensor_indexed(
+                    self.sim, gymtorch.unwrap_tensor(self._dof_state),
+                    gymtorch.unwrap_tensor(robots), len(robots))
+                actor_ids = torch.cat((actor_ids, robots, self._cube_actor_ids[failed].int()))
             self.gym.set_actor_root_state_tensor_indexed(
                 self.sim, gymtorch.unwrap_tensor(self._root_states),
-                gymtorch.unwrap_tensor(self._conveyor_ids), self.num_envs)
+                gymtorch.unwrap_tensor(actor_ids), len(actor_ids))
             return
         if self.table_level == "Level01":
             self.compute_table_command_level_01()

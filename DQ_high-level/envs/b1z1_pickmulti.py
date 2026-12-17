@@ -11,6 +11,7 @@ from tqdm import tqdm
 from .b1z1_base import B1Z1Base, reindex_all, reindex_feet, LIN_VEL_X_CLIP, ANG_VEL_YAW_CLIP, torch_rand_int
 from utils.low_level_model import ActorCritic
 from utils.config import load_cfg, get_params, copy_cfg, validate_reward_options
+from utils.conveyor import BELT_FILTER, TABLE_FILTER, conveyor_table_boxes
 from utils.grasp_candidates import load_shape_inputs
 from utils.pick_success import (lifted_grasp_mask, advance_pick_hold, RollingEpisodeSuccess,
                                 success_window_size, format_success_summary)
@@ -611,7 +612,13 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
             self._conveyor_roots = self._initial_table_root_states.clone()
             self._conveyor_faces = self._conveyor_roots.new_tensor([[0, 0, 0, 1], [1, 0, 0, 0]])
             self._conveyor_face = 0
-            self._conveyor_ids = self._table_actor_ids.to(torch.int32)
+            self._wall_centers = self._root_states.view(self.num_envs, self.num_actors, 13)[:, 3:, :3]
+            # Re-submit the stationary sides alongside the belt. On the GPU
+            # a reset-only upload can leave a fixed collider inactive.
+            self._conveyor_ids = torch.cat((self._table_actor_ids, self._robot_actor_ids + 3,
+                                            self._robot_actor_ids + 4)).int()
+            self._wall_half_extents = self._root_states.new_tensor(
+                [size for _, size in self._wall_boxes]) * .5
             self.mask_step_change = torch.zeros_like(self.lin_circle_select)
         
         self.table_idx = self.gym.find_actor_rigid_body_index(self.envs[0], self.table_handles[0], "box", gymapi.DOMAIN_ENV)
@@ -692,7 +699,8 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         table_start_pose.p = gymapi.Vec3(*table_pos)
         table_start_pose.r = gymapi.Quat(0, 0, 0, 1)
         self.table_start_pose = table_start_pose
-        self.table_handle = self.gym.create_actor(self.env_ptr, self.table_asset, table_start_pose, "table", col_group, col_filter, 1)
+        surface_filter = BELT_FILTER if self.conveyor_cfg is not None else col_filter
+        self.table_handle = self.gym.create_actor(self.env_ptr, self.table_asset, table_start_pose, "table", col_group, surface_filter, 1)
         if self.conveyor_cfg is not None:
             self.gym.set_rigid_body_color(self.env_ptr, self.table_handle, 0,
                                           gymapi.MESH_VISUAL, gymapi.Vec3(0.12, 0.22, 0.26))
@@ -707,6 +715,15 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self.cube_start_pose.p.z = self.table_heights[i] + obj_height  
 
         self.cube_handle = self.gym.create_actor(self.env_ptr, obj_asset, self.cube_start_pose, "cube", col_group, col_filter, 2)
+
+        if self.conveyor_cfg is not None:
+            # Keep the original robot, belt, object actor and body order.
+            for j, ((dx, dy), size) in enumerate(self._wall_boxes):
+                pose = gymapi.Transform()
+                pose.p = gymapi.Vec3(table_pos[0] + dx, table_pos[1] + dy, size[2] / 2)
+                side = self.gym.create_actor(self.env_ptr, self._side_asset, pose,
+                                             f"side_table_{j}", col_group, TABLE_FILTER, 1)
+                self.gym.set_rigid_body_color(self.env_ptr, side, 0, gymapi.MESH_VISUAL, gymapi.Vec3(.56, .60, .63))
 
         self.cube_indices[i] = self.gym.get_actor_index(self.env_ptr, self.cube_handle, gymapi.DOMAIN_SIM)
 
@@ -737,6 +754,11 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         table_options = gymapi.AssetOptions()
         if self.conveyor_cfg is not None:
             self.table_dims = gymapi.Vec3(self.conveyor_cfg["width"], self.conveyor_cfg["length"], self.table_dimz)
+            self._wall_boxes = conveyor_table_boxes(self.conveyor_cfg)
+            self.num_actors = 5  # robot, moving belt, object, two fixed side tables
+            fixed = gymapi.AssetOptions()
+            fixed.fix_base_link = True
+            self._side_asset = self.gym.create_box(self.sim, *self._wall_boxes[0][1], fixed)
             # A dynamic surface with imposed tangential velocity gives PhysX
             # real friction contacts, including slip and release at the edge.
             table_options.disable_gravity = True
@@ -968,6 +990,9 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self._conveyor_roots[env_ids] = self._table_root_states[env_ids]
         self._conveyor_roots[env_ids, 1] = center_y - vy * self.sim_params.dt
         self._conveyor_roots[env_ids, 8] = vy
+        # The fixed sides never flip or translate with the belt. Sink the
+        # unused height below the ground plane, keeping the exposed sides solid.
+        self._wall_centers[env_ids, :, 2] = self.table_heights[env_ids, None] - self._wall_half_extents[:, 2]
 
     def _start_rolling_carrier(self, env_ids):
         """Level03 rollingStart: the carrier already cruises at reset and the object moves with it.
@@ -1006,7 +1031,7 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
             # This reset calls simulate() for the whole scene. Re-anchor ALL
             # belts in the same upload, but only reset selected robots/objects.
             self._stage_conveyor()
-            table_ids_int64 = self._table_actor_ids
+            table_ids_int64 = self._conveyor_ids.long()
         cube_ids_int64 = self._cube_actor_ids[env_ids]
         multi_ids_int64 = torch.cat([robot_ids_int64, table_ids_int64, cube_ids_int64], dim=0)
         multi_ids_int32 = multi_ids_int64.to(torch.int32)
@@ -1313,6 +1338,13 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
 
         # Resolve hard failures before awarding success. Yaw alone does not
         # terminate the task; its optional shaping penalty is separate.
+        if hasattr(self, "physics_failed"):
+            self.extras.setdefault("diagnostics", {})["PhysX / failed environments per step"] = (
+                self.physics_failed.sum())
+            self._terminate_buf[:] |= self.physics_failed
+            self.pick_success_recorded[self.physics_failed] = False
+            self.lifted_object[self.physics_failed] = False
+            self.lifted_now[self.physics_failed] = False
         if hasattr(self, "table_chassis_collision"):
             self._terminate_buf[:] |= self.table_chassis_collision
             # episode_success aliases this tensor; a collision cannot be counted

@@ -32,6 +32,7 @@ Per episode (episodes.csv):
               object_fell           object below the table top: it fell or was swept off
               robot_fell            base roll or pitch above 0.8 rad, or base below 0.1 m
               lost_track            env.perception runs only: no measurement for lostTimeout s
+              physics_failed        Level02 solver instability, quarantined by the environment
               arm_tracking_fail     any other early termination (the env's EE-height check)
               timeout_dropped       lifted at least once, never held for holdSteps steps
               timeout_knocked_over  never lifted; the object tipped more than --tip_deg
@@ -110,7 +111,7 @@ from utils.config import (LEVEL03_PRESETS, apply_level03_preset, level02_conveyo
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
-OUTCOMES = ("success", "chassis_collision", "object_fell", "robot_fell", "lost_track", "arm_tracking_fail",
+OUTCOMES = ("success", "physics_failed", "chassis_collision", "object_fell", "robot_fell", "lost_track", "arm_tracking_fail",
             "timeout_dropped", "timeout_knocked_over", "timeout_no_grasp", "other")
 # Thresholds of the env's own terminations (check_termination in
 # envs/b1z1_base.py and envs/b1z1_pickmulti.py).
@@ -145,12 +146,14 @@ DEFAULT_LOST_THRESHOLDS = (0.5, 1.0, 1.5)
 
 # ------------------------------------------------------------- pure helpers
 def classify_outcome(success, hard_failure, timeout, chassis_collision, object_fell, robot_fell,
-                     ever_lifted, tipped, lost_track=False):
+                     ever_lifted, tipped, lost_track=False, physics_failed=False):
     """Outcome of one finished episode. As in the env, hard failures win over timeouts.
 
     lost_track: env.perception ended the episode (no measurement for lostTimeout);
     physical failures seen at the same step take precedence.
     """
+    if physics_failed:
+        return "physics_failed"
     if success:
         return "success"
     if hard_failure or chassis_collision:
@@ -346,7 +349,7 @@ def format_table(summary):
             _cell(fraction(entry, "timeout_dropped")), _cell(fraction(entry, "timeout_knocked_over")),
             _cell(fraction(entry, "timeout_no_grasp")), _cell(fraction(entry, "object_fell")),
             _cell(fraction(entry, "lost_track")), _cell(fraction(entry, "chassis_collision")),
-            _cell(fraction(entry, "robot_fell", "arm_tracking_fail", "other")),
+            _cell(fraction(entry, "robot_fell", "physics_failed", "arm_tracking_fail", "other")),
             _cell(entry["tipped_before_lift_rate"]),
             "{}/{}".format(_cell(entry["closure_rel_speed_median_success_mps"]),
                            _cell(entry["closure_rel_speed_median_failure_mps"]))))
@@ -437,6 +440,7 @@ def describe_task(task):
     if "level02Conveyor" in task:
         return ("Level02 conveyor, {}: world +/-Y, {minSpeed:g}-{maxSpeed:g} m/s, "
                 "width {width:g} m, length {length:g} m, entry inset {entryInset:g} m, "
+                "table gap {tableGap:g} m, side tables {tableSideWidth:g} m wide, open ends, "
                 "surface height {minHeight:g}-{maxHeight:g} m, object yaw +/-{objectYawLimitDeg:g} deg").format(
                     where, **task["level02Conveyor"])
     if "level03Motion" not in task:
@@ -679,6 +683,8 @@ def evaluate(trainer, object_names, plan, args):
                     if getattr(raw, "conveyor_cfg", None) is not None:
                         # Signed episode command, distinct from measured object speed at closure.
                         columns["belt_vy_mps"] = raw.vel_line_forward_y_level02[index]
+                    if hasattr(raw, "physics_failed"):
+                        columns["physics_failed"] = raw.physics_failed[index]
                     if front_camera is not None:
                         steps_live = live_steps[index].clamp_min(1.)
                         columns.update({
@@ -716,7 +722,7 @@ def evaluate(trainer, object_names, plan, args):
                             record["success"], record["hard_failure"], record["timeout"],
                             record["chassis_collision"], record["object_fell"], record["robot_fell"],
                             record["ever_lifted"], record["tipped_before_lift"],
-                            lost_track=bool(record["lost_track"]))
+                            lost_track=bool(record["lost_track"]), physics_failed=record.pop("physics_failed", False))
                         records.append(record)
                 completed |= finished
                 if bool(completed.all()):

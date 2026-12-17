@@ -64,11 +64,17 @@ def apply_tsil_config(cfg, args, is_eval=False):
 def level02_conveyor_config(env_cfg):
     """D1 Level02, including evaluation of checkpoints predating the belt."""
     settings = {"minSpeed": 0.30, "maxSpeed": 0.50, "minHeight": 0.30, "maxHeight": 0.60,
-                "objectYawLimitDeg": 180.0, "width": 0.50, "length": 4.0, "entryInset": 0.50}
+                "objectYawLimitDeg": 180.0, "width": 0.35, "length": 4.0, "entryInset": 0.50,
+                "tableGap": 0.05, "tableSideWidth": 0.10,
+                "maxDepenetrationVelocity": 10.0}
     supplied = env_cfg.get("level02Conveyor", {})
     if not isinstance(supplied, dict) or set(supplied) - set(settings):
         raise ValueError(f"env.level02Conveyor expects a mapping with keys from {sorted(settings)}")
     settings.update(supplied)
+    # Checkpoints of the old bare belt saved its 0.50 m default explicitly.
+    # Migrate that layout on evaluation as well as on training/resume.
+    if supplied.get("width") == 0.50 and not {"tableGap", "tableSideWidth"}.intersection(supplied):
+        settings["width"] = 0.35
     for name, value in settings.items():
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or value <= 0):
@@ -420,6 +426,11 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
         # The bank loader validates the schema, source task, and physical validation.
     if env_cfg.get("robotProfile") == "d1_piper_l" and env_cfg["D1_bench_task_level"] == "Level02":
         env_cfg["level02Conveyor"] = level02_conveyor_config(env_cfg)
+        # Apply before saving the experiment and constructing PhysX. Preserve a
+        # stricter scene-wide limit if one was explicitly set.
+        cap = env_cfg["level02Conveyor"]["maxDepenetrationVelocity"]
+        physx = cfg.setdefault("sim", {}).setdefault("physx", {})
+        physx["max_depenetration_velocity"] = min(physx.get("max_depenetration_velocity", cap), cap)
     apply_tsil_config(cfg, args, is_eval=is_eval)
     return cfg
 

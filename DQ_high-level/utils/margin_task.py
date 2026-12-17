@@ -326,8 +326,12 @@ class InterceptionMarginMixin:
         origin, yaw = query_frame(robot[:, :3], robot[:, 3:7], self.margin_arm_offset)
         learner = self.margin_learner
         if record and learner is not None:
+            episodes = self.margin_episode_id[ids]
+            if hasattr(self, "physics_failed"):
+                # A rolled-back terminal frame is not an observed reach target.
+                episodes = episodes.masked_fill(self.physics_failed[ids], -1)
             learner.observe(state, self.ee_pos[ids], origin, yaw, self.margin_episode_time[ids],
-                            self.margin_episode_id[ids], ee_quat=self.ee_orn[ids])
+                            episodes, ee_quat=self.ee_orn[ids])
         remaining = ((self.max_episode_length - self.progress_buf[ids]).clamp_min(0).float()
                      * self.margin_step_seconds)
         model = self._margin_query_model()

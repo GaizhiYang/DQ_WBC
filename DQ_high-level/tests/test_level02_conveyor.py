@@ -2,18 +2,21 @@
 
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import torch
 
 from test_level03_reset import environment
 from test_sgs_env import SimSubmission, euler_from_quat, quat_from_euler_xyz, source_method
-from utils.config import level02_conveyor_config
+from utils.config import configure_teacher_experiment, get_params, level02_conveyor_config
+from utils.conveyor import BELT_FILTER, TABLE_FILTER, conveyor_table_boxes, set_conveyor_robot_filters
 from utils.margin_task import InterceptionMarginMixin
 
 
 start = source_method("b1z1_pickmulti.py", "B1Z1PickMulti", "_start_conveyor")
 stage = source_method("b1z1_base.py", "B1Z1Base", "_stage_conveyor")
 control = source_method("b1z1_base.py", "B1Z1Base", "floating_table_control")
+guard = source_method("d1_piper_pickmulti.py", "D1PiperPickMulti", "_guard_conveyor_physics")
 
 
 def conveyor(n):
@@ -24,13 +27,22 @@ def conveyor(n):
     env.table_dims = SimpleNamespace(y=cfg["length"])
     env.sim_params = SimpleNamespace(dt=.005)
     env.table_start_pose.p.y = env.cube_start_pose.p.y = 0.
-    env._root_states = torch.zeros(n * 3, 13)
-    env._robot_root_states, env._table_root_states, env._cube_root_states = (
-        env._root_states.view(n, 3, 13).unbind(1))
+    boxes = conveyor_table_boxes(cfg)
+    env.num_actors = 5
+    env._root_states = torch.zeros(n * env.num_actors, 13)
+    roots = env._root_states.view(n, env.num_actors, 13)
+    env._robot_root_states, env._table_root_states, env._cube_root_states = roots[:, :3].unbind(1)
+    env._wall_centers = roots[:, 3:, :3]
+    env._wall_centers[:, :, :2] = torch.tensor([xy for xy, size in boxes])
+    roots[:, 3:, 6] = 1.
+    env._wall_half_extents = torch.tensor([size for xy, size in boxes]) / 2
     env._conveyor_roots = env._table_root_states.clone()
     env._conveyor_faces = torch.tensor([[0., 0., 0., 1.], [1., 0., 0., 0.]])
     env._conveyor_face = 0
-    env._conveyor_ids = torch.arange(n, dtype=torch.int32) * 3 + 1
+    env._robot_actor_ids = torch.arange(n) * env.num_actors
+    env._table_actor_ids = env._robot_actor_ids + 1
+    env._conveyor_ids = torch.cat((env._table_actor_ids, env._robot_actor_ids + 3,
+                                    env._robot_actor_ids + 4)).int()
     env._stage_conveyor = lambda: stage(env)
     env.sim, env.gym = object(), SimSubmission()
     return env
@@ -39,14 +51,102 @@ def conveyor(n):
 class ConveyorTests(unittest.TestCase):
     def test_settings(self):
         self.assertEqual(level02_conveyor_config({}), {
-            "minSpeed": .30, "maxSpeed": .5, "width": .5, "length": 4., "entryInset": .5,
-            "minHeight": .3, "maxHeight": .6, "objectYawLimitDeg": 180.})
+            "minSpeed": .30, "maxSpeed": .5, "width": .35, "length": 4., "entryInset": .5,
+            "tableGap": .05, "tableSideWidth": .1,
+            "minHeight": .3, "maxHeight": .6, "objectYawLimitDeg": 180., "maxDepenetrationVelocity": 10.})
         for invalid in ({"minSpeed": .51}, {"minSpeed": 0}, {"maxSpeed": float("nan")},
                         {"minHeight": .61}, {"minHeight": 0}, {"maxHeight": float("inf")},
                         {"objectYawLimitDeg": 181}, {"objectYawLimitDeg": 0},
+                        {"maxDepenetrationVelocity": float("nan")}, {"maxDepenetrationVelocity": 0},
+                        {"tableGap": -1}, {"tableSideWidth": 0}, {"tableGap": float("inf")},
                         {"width": -1}, {"entryInset": 2}, {"yaw": .1}):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 level02_conveyor_config({"level02Conveyor": invalid})
+
+    def test_new_and_saved_belt_dimensions(self):
+        old = level02_conveyor_config({"level02Conveyor": {"width": .50, "length": 4.}})
+        self.assertEqual(old, level02_conveyor_config({}))
+        self.assertEqual(level02_conveyor_config({"level02Conveyor": {"width": .42}})["width"], .42)
+        wider = level02_conveyor_config({"level02Conveyor": {"width": .50, "tableGap": .08}})
+        self.assertEqual(wider["width"], .50)
+        self.assertAlmostEqual(conveyor_table_boxes(wider)[1][0][0], .38)
+
+    def test_only_two_flush_sides_leave_ends_open_and_follow_partial_resets(self):
+        env = conveyor(4)
+        ids = torch.arange(4)
+        env._reset_actors(ids)
+        env.table_heights[:] = torch.tensor([.3, .4, .5, .6])
+        start(env, ids)
+        centers = env._wall_centers
+        lo, hi = centers - env._wall_half_extents, centers + env._wall_half_extents
+        torch.testing.assert_close(lo[0, :, :2], torch.tensor([
+            [-.325, -2.], [.225, -2.]]))
+        torch.testing.assert_close(hi[0, :, :2], torch.tensor([
+            [-.225, 2.], [.325, 2.]]))
+        self.assertTrue((lo[:, :, 2] <= 0.).all())
+        torch.testing.assert_close(hi[:, :, 2], env.table_heights[:, None].expand(-1, 2))
+        saved = centers.clone()
+        env._reset_actors(ids[::2])
+        start(env, ids[::2])
+        control(env)
+        torch.testing.assert_close(centers[1::2], saved[1::2])
+        torch.testing.assert_close(centers[:, :, 2] + .30, env.table_heights[:, None].expand(-1, 2))
+        torch.testing.assert_close(centers[:, :, :2], saved[:, :, :2])
+        self.assertFalse(env._root_states.view(4, 5, 13)[:, 3:, 7:].any())
+
+    def test_base_and_wheels_only_hit_fixed_table_while_arm_can_touch_both(self):
+        names = ["F_base_link", "FL_thigh", "RR_foot", "piper_base_link", "link6", "gripper_link1"]
+        shapes = [SimpleNamespace(filter=0) for _ in range(7)]
+        spans = [SimpleNamespace(start=0, count=2)] + [
+            SimpleNamespace(start=i, count=1) for i in range(2, 7)]
+        set_conveyor_robot_filters(names, spans, shapes)
+        for i, shape in enumerate(shapes):
+            self.assertEqual(bool(shape.filter & BELT_FILTER), i < 4)
+            self.assertFalse(shape.filter & TABLE_FILTER)
+            self.assertTrue(shape.filter & 1)
+        self.assertTrue(BELT_FILTER & TABLE_FILTER)
+
+    def test_only_d1_conveyor_caps_scene_separation_velocity(self):
+        for profile, level, original, expected in (
+                ("d1_piper_l", "Level02", 50., 10.), ("d1_piper_l", "Level02", 2., 2.),
+                ("d1_piper_l", "Level03", 50., 50.), ("b1z1", "Level02", 50., 50.)):
+            with self.subTest(profile=profile, level=level, original=original):
+                cfg = {"env": {"robotProfile": profile}, "sim": {"physx": {"max_depenetration_velocity": original}}}
+                configure_teacher_experiment(cfg, get_params(["--motion_level", level]))
+                self.assertEqual(cfg["sim"]["physx"]["max_depenetration_velocity"], expected)
+
+    def test_bad_solver_rows_latch_and_upload_with_the_belt(self):
+        env = conveyor(5)
+        env.global_step_counter = 17
+        env._cube_actor_ids = env._robot_actor_ids + 2
+        env.physics_failed = torch.zeros(5, dtype=torch.bool)
+        env._dof_state = torch.zeros(5, 24, 2)
+        env._dof_vel = env._dof_state[..., 1]
+        env._last_dof_vel = env._dof_vel.clone()
+        env._contact_forces = torch.zeros(5, 40, 3)
+        env._physics_frame = (env._root_states.view(5, -1), env._dof_state.view(5, -1), torch.zeros(5, 520))
+        env._before_action = tuple(t.clone() for t in env._physics_frame)
+        env._dof_vel[0, 4] = 2892.  # First tick of the divergent collision replay
+        env._robot_root_states[1, 8] = float("nan")
+        env._physics_frame[2][2, 11] = float("inf")
+        env._contact_forces[3, 4, 1] = float("nan")
+        env._robot_root_states[4, 0] = .3
+        env._dof_state[4, 2, 0] = 1200.  # accumulated position on a continuous wheel
+        env._dof_vel[4, 2] = 55.
+        with patch("builtins.print") as log:
+            guard(env)
+            guard(env)  # duplicate refresh before rewards must preserve the failures
+            log.assert_called_once()
+        self.assertEqual(env.physics_failed.tolist(), [True] * 4 + [False])
+        for frame, before in zip(env._physics_frame, env._before_action):
+            torch.testing.assert_close(frame[:4], before[:4])
+        self.assertTrue(env._contact_forces.isfinite().all())
+        self.assertAlmostEqual(env._robot_root_states[4, 0].item(), .3)
+        self.assertEqual(env._dof_vel[4, 2].item(), 55.)
+        control(env)
+        self.assertEqual(len(env.gym.actor_ids), 1)
+        self.assertEqual(env.gym.robot_ids[0].tolist(), [0, 5, 10, 15])
+        self.assertEqual(sorted(env.gym.actor_ids[0].tolist()), list(range(20)) + [21, 23, 24])
 
     def test_height_and_world_yaw_ranges_only_change_on_the_conveyor(self):
         def span(low, high, shape, device):
@@ -94,7 +194,7 @@ class ConveyorTests(unittest.TestCase):
         torch.testing.assert_close(velocity[:, 1], v)
         self.assertFalse(velocity[:, 0].any() or yaw_rate.any())
 
-    def test_partial_reset_and_ticks_only_drive_the_belt(self):
+    def test_partial_reset_and_ticks_drive_belt_while_sides_stay_fixed(self):
         env = conveyor(4)
         ids = torch.arange(4)
         env._reset_actors(ids)
@@ -108,7 +208,7 @@ class ConveyorTests(unittest.TestCase):
         for tick in range(4):
             env._table_root_states.fill_(7.)  # Disturb the belt before each physics tick.
             control(env)
-            roots = env.gym.root_payloads[-1][env._conveyor_ids.long()]
+            roots = env.gym.root_payloads[-1][env._table_actor_ids]
             torch.testing.assert_close(env.gym.actor_ids[-1], env._conveyor_ids)
             torch.testing.assert_close(roots[:, 8], env.vel_line_forward_y_level02)
             torch.testing.assert_close(roots[:, 1] + .005 * roots[:, 8], torch.zeros(4))

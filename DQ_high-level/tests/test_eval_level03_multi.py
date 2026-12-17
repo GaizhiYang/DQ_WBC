@@ -73,6 +73,7 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(outcome(success=True, timeout=True, ever_lifted=True), "success")
 
     def test_hard_failures_follow_the_env_priority(self):
+        self.assertEqual(outcome(hard_failure=True, physics_failed=True, chassis_collision=True), "physics_failed")
         self.assertEqual(outcome(hard_failure=True, chassis_collision=True, object_fell=True), "chassis_collision")
         self.assertEqual(outcome(chassis_collision=True), "chassis_collision")
         self.assertEqual(outcome(hard_failure=True, object_fell=True, robot_fell=True), "object_fell")
@@ -336,7 +337,8 @@ class CommandLineTests(unittest.TestCase):
             text = self.dry_run("--run_dir", str(run))
             self.assertIn("Task: Level02 conveyor, the run's saved settings", text)
             self.assertIn("world +/-Y, 0.3-0.5 m/s", text)
-            self.assertIn("width 0.5 m, length 4 m, entry inset 0.5 m", text)
+            self.assertIn("width 0.35 m, length 4 m, entry inset 0.5 m", text)
+            self.assertIn("table gap 0.05 m, side tables 0.1 m wide, open ends", text)
             self.assertIn("surface height 0.3-0.6 m, object yaw +/-180 deg", text)
             self.assertIn(str(run / "eval" / "level02_agent_25000_seed2026_"), text)
             self.assertNotIn("Level03", text)

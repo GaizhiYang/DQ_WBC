@@ -231,8 +231,57 @@ class HindsightBufferTests(unittest.TestCase):
         buffer = R.HindsightBuffer(2, window=4, state_dim=STATE_DIM, device="cpu")
         self.assertEqual(buffer.sample(10, 3, torch.arange(2))[2].numel(), 0)
 
+    def test_nonfinite_rows_cannot_be_either_endpoint(self):
+        for goal in ("position", "pose"):
+            with self.subTest(goal=goal):
+                buffer = R.HindsightBuffer(7, 2, STATE_DIM, "cpu", goal=goal)
+                state, ee, origin = torch.zeros(7, STATE_DIM), torch.zeros(7, 3), torch.zeros(7, 3)
+                yaw, time, episode = torch.zeros(7), torch.zeros(7), torch.zeros(7, dtype=torch.long)
+                quat = yaw_quat(yaw)
+                buffer.push(state, ee, origin, yaw, time, episode, quat)
+                state[0, -1] = float("nan")
+                ee[1, 0] = float("inf")
+                origin[2, 1] = -float("inf")
+                yaw[3] = time[4] = quat[5, 1] = float("nan")
+                buffer.push(state, ee, origin, yaw, time, episode, quat)
+                bad = 6 if goal == "pose" else 5
+                self.assertEqual(buffer.episode[1].tolist(), [-1] * bad + [0] * (7 - bad))
+                self.assertEqual(episode.tolist(), [0] * 7)
+                generator = torch.Generator().manual_seed(17)
+                # The old good slot can pair with itself, never with a bad endpoint.
+                *_, steps = buffer.sample(1024, 1, torch.arange(bad), generator)
+                self.assertGreater(steps.numel(), 0)
+                self.assertTrue(bool((steps == 0).all()))
+                buffer.push(state, ee, origin, yaw, time, episode, quat)
+                self.assertEqual(buffer.sample(1024, 1, torch.arange(bad), generator)[2].numel(), 0)
+                samples = buffer.sample(1024, 1, torch.arange(7), generator)
+                self.assertGreater(samples[2].numel(), 0)
+                self.assertTrue(all(torch.isfinite(x).all() for x in samples))
+
 
 class ReachLearnerTests(unittest.TestCase):
+    def test_bad_rows_do_not_poison_training_or_validation(self):
+        learner = R.ReachLearner(R.TimeToReach(STATE_DIM), 4, "cpu", validation_every=2, batch_size=128)
+        state = torch.zeros(4, STATE_DIM)
+        state[:2, 0] = float("nan")  # One invalid row in each split.
+        learner.observe(state, torch.zeros(4, 3), torch.zeros(4, 3), torch.zeros(4),
+                        torch.zeros(4), torch.zeros(4, dtype=torch.long))
+        self.assertTrue(math.isfinite(learner.update(1)["loss"]))
+        self.assertTrue(math.isfinite(learner.validate()["learned_mae"]))
+        self.assertTrue(all(torch.isfinite(x).all() for x in learner.target.state_dict().values()))
+
+    def test_bad_gradient_stops_before_optimizer_or_ema_step(self):
+        learner = R.ReachLearner(R.TimeToReach(STATE_DIM), 4, "cpu", batch_size=16)
+        learner.observe(torch.zeros(4, STATE_DIM), torch.zeros(4, 3), torch.zeros(4, 3),
+                        torch.zeros(4), torch.zeros(4), torch.zeros(4, dtype=torch.long))
+        original_target = copy.deepcopy(learner.target.state_dict())
+        learner.model.head[-1].bias.register_hook(lambda grad: torch.full_like(grad, float("nan")))
+        with self.assertRaisesRegex(RuntimeError, "ReachLearner gradients at update=1.*non-finite"):
+            learner.update(1)
+        self.assertEqual(learner.updates, 0)
+        self.assertFalse(learner.optimizer.state)
+        torch.testing.assert_close(learner.target.state_dict(), original_target)
+
     def test_learns_constant_speed_time_and_beats_the_analytic_estimate(self):
         """A robot moving its EE straight ahead at 0.2 m/s: T(s, g) = |g| / 0.2."""
         torch.manual_seed(4)

@@ -13,7 +13,8 @@ from isaacgym.torch_utils import (quat_apply, quat_rotate_inverse, quat_mul,
 from .b1z1_pickmulti import B1Z1PickMulti
 from modules.esra import validate_esra_layout
 from utils.object_pose import object_pose_in_arm_frame, pose_to_rpy_observation
-from utils.table_collision import read_chassis_boxes, table_chassis_contact
+from utils.table_collision import read_chassis_boxes, table_chassis_contact, conveyor_chassis_contact
+from utils.conveyor import set_conveyor_robot_filters
 from utils.d1_piper_robot import ASSET_PATH, load_d1_piper_spec
 from utils.d1_piper_asset import (read_urdf_body_properties, restore_urdf_body_properties,
                                  validate_mjcf_source)
@@ -120,6 +121,12 @@ class D1PiperPickMulti(B1Z1PickMulti):
     def _load_robot_asset(self, asset_root, asset_file, asset_options):
         validate_mjcf_source(Path(asset_root) / asset_file, ASSET_PATH)
         asset = super()._load_robot_asset(asset_root, asset_file, asset_options)
+        if self.conveyor_cfg is not None:
+            shapes = self.gym.get_asset_rigid_shape_properties(asset)
+            set_conveyor_robot_filters(self.gym.get_asset_rigid_body_names(asset),
+                                       self.gym.get_asset_rigid_body_shape_indices(asset), shapes)
+            self.gym.set_asset_rigid_shape_properties(asset, shapes)
+            self.robot_collision_filter = -1  # retain asset per-shape masks in create_actor
         self.gripper_constraint = configure_gripper_tendon(
             self.gym, asset, self.gripper_control['couplingStiffness'],
             self.gripper_control['couplingDamping'])
@@ -177,6 +184,45 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self.init_ee_goal_cart = self.curr_ee_goal_cart.clone()
         self.torque_limits[:] = self.torque_limits.new_tensor(self.robot_spec.ordered('effort', self.dof_names))
         self._init_arm_control()
+        if self.conveyor_cfg is not None:
+            self.physics_failed = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+            self._failed_ids = self.physics_failed.nonzero().flatten()
+            # Keep one coherent pre-action frame, including the TCP/body views
+            # consumed by the EKF, rewards and arm controller.
+            self._physics_frame = tuple(t.view(self.num_envs, -1) for t in (
+                self._root_states, self._dof_state, self._rigid_body_state))
+            self._before_action = tuple(t.clone() for t in self._physics_frame)
+
+    def _guard_conveyor_physics(self):
+        """Stop a divergent articulation before another controller/solver tick."""
+        roots, dofs, bodies = self._physics_frame
+        # A solver blow-up can pass 1000 rad/s in one tick, several ticks
+        # before NaN. This is far outside even the wheel velocity limits.
+        # Apply the threshold only to velocities, never accumulated angles.
+        peak = torch.maximum(roots.view(self.num_envs, -1, 13)[..., 7:].abs().amax((1, 2)),
+                             self._dof_vel.abs().amax(1))
+        valid = ((peak < 1000.) & torch.isfinite(roots.abs().amax(1))
+                 & torch.isfinite(dofs.abs().amax(1)) & torch.isfinite(bodies.abs().amax(1))
+                 & torch.isfinite(self._contact_forces.abs().amax(dim=(1, 2))))
+        self._failed_ids = ids = (self.physics_failed | ~valid).nonzero().flatten()
+        if not ids.numel():
+            return
+        new = ids[~self.physics_failed[ids]]
+        if new.numel():
+            sample = new[:8]
+            # Only synchronize detailed diagnostics for a newly failed row.
+            fields = {"roots": roots, "dofs": dofs, "bodies": bodies, "contact": self._contact_forces}
+            maxima = {key: tensor[sample].flatten(1).abs().amax(1).tolist()
+                      for key, tensor in fields.items()}
+            print(f"[PhysX] Level02 env_step={self.global_step_counter} failed={new.numel()} "
+                  f"env={sample.tolist()} max_abs_velocity={peak[sample].tolist()} max_abs={maxima}", flush=True)
+            self.physics_failed[new] = True
+        # Keep the failed rows at their last pre-action state until the
+        # trainer resets them. The next belt upload restores PhysX as well.
+        for current, previous in zip(self._physics_frame, self._before_action):
+            current[ids] = previous[ids]
+        self._contact_forces[ids] = 0.
+        self._last_dof_vel[ids] = self._dof_vel[ids]
 
     def _compute_low_level_observations(self):
         q = self._robot_root_states[:, 3:7]
@@ -210,6 +256,9 @@ class D1PiperPickMulti(B1Z1PickMulti):
         result[:, self.finger_ids] = gripper_motor_effort(
             self._dof_pos[:, self.finger_ids], self._dof_vel[:, self.finger_ids],
             width_target, grip['kp'], grip['kd'], grip['effortLimit'])
+        if hasattr(self, '_failed_ids') and self._failed_ids.numel():
+            # Gravity compensation also uses the solver's current Jacobian.
+            result[self._failed_ids] = 0.
         return result
 
     def _init_arm_control(self):
@@ -335,6 +384,9 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self.curr_ee_goal_orn_rpy[ids] = torch.stack(euler_from_quat(quaternion), -1)
 
     def pre_physics_step(self, action_tensor):
+        if hasattr(self, '_physics_frame'):
+            for previous, current in zip(self._before_action, self._physics_frame):
+                previous.copy_(current)
         # Keep the shared translation, aperture, velocity and action-history
         # contract. Replace only Euler-angle accumulation for the new D1 actor.
         position, orientation = super().pre_physics_step(action_tensor)
@@ -351,11 +403,27 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self.gripper_dof_pos[:] = opening * opening.new_tensor(self.robot_spec.gripper_open)
 
     def _reset_actors(self, env_ids):
+        if hasattr(self, 'physics_failed'):
+            self.physics_failed[env_ids] = False
         super()._reset_actors(env_ids)
         # The B1 reset jitters a revolute gripper by 0.5 rad; Piper is prismatic.
         self._dof_pos[env_ids[:, None], self.finger_ids] = self._initial_dof_pos[env_ids[:, None], self.finger_ids]
         self.gripper_dof_pos[env_ids] = self._dof_pos[env_ids[:, None], self.finger_ids]
         self.d1_history.reset(env_ids)
+
+    def _reset_env_tensors(self, env_ids):
+        super()._reset_env_tensors(env_ids)
+        if not hasattr(self, '_failed_ids') or not self._failed_ids.numel():
+            return
+        # Reset integrates the whole scene. A failure on a newly initialized
+        # row must never return the preceding episode's frame as a fresh start.
+        retry = env_ids[self.physics_failed[env_ids]]
+        if retry.numel():
+            self._reset_actors(retry)
+            super()._reset_env_tensors(retry)
+            if self.physics_failed[env_ids].any():
+                bad = env_ids[self.physics_failed[env_ids]]
+                raise FloatingPointError(f"Level02 PhysX failed again on reset env={bad[:8].tolist()}")
 
     def _reset_envs(self, env_ids):
         super()._reset_envs(env_ids)
@@ -504,14 +572,20 @@ class D1PiperPickMulti(B1Z1PickMulti):
         rotations = self._d1_chassis_rotations.unsqueeze(0).expand(self.num_envs, -1, -1).reshape(-1, 4)
         centers = self._rigid_body_pos.index_select(1, ids).reshape(-1, 3) + quat_apply(body_rotation, offsets)
         orientations = quat_mul(body_rotation, rotations)
+        forces = self._contact_forces.index_select(1, ids)
+        if hasattr(self, "_wall_centers"):
+            self.table_chassis_collision |= conveyor_chassis_contact(
+                centers.view(self.num_envs, count, 3), orientations.view(self.num_envs, count, 4),
+                self._d1_chassis_half_extents, self._wall_centers, self._wall_half_extents,
+                forces, self._table_chassis_rest_offset)
+            return
         half_extents = self._d1_chassis_half_extents[None, :, None, :].expand(
             self.num_envs, -1, -1, -1).reshape(-1, 1, 3)
         table_centers = self._table_root_states[:, None, :3].expand(-1, count, -1).reshape(-1, 3)
         table_rotations = self._table_root_states[:, None, 3:7].expand(-1, count, -1).reshape(-1, 4)
-        forces = self._contact_forces.index_select(1, ids).reshape(-1, 3)
         contacts = table_chassis_contact(
             centers, orientations, half_extents, table_centers, table_rotations,
-            self._table_half_extents, forces, self._table_chassis_rest_offset)
+            self._table_half_extents, forces.reshape(-1, 3), self._table_chassis_rest_offset)
         self.table_chassis_collision |= contacts.reshape(self.num_envs, count).any(dim=1)
 
     def _reward_ee_orn(self):
