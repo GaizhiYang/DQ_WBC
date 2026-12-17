@@ -1,5 +1,6 @@
 """D1 conveyor configuration, ordinary resets and physics submissions on CPU."""
 
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -8,9 +9,11 @@ import torch
 
 from test_level03_reset import environment
 from test_sgs_env import SimSubmission, euler_from_quat, quat_from_euler_xyz, source_method
-from utils.config import configure_teacher_experiment, get_params, level02_conveyor_config
-from utils.conveyor import BELT_FILTER, TABLE_FILTER, conveyor_table_boxes, set_conveyor_robot_filters
+from utils.config import configure_teacher_experiment, get_params, level02_conveyor_config, load_cfg
+from utils.conveyor import BELT_FILTER, TABLE_FILTER, conveyor_objects, conveyor_table_boxes, set_conveyor_robot_filters
+from utils.grasp_candidates import load_shape_inputs
 from utils.margin_task import InterceptionMarginMixin
+from utils.pick_success import lifted_grasp_mask
 
 
 start = source_method("b1z1_pickmulti.py", "B1Z1PickMulti", "_start_conveyor")
@@ -52,13 +55,14 @@ class ConveyorTests(unittest.TestCase):
     def test_settings(self):
         self.assertEqual(level02_conveyor_config({}), {
             "minSpeed": .30, "maxSpeed": .5, "width": .30, "length": 4., "entryInset": .5,
-            "tableGap": .05, "tableSideWidth": .05,
+            "tableGap": .05, "tableSideWidth": .05, "tableDrop": .05,
             "minHeight": .3, "maxHeight": .6, "objectYawLimitDeg": 180., "maxDepenetrationVelocity": 10.})
         for invalid in ({"minSpeed": .51}, {"minSpeed": 0}, {"maxSpeed": float("nan")},
                         {"minHeight": .61}, {"minHeight": 0}, {"maxHeight": float("inf")},
                         {"objectYawLimitDeg": 181}, {"objectYawLimitDeg": 0},
                         {"maxDepenetrationVelocity": float("nan")}, {"maxDepenetrationVelocity": 0},
                         {"tableGap": -1}, {"tableSideWidth": 0}, {"tableGap": float("inf")},
+                        {"tableDrop": -.01}, {"tableDrop": .30}, {"tableDrop": float("nan")},
                         {"width": -1}, {"entryInset": 2}, {"yaw": .1}):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 level02_conveyor_config({"level02Conveyor": invalid})
@@ -74,7 +78,7 @@ class ConveyorTests(unittest.TestCase):
         self.assertEqual(wider["width"], .50)
         self.assertAlmostEqual(conveyor_table_boxes(wider)[1][0][0], .355)
 
-    def test_only_two_flush_sides_leave_ends_open_and_follow_partial_resets(self):
+    def test_only_two_lowered_sides_leave_ends_open_and_follow_partial_resets(self):
         env = conveyor(4)
         ids = torch.arange(4)
         env._reset_actors(ids)
@@ -87,15 +91,53 @@ class ConveyorTests(unittest.TestCase):
         torch.testing.assert_close(hi[0, :, :2], torch.tensor([
             [-.20, 2.], [.25, 2.]]))
         self.assertTrue((lo[:, :, 2] <= 0.).all())
-        torch.testing.assert_close(hi[:, :, 2], env.table_heights[:, None].expand(-1, 2))
+        torch.testing.assert_close(hi[:, :, 2], env.table_heights[:, None].expand(-1, 2) - .05)
         saved = centers.clone()
         env._reset_actors(ids[::2])
         start(env, ids[::2])
         control(env)
         torch.testing.assert_close(centers[1::2], saved[1::2])
-        torch.testing.assert_close(centers[:, :, 2] + .30, env.table_heights[:, None].expand(-1, 2))
+        top = centers[:, :, 2] + env._wall_half_extents[:, 2]
+        torch.testing.assert_close(top, env.table_heights[:, None].expand(-1, 2) - .05)
         torch.testing.assert_close(centers[:, :, :2], saved[:, :, :2])
         self.assertFalse(env._root_states.view(4, 5, 13)[:, 3:, 7:].any())
+
+    def test_drill_pose_matches_collision_mesh_and_local_grasps(self):
+        root = Path(__file__).resolve().parents[1]
+        asset = load_cfg(root / "data/cfg/DQ_teacher_d1_piper_shapes.yaml")["env"]["asset"]
+        original = asset["asset_multi"]
+        objects = conveyor_objects(original)
+        self.assertEqual(list(objects), list(original))
+        for name in original:
+            if name != "power_drill":
+                self.assertEqual(objects[name], original[name])
+        # Keep the default asset pose for other levels, even when switching
+        # tasks with an existing run's YAML.
+        self.assertEqual(original["power_drill"]["height"], .094)
+        self.assertEqual(original["power_drill"]["orientation"], [0., 0., 0., 1.])
+        drill = objects["power_drill"]
+        mesh = root / asset["assetRoot"] / asset["assetFileObj"] / "power_drill/collision.obj"
+        with mesh.open() as stream:
+            max_y = max(float(line.split()[2]) for line in stream if line.startswith("v "))
+        self.assertAlmostEqual(drill["height"], max_y)
+        _, grasps = load_shape_inputs(root / asset["shapeBank"], ["power_drill"], 1)
+        self.assertTrue((drill["height"] - grasps[0, :, 1, 3] > 0).all())
+
+    def test_sideways_drill_uses_belt_for_spawn_and_lift_after_yaw(self):
+        env = conveyor(4)
+        drill = conveyor_objects({"power_drill": {}})["power_drill"]
+        env.init_height.fill_(drill["height"])
+        env.init_quat[:] = torch.tensor(drill["orientation"])
+        ids = torch.arange(4)
+        env._reset_actors(ids)
+        start(env, ids)
+        x, y, z, w = env._cube_root_states[:, 3:7].unbind(-1)
+        torch.testing.assert_close(2 * (x * w + y * z), -torch.ones_like(x))
+        torch.testing.assert_close(env._cube_root_states[:, 2], env.table_heights + .027043 + .005)
+        heights = env.table_heights + .027043 + torch.tensor([0., .15, .199, .201])
+        lifted = lifted_grasp_mask(heights, env.table_heights, env.init_height, torch.zeros(4),
+                                   -torch.ones(4), .20)
+        self.assertEqual(lifted.tolist(), [False, False, False, True])
 
     def test_base_and_wheels_only_hit_fixed_table_while_arm_can_touch_both(self):
         names = ["F_base_link", "FL_thigh", "RR_foot", "piper_base_link", "link6", "gripper_link1"]

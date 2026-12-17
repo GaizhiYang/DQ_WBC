@@ -11,6 +11,7 @@ sugar_box (default) or on several objects.
 Defaults: 8192 environments, Level03, 120000 steps, seed 44, CUDA 0, headless.
   --motion_level Level02   straight conveyor, constant +/-Y, 0.30-0.50 m/s per episode
                           0.30 x 4 m belt, 0.05 m gaps and 0.05 m fixed side tables, open ends
+                          Side tables sit 0.05 m below the belt. The power drill starts on its side.
                           Chassis contact with a side table does not end the episode.
 
 Objects: the D1 YAML lists 30, each with 30 Contact-GraspNet grasp candidates.

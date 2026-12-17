@@ -65,7 +65,7 @@ def level02_conveyor_config(env_cfg):
     """D1 Level02, including evaluation of checkpoints predating the belt."""
     settings = {"minSpeed": 0.30, "maxSpeed": 0.50, "minHeight": 0.30, "maxHeight": 0.60,
                 "objectYawLimitDeg": 180.0, "width": 0.30, "length": 4.0, "entryInset": 0.50,
-                "tableGap": 0.05, "tableSideWidth": 0.05,
+                "tableGap": 0.05, "tableSideWidth": 0.05, "tableDrop": 0.05,
                 "maxDepenetrationVelocity": 10.0}
     supplied = env_cfg.get("level02Conveyor", {})
     if not isinstance(supplied, dict) or set(supplied) - set(settings):
@@ -79,9 +79,12 @@ def level02_conveyor_config(env_cfg):
         supplied = {k: v for k, v in supplied.items() if k not in ("width", "tableSideWidth")}
     settings.update(supplied)
     for name, value in settings.items():
-        if (isinstance(value, bool) or not isinstance(value, (int, float))
-                or not math.isfinite(value) or value <= 0):
-            raise ValueError(f"env.level02Conveyor.{name} must be finite and positive")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"env.level02Conveyor.{name} must be a finite number")
+        if name != "tableDrop" and value <= 0:
+            raise ValueError(f"env.level02Conveyor.{name} must be positive")
+    if not 0 <= settings["tableDrop"] < settings["minHeight"]:
+        raise ValueError("env.level02Conveyor.tableDrop must be non-negative and smaller than minHeight")
     if settings["minSpeed"] > settings["maxSpeed"]:
         raise ValueError("env.level02Conveyor.minSpeed cannot exceed maxSpeed")
     if settings["minHeight"] > settings["maxHeight"]:

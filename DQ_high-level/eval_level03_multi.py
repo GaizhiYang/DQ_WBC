@@ -441,6 +441,7 @@ def describe_task(task):
         return ("Level02 conveyor, {}: world +/-Y, {minSpeed:g}-{maxSpeed:g} m/s, "
                 "width {width:g} m, length {length:g} m, entry inset {entryInset:g} m, "
                 "table gap {tableGap:g} m, side tables {tableSideWidth:g} m wide, open ends, "
+                "side tops {tableDrop:g} m below the belt, power_drill on its side, "
                 "surface height {minHeight:g}-{maxHeight:g} m, object yaw +/-{objectYawLimitDeg:g} deg").format(
                     where, **task["level02Conveyor"])
     if "level03Motion" not in task:

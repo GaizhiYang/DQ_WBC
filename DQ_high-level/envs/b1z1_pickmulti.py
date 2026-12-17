@@ -11,7 +11,7 @@ from tqdm import tqdm
 from .b1z1_base import B1Z1Base, reindex_all, reindex_feet, LIN_VEL_X_CLIP, ANG_VEL_YAW_CLIP, torch_rand_int
 from utils.low_level_model import ActorCritic
 from utils.config import load_cfg, get_params, copy_cfg, validate_reward_options
-from utils.conveyor import BELT_FILTER, TABLE_FILTER, conveyor_table_boxes
+from utils.conveyor import BELT_FILTER, TABLE_FILTER, conveyor_objects, conveyor_table_boxes
 from utils.grasp_candidates import load_shape_inputs
 from utils.pick_success import (lifted_grasp_mask, advance_pick_hold, RollingEpisodeSuccess,
                                 success_window_size, format_success_summary)
@@ -537,7 +537,9 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
 
         
     def _extra_env_settings(self):
-        self.multi_obj = self.cfg["env"]["asset"]["asset_multi"]  #the cfg here refer to the b1z1_pickmulti.yaml
+        self.multi_obj = self.cfg["env"]["asset"]["asset_multi"]
+        if self.conveyor_cfg is not None:
+            self.multi_obj = conveyor_objects(self.multi_obj)
         self.obj_list = list(self.multi_obj.keys())
         self.obj_height = [self.multi_obj[obj]["height"] for obj in self.obj_list]
         self.obj_orn = [self.multi_obj[obj]["orientation"] for obj in self.obj_list]
@@ -693,7 +695,8 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         obj_height = self.obj_height[obj_idx]
 
         table_pos = [0.0, 0.0 if self.conveyor_cfg is not None else 2.0, self.table_dims.z / 2]
-        self.table_heights[i] = table_pos[-1] + self.table_dims.z / 2
+        surface = table_pos[-1] + self.table_dims.z / 2
+        self.table_heights[i] = surface
 
         table_start_pose = gymapi.Transform()
         table_start_pose.p = gymapi.Vec3(*table_pos)
@@ -712,15 +715,18 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self.cube_start_pose = gymapi.Transform()
         self.cube_start_pose.p.x = table_start_pose.p.x 
         self.cube_start_pose.p.y = table_start_pose.p.y 
-        self.cube_start_pose.p.z = self.table_heights[i] + obj_height  
+        self.cube_start_pose.p.z = surface + obj_height
+        if self.conveyor_cfg is not None and self.obj_list[obj_idx] == "power_drill":
+            self.cube_start_pose.r = gymapi.Quat(*self.obj_orn[obj_idx])
 
         self.cube_handle = self.gym.create_actor(self.env_ptr, obj_asset, self.cube_start_pose, "cube", col_group, col_filter, 2)
 
         if self.conveyor_cfg is not None:
             # Keep the original robot, belt, object actor and body order.
+            top = surface - self.conveyor_cfg["tableDrop"]
             for j, ((dx, dy), size) in enumerate(self._wall_boxes):
                 pose = gymapi.Transform()
-                pose.p = gymapi.Vec3(table_pos[0] + dx, table_pos[1] + dy, size[2] / 2)
+                pose.p = gymapi.Vec3(table_pos[0] + dx, table_pos[1] + dy, top - size[2] / 2)
                 side = self.gym.create_actor(self.env_ptr, self._side_asset, pose,
                                              f"side_table_{j}", col_group, TABLE_FILTER, 1)
                 self.gym.set_rigid_body_color(self.env_ptr, side, 0, gymapi.MESH_VISUAL, gymapi.Vec3(.56, .60, .63))
@@ -992,7 +998,8 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self._conveyor_roots[env_ids, 8] = vy
         # The fixed sides never flip or translate with the belt. Sink the
         # unused height below the ground plane, keeping the exposed sides solid.
-        self._wall_centers[env_ids, :, 2] = self.table_heights[env_ids, None] - self._wall_half_extents[:, 2]
+        side_top = self.table_heights[env_ids, None] - self.conveyor_cfg["tableDrop"]
+        self._wall_centers[env_ids, :, 2] = side_top - self._wall_half_extents[:, 2]
 
     def _start_rolling_carrier(self, env_ids):
         """Level03 rollingStart: the carrier already cruises at reset and the object moves with it.

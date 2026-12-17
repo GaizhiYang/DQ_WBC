@@ -339,6 +339,7 @@ class CommandLineTests(unittest.TestCase):
             self.assertIn("world +/-Y, 0.3-0.5 m/s", text)
             self.assertIn("width 0.3 m, length 4 m, entry inset 0.5 m", text)
             self.assertIn("table gap 0.05 m, side tables 0.05 m wide, open ends", text)
+            self.assertIn("side tops 0.05 m below the belt, power_drill on its side", text)
             self.assertIn("surface height 0.3-0.6 m, object yaw +/-180 deg", text)
             self.assertIn(str(run / "eval" / "level02_agent_25000_seed2026_"), text)
             self.assertNotIn("Level03", text)
