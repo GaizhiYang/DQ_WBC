@@ -3,7 +3,8 @@ __pycache__/
 
 # Training outputs and checkpoints
 /DQ_high-level/DQ_stu/
-/DQ_high-level/DQ_teacher/
+/DQ_high-level/DQ_teacher/*
+!/DQ_high-level/DQ_teacher/esra_itg_pos_level02_shapes45_s44_2/
 /DQ_high-level/wandb
 /DQ_high-level/outputs/
 
