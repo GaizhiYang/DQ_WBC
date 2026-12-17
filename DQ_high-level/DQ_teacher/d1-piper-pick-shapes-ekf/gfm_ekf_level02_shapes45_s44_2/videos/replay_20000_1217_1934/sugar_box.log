@@ -1,0 +1,71 @@
+Checkpoint: /root/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-shapes-ekf/gfm_ekf_level02_shapes45_s44_2/checkpoints/agent_20000.pt
+Saved config: /root/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-shapes-ekf/gfm_ekf_level02_shapes45_s44_2/DQ_teacher_d1_piper_shapes.yaml
+Task: saved task level and start configuration
+Object: sugar_box
+Output: /root/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-shapes-ekf/gfm_ekf_level02_shapes45_s44_2/videos/replay_20000_1217_1934/sugar_box
+Importing module 'gym_38' (/root/DQ_WBC/third_party/isaacgym/python/isaacgym/_bindings/linux-x86_64/gym_38.so)
+Setting GYM_USD_PLUG_INFO_PATH to /root/DQ_WBC/third_party/isaacgym/python/isaacgym/_bindings/linux-x86_64/usd/plugInfo.json
+PyTorch version 2.4.1+cu121
+Device count 1
+/root/DQ_WBC/third_party/isaacgym/python/isaacgym/_bindings/src/gymtorch
+Using /root/.cache/torch_extensions/py38_cu121 as PyTorch extensions root...
+Emitting ninja build file /root/.cache/torch_extensions/py38_cu121/gymtorch/build.ninja...
+Building extension module gymtorch...
+Allowing ninja to set a default number of workers... (overridable by setting the environment variable MAX_JOBS=N)
+ninja: no work to do.
+Loading extension module gymtorch...
+Gym has been unmaintained since 2022 and does not support NumPy 2.0 amongst other critical functionality.
+Please upgrade to Gymnasium, the maintained drop-in replacement of Gym, or contact the authors of your software and request that they upgrade.
+Users of this version of Gym should be able to simply replace 'import gym' with 'import gymnasium as gym' in the vast majority of cases.
+See the migration guide at https://gymnasium.farama.org/introduction/migration_guide/ for additional information.
+[38;20m[skrl:INFO] Seed: 46[0m
+Not connected to PVD
++++ Using GPU PhysX
+Physics Engine: PhysX
+Physics Device: cuda:0
+GPU Pipeline: enabled
+Using VHACD cache directory '/root/.isaacgym/vhacd'
+Found existing convex decomposition for mesh 'data/asset/obj_set/sugar_box/collision.obj'
+Cylinder is not natively supported, tesellated mesh will be used
+Cylinder is not natively supported, tesellated mesh will be used
+Cylinder is not natively supported, tesellated mesh will be used
+Cylinder is not natively supported, tesellated mesh will be used
+/opt/conda/envs/dqwbc/lib/python3.8/site-packages/gym/spaces/box.py:127: UserWarning: [33mWARN: Box bound precision lowered by casting to float32[0m
+  logger.warn(f"Box bound precision lowered by casting to {self.dtype}")
+/opt/conda/envs/dqwbc/lib/python3.8/site-packages/torch/optim/lr_scheduler.py:60: UserWarning: The verbose parameter is deprecated. Please use get_last_lr() to access the learning rate.
+  warnings.warn(
+/root/DQ_WBC/third_party/skrl/skrl/agents/torch/base.py:429: FutureWarning: You are using `torch.load` with `weights_only=False` (the current default value), which uses the default pickle module implicitly. It is possible to construct malicious pickle data which will execute arbitrary code during unpickling (See https://github.com/pytorch/pytorch/blob/main/SECURITY.md#untrusted-models for more details). In a future release, the default value for `weights_only` will be flipped to `True`. This limits the functions that could be executed during unpickling. Arbitrary objects will no longer be allowed to be loaded via this mode unless they are explicitly allowlisted by the user via `torch.serialization.add_safe_globals`. We recommend you start setting `weights_only=True` for any use case where you don't have full control of the loaded file. Please open an issue on GitHub for any issues related to this experimental feature.
+  modules = torch.load(path, map_location=self.device)
+[38;20m[skrl:INFO] Seed: 46[0m
+Training script: /root/DQ_WBC/DQ_high-level/train_multistate_DQ_teacher.py
+Using config file: /root/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-shapes-ekf/gfm_ekf_level02_shapes45_s44_2/DQ_teacher_d1_piper_shapes.yaml
+Teacher history frames: actor 4, critic 4
+Teacher future pose observations: {'enabled': True, 'gfmFuturePoses': True, 'horizons': [0.3, 0.6, 0.9], 'history': 5, 'qScale': 10.0, 'rScale': 0.0001}
+Teacher velocity observations: disabled
+Teacher perception: ground-truth object pose at every step
+Teacher critic episode-progress input: enabled
+Teacher critic reward-state input: disabled
+Teacher reward options: {'commandRewardSchedule': 'step', 'commandRewardRampFraction': 0.2, 'approachShaping': 'record', 'shapingGamma': 0.99}
+Using 1 object asset(s): sugar_box
+Teacher action scaling: normalized
+Teacher EE-goal increment limits per step: {'eeDeltaPositionLimit': 0.02, 'eeDeltaRotationLimit': 0.06}
+env_num is 1
+B1Z1PickMulti is called
+[Level02] Straight conveyor along +/-Y, (0.3, 0.5) m/s
+[ DQ_Bench ] Task_Level : Level02 !
+camera mode is full
+graphics_device is 0
+Environment source: /root/DQ_WBC/DQ_high-level/envs/b1z1_base.py
+Ground terrain: plane
+############## len(self.obj_list) is 1 ################
+rigid_body count is  38
+Actor MLP input: 101 x 4 + 128 static + 0 ESRA = 532
+Critic MLP input: 102 x 4 + 128 static = 536
+Loading checkpoint:  /root/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-shapes-ekf/gfm_ekf_level02_shapes45_s44_2/checkpoints/agent_20000.pt
+{'success_rate': {'SuccessWindow / completed': 1, 'SuccessWindow / successes': 0, 'SuccessRate / sugar_box': 0.0}, 'window_size': 1000, 'scope': 'ordinary_reset'}
+Episode 1/1: FAILED (8.64s) -> /root/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-shapes-ekf/gfm_ekf_level02_shapes45_s44_2/videos/replay_20000_1217_1934/sugar_box/episode_001.mp4
+Saved 1 episodes, hold success 0/1: /root/DQ_WBC/DQ_high-level/DQ_teacher/d1-piper-pick-shapes-ekf/gfm_ekf_level02_shapes45_s44_2/videos/replay_20000_1217_1934/sugar_box
+/root/DQ_WBC/DQ_high-level/envs/b1z1_pickmulti.py:1280: UserWarning: torch.range is deprecated and will be removed in a future release because its behavior is inconsistent with Python's range builtin. Instead, use torch.arange, which produces values in [start, end).
+  changed_env_ids = torch.range(0, self.num_envs-1, dtype=int, device=self.device)[obj_move_prob < self.obj_move_prob] # This is a tensor with the length of env_nums
+[38;20m[skrl:INFO] Closing environment[0m
+[38;20m[skrl:INFO] Environment closed[0m
