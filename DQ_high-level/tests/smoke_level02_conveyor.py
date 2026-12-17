@@ -28,13 +28,16 @@ def main():
         cube = env._cube_root_states
         ids = torch.arange(env.num_envs, device=env.device)
 
+        def submit(actors):
+            env._stage_conveyor()
+            actors = torch.cat((env._conveyor_ids, actors.int()))
+            env.gym.set_actor_root_state_tensor_indexed(
+                env.sim, gymtorch.unwrap_tensor(env._root_states), gymtorch.unwrap_tensor(actors), len(actors))
+
         def simulate(seconds):
             # Submit cargo only on the first tick. Bypass episode termination
             # so the object can fall past the edge without an automatic reset.
-            env._stage_conveyor()
-            actors = torch.cat((env._conveyor_ids, env._cube_actor_ids.int()))
-            env.gym.set_actor_root_state_tensor_indexed(
-                env.sim, gymtorch.unwrap_tensor(env._root_states), gymtorch.unwrap_tensor(actors), len(actors))
+            submit(env._cube_actor_ids)
             for tick in range(round(seconds / env.sim_params.dt)):
                 if tick:
                     env.floating_table_control()
@@ -68,7 +71,35 @@ def main():
             simulate(1.6)
             assert (direction * cube[:, 1] > edge).all(), 'cargo blocked at an end'
             assert (cube[:, 2] < env.table_heights - .10).all(), 'cargo failed to fall'
-            print('Level02 passed: both sides supported the cube and both exits released it.')
+
+            # Approach both side tables facing inward. Keep the object clear
+            # of the belt to isolate the robot's contacts during the test.
+            env.reset_idx(ids)
+            robot = env._robot_root_states
+            outer_x = env._wall_centers[:, 1, 0] + env._wall_half_extents[1, 0]
+            robot[:, 0] = direction * (outer_x + .395)
+            robot[:, 1] = 0.
+            robot[:, 2] = .45
+            robot[:, 3:] = 0.
+            robot[:, 5] = direction > 0
+            robot[:, 6] = direction < 0
+            robot[:, 7] = -.65 * direction
+            cube[:, 2] += 1.
+            submit(torch.cat((env._robot_actor_ids, env._cube_actor_ids)))
+            touched = torch.zeros_like(env.table_chassis_collision)
+            for tick in range(18):
+                if tick:
+                    env.floating_table_control()
+                env.gym.simulate(env.sim)
+                env._refresh_sim_tensors()
+                env.update_roboinfo()
+                env.check_termination()
+                force = env._contact_forces[:, env._d1_chassis_body_ids].norm(dim=-1)
+                touched |= (force > .01).any(dim=1) & env.table_chassis_collision
+                assert not env.reset_buf.any(), 'side-table contact ended the episode'
+                assert not env._contact_forces[:, env.table_idx].any(), 'chassis hit the moving belt'
+            assert touched.all(), 'expected physical chassis contact on both sides'
+            print('Level02 passed: both sides support cargo and allow chassis contact, both exits release cargo.')
         finally:
             env.gym.destroy_sim(env.sim)
 

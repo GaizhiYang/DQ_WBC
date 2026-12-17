@@ -51,8 +51,8 @@ def conveyor(n):
 class ConveyorTests(unittest.TestCase):
     def test_settings(self):
         self.assertEqual(level02_conveyor_config({}), {
-            "minSpeed": .30, "maxSpeed": .5, "width": .35, "length": 4., "entryInset": .5,
-            "tableGap": .05, "tableSideWidth": .1,
+            "minSpeed": .30, "maxSpeed": .5, "width": .30, "length": 4., "entryInset": .5,
+            "tableGap": .05, "tableSideWidth": .05,
             "minHeight": .3, "maxHeight": .6, "objectYawLimitDeg": 180., "maxDepenetrationVelocity": 10.})
         for invalid in ({"minSpeed": .51}, {"minSpeed": 0}, {"maxSpeed": float("nan")},
                         {"minHeight": .61}, {"minHeight": 0}, {"maxHeight": float("inf")},
@@ -66,10 +66,13 @@ class ConveyorTests(unittest.TestCase):
     def test_new_and_saved_belt_dimensions(self):
         old = level02_conveyor_config({"level02Conveyor": {"width": .50, "length": 4.}})
         self.assertEqual(old, level02_conveyor_config({}))
+        sided = {"width": .35, "tableGap": .05, "tableSideWidth": .10}
+        self.assertEqual(level02_conveyor_config({"level02Conveyor": sided}), level02_conveyor_config({}))
+        self.assertEqual(sided["width"], .35)
         self.assertEqual(level02_conveyor_config({"level02Conveyor": {"width": .42}})["width"], .42)
         wider = level02_conveyor_config({"level02Conveyor": {"width": .50, "tableGap": .08}})
         self.assertEqual(wider["width"], .50)
-        self.assertAlmostEqual(conveyor_table_boxes(wider)[1][0][0], .38)
+        self.assertAlmostEqual(conveyor_table_boxes(wider)[1][0][0], .355)
 
     def test_only_two_flush_sides_leave_ends_open_and_follow_partial_resets(self):
         env = conveyor(4)
@@ -80,9 +83,9 @@ class ConveyorTests(unittest.TestCase):
         centers = env._wall_centers
         lo, hi = centers - env._wall_half_extents, centers + env._wall_half_extents
         torch.testing.assert_close(lo[0, :, :2], torch.tensor([
-            [-.325, -2.], [.225, -2.]]))
+            [-.25, -2.], [.20, -2.]]))
         torch.testing.assert_close(hi[0, :, :2], torch.tensor([
-            [-.225, 2.], [.325, 2.]]))
+            [-.20, 2.], [.25, 2.]]))
         self.assertTrue((lo[:, :, 2] <= 0.).all())
         torch.testing.assert_close(hi[:, :, 2], env.table_heights[:, None].expand(-1, 2))
         saved = centers.clone()

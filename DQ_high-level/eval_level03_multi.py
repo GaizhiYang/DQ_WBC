@@ -28,7 +28,7 @@ starts and table motions, up to GPU physics nondeterminism.
 
 Per episode (episodes.csv):
   outcome   success, or the failure cause:
-              chassis_collision     the chassis touched the table (terminates; revokes success)
+              chassis_collision     terminal table contact (D1 Level02 records contact only)
               object_fell           object below the table top: it fell or was swept off
               robot_fell            base roll or pitch above 0.8 rad, or base below 0.1 m
               lost_track            env.perception runs only: no measurement for lostTimeout s
@@ -535,6 +535,7 @@ def evaluate(trainer, object_names, plan, args):
     slots = ids // num_objects
     cos_tip = math.cos(math.radians(args.tip_deg))
     collision_flag = getattr(raw, "table_chassis_collision", None)
+    is_conveyor = getattr(raw, "conveyor_cfg", None) is not None
     tracker = getattr(raw, "perception", None)
     if tracker is not None:
         # A run trained with env.perception: its own cameras, masks and loss rule.
@@ -680,7 +681,7 @@ def evaluate(trainer, object_names, plan, args):
                         "hard_failure": raw._terminate_buf[index].bool(),
                         "timeout": raw.timeout_buf[index].bool(),
                         "chassis_collision": chassis, "object_fell": object_fell, "robot_fell": robot_fell}
-                    if getattr(raw, "conveyor_cfg", None) is not None:
+                    if is_conveyor:
                         # Signed episode command, distinct from measured object speed at closure.
                         columns["belt_vy_mps"] = raw.vel_line_forward_y_level02[index]
                     if hasattr(raw, "physics_failed"):
@@ -718,9 +719,12 @@ def evaluate(trainer, object_names, plan, args):
                                 record["vis_wrist_fraction"] = None
                         record["base_path_ratio"] = (record["base_path_m"] / record["base_net_m"]
                                                      if record["base_net_m"] >= MIN_NET_DISPLACEMENT else None)
+                        # Keep the physical contact in episodes.csv even when
+                        # it cannot be the cause of a Level02 termination.
+                        terminal_collision = record["chassis_collision"] and not is_conveyor
                         record["outcome"] = classify_outcome(
                             record["success"], record["hard_failure"], record["timeout"],
-                            record["chassis_collision"], record["object_fell"], record["robot_fell"],
+                            terminal_collision, record["object_fell"], record["robot_fell"],
                             record["ever_lifted"], record["tipped_before_lift"],
                             lost_track=bool(record["lost_track"]), physics_failed=record.pop("physics_failed", False))
                         records.append(record)

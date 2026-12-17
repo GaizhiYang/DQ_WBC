@@ -1345,7 +1345,9 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
             self.pick_success_recorded[self.physics_failed] = False
             self.lifted_object[self.physics_failed] = False
             self.lifted_now[self.physics_failed] = False
-        if hasattr(self, "table_chassis_collision"):
+        # D1 Level02 records side-table contact for diagnostics. The chassis
+        # may rest against either fixed side throughout a successful grasp.
+        if hasattr(self, "table_chassis_collision") and getattr(self, "conveyor_cfg", None) is None:
             self._terminate_buf[:] |= self.table_chassis_collision
             # episode_success aliases this tensor; a collision cannot be counted
             # as success even if a previous callback already latched completion.

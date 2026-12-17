@@ -64,17 +64,20 @@ def apply_tsil_config(cfg, args, is_eval=False):
 def level02_conveyor_config(env_cfg):
     """D1 Level02, including evaluation of checkpoints predating the belt."""
     settings = {"minSpeed": 0.30, "maxSpeed": 0.50, "minHeight": 0.30, "maxHeight": 0.60,
-                "objectYawLimitDeg": 180.0, "width": 0.35, "length": 4.0, "entryInset": 0.50,
-                "tableGap": 0.05, "tableSideWidth": 0.10,
+                "objectYawLimitDeg": 180.0, "width": 0.30, "length": 4.0, "entryInset": 0.50,
+                "tableGap": 0.05, "tableSideWidth": 0.05,
                 "maxDepenetrationVelocity": 10.0}
     supplied = env_cfg.get("level02Conveyor", {})
     if not isinstance(supplied, dict) or set(supplied) - set(settings):
         raise ValueError(f"env.level02Conveyor expects a mapping with keys from {sorted(settings)}")
+    # Saved runs explicitly include the old bare belt or the first side-table
+    # layout. Use the current dimensions for these defaults on resume and eval.
+    bare = supplied.get("width") == 0.50 and not {"tableGap", "tableSideWidth"}.intersection(supplied)
+    old_sides = (supplied.get("width"), supplied.get("tableGap"), supplied.get("tableSideWidth")) == (
+        0.35, 0.05, 0.10)
+    if bare or old_sides:
+        supplied = {k: v for k, v in supplied.items() if k not in ("width", "tableSideWidth")}
     settings.update(supplied)
-    # Checkpoints of the old bare belt saved its 0.50 m default explicitly.
-    # Migrate that layout on evaluation as well as on training/resume.
-    if supplied.get("width") == 0.50 and not {"tableGap", "tableSideWidth"}.intersection(supplied):
-        settings["width"] = 0.35
     for name, value in settings.items():
         if (isinstance(value, bool) or not isinstance(value, (int, float))
                 or not math.isfinite(value) or value <= 0):

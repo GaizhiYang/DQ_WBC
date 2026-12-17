@@ -50,9 +50,9 @@ def conveyor_reference(centers, orientations, half, walls, wall_half, forces, re
 
 class ConveyorCollisionTests(unittest.TestCase):
     def walls(self, n):
-        centers = torch.tensor([[-.275, 0., 0.], [.275, 0., 0.]]).repeat(n, 1, 1)
+        centers = torch.tensor([[-.225, 0., 0.], [.225, 0., 0.]]).repeat(n, 1, 1)
         centers[..., 2] = torch.linspace(.0, .3, n)[:, None]
-        half = torch.tensor([[.05, 2., .3], [.05, 2., .3]])
+        half = torch.tensor([[.025, 2., .3], [.025, 2., .3]])
         return centers, half
 
     def test_random_poses_match_all_16_pairs(self):
@@ -82,7 +82,7 @@ class ConveyorCollisionTests(unittest.TestCase):
         env._rigid_body_pos[..., 0] = -2.
         front = env.body_names_to_idx["F_face_link"]
         env._rigid_body_pos[:, front] = torch.tensor([
-            [-.326, 0., .15], [-.34, 0., .15], [0., 0., .15], [0., 2.1, .15]])
+            [-.251, 0., .15], [-.265, 0., .15], [0., 0., .15], [0., 2.1, .15]])
         env._table_root_states[:, :3] = torch.tensor([0., 0., .15])
         env._update_table_chassis_collision()
         self.assertEqual(env.table_chassis_collision.tolist(), [True, False, False, False])

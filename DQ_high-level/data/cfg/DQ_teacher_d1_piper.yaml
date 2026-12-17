@@ -47,10 +47,10 @@ env:
     minHeight: 0.30  # top surface above ground (m)
     maxHeight: 0.60
     objectYawLimitDeg: 180.0  # uniform +/- offset about world Z from the asset pose
-    width: 0.35     # moving belt, m along X
+    width: 0.30     # moving belt, m along X
     length: 4.0     # m along Y
     tableGap: 0.05  # clearance along each long edge
-    tableSideWidth: 0.10  # floor-to-surface tables along X edges only, open at both Y ends
+    tableSideWidth: 0.05  # solid sides with non-terminal chassis contact, open at both Y ends
     entryInset: 0.50  # object starts this far from the upstream edge
     # Limit separation impulses for penetrating contacts in the Level02 scene.
     maxDepenetrationVelocity: 10.0  # m/s
