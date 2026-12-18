@@ -1,0 +1,173 @@
+<div id="w2-replay">
+<style>
+#w2-replay{display:grid;gap:12px;min-width:0}
+#w2-replay .tracks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px}
+#w2-replay .tracks>div{min-width:0}
+#w2-replay .chart{width:100%;display:block;height:245px}
+#w2-replay .bottom{height:145px;width:100%;display:block}
+#w2-replay .p1{color:var(--viz-series-1)}
+#w2-replay .p2{color:var(--viz-series-2)}
+#w2-replay .sample{min-width:0;flex:1 1 220px}
+#w2-replay .sample select{max-width:100%;width:100%}
+#w2-replay .time{flex:1 1 160px}
+#w2-replay .number{font-variant-numeric:tabular-nums}
+</style>
+<h3>30k 同起点回放</h3>
+<div class="viz-row">
+<label class="form-label sample" id="w2-objects" hidden>物体<select id="w2-type" class="form-select"></select></label>
+<label class="form-label sample">回合<select id="w2-index" class="form-select"></select></label>
+</div>
+<div class="viz-row text-small"><span>● 末端</span><span>◆ 物体</span><span>浅色为后续轨迹</span><span>两方向统一向右</span><span class="number" id="w2-v"></span></div>
+<div class="tracks">
+<div><div class="viz-row"><b class="p1">GFM  ┄</b><span id="w2-G" class="text-small number"></span></div><canvas role="img" aria-label="GFM 俯视轨迹" id="w2-gview" class="chart"></canvas></div>
+<div><div class="viz-row"><b class="p2">ITG-W2  ━</b><span id="w2-I" class="text-small number"></span></div><canvas role="img" aria-label="ITG 俯视轨迹" id="w2-iview" class="chart"></canvas></div>
+</div>
+<div class="viz-row">
+<button type="button" id="w2-play" class="btn btn-primary">播放</button>
+<label class="form-label time">时刻 <span class="tabular-nums" id="w2-now"></span><input id="w2-slider" type="range" step="0.02" min="0" value="1.46" class="form-range"></label>
+<button type="button" id="w2-early" class="btn">早期</button><button type="button" id="w2-grip" class="btn">合爪前</button>
+</div>
+<div class="text-small">物体相对起点的升高量（厘米）</div>
+<canvas class="bottom" role="img" id="w2-height" aria-label="物体高度随时间变化，两组同一时钟"></canvas>
+<div aria-live="polite" class="text-small" id="w2-result"></div>
+</div>
+<script>
+(()=>{
+const root=document.getElementById("w2-replay"), $=k=>root.querySelector("#w2-"+k);
+const {t,rows,examples}=@@DATA@@;
+const select=$("index"), objects=$("type"), slider=$("slider"), play=$("play");
+const tags={success:"稳抓",object_fell:"物体落下或离带",chassis_collision:"底盘碰撞",arm_tracking_fail:"机械臂跟踪失败",robot_fell:"底盘跌倒",timeout_knocked_over:"超时翻倒",physics_failed:"求解失败"};
+const dict=new Map(rows.map(r=>[r.id,r])),all=rows.length>examples.length;
+let row,playing=false,started=0,raf;
+if(!all)$("objects").remove();
+if(all){
+  $("objects").hidden=false;
+  objects.add(new Option("八个代表回合",""));
+  for(const obj of Array.from(new Set(rows.map(r=>r.label))).sort())objects.add(new Option(obj,obj));
+}
+function options(){
+  select.replaceChildren();
+  const list=objects.value?rows.filter(r=>r.label===objects.value):examples.map(id=>dict.get(id));
+  for(const r of list){
+    const kind=r.G.y?(r.I.y?"双方稳抓":"仅 GFM 稳抓"):(r.I.y?"仅 ITG 稳抓":"双方失败");
+    select.add(new Option("#"+r.id+" · "+(objects.value?"":r.label+" · ")+(r.v>0?"+Y":"−Y")+" · "+kind,r.id));
+  }
+}
+function stop(){playing=false;cancelAnimationFrame(raf);play.textContent="播放"}
+function save(){window.openai?.setWidgetState?.({modelContent:{episode:row.id,object:row.label},privateContent:{at:+slider.value,group:objects.value}})?.catch(()=>{})}
+function change(at){
+  stop();row=dict.get(+select.value);
+  slider.max=t[Math.max(row.G.x.length,row.I.x.length)-1];
+  slider.value=at;
+  $("v").textContent=(row.v>0?"+Y":"−Y")+" · "+Math.abs(row.v).toFixed(3)+" m/s";
+  const result=m=>(m==="G"?"GFM":"ITG-W2")+" "+(tags[row[m].end]||row[m].end)+"（"+t[row[m].x.length-1].toFixed(2)+" s）";
+  $("result").textContent=result("G")+"　 · 　"+result("I");
+  draw();
+}
+function restore(state){
+  const id=state?.modelContent?.episode;
+  objects.value=all?(state?.privateContent?.group||""):"";
+  options();
+  if(Array.from(select.options).some(o=>+o.value===id))select.value=id;
+  change(Number.isFinite(state?.privateContent?.at)?state.privateContent.at:1.46)
+}
+function frame(name){
+  const el=$(name),w=el.clientWidth,h=el.clientHeight,d=window.devicePixelRatio||1;
+  el.width=w*d;el.height=h*d;
+  const ctx=el.getContext("2d");ctx.scale(d,d);ctx.font="12px system-ui,sans-serif";ctx.lineJoin="round";
+  function line(pts,col,size=1,dash=[],a=1){
+    if(!pts.length)return;
+    ctx.globalAlpha=a;ctx.strokeStyle=col;ctx.lineWidth=size;ctx.setLineDash(dash);ctx.beginPath();
+    pts.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.stroke();ctx.globalAlpha=1;ctx.setLineDash([]);
+  }
+  function text(s,x,y,col,align="center"){ctx.textAlign=align;ctx.fillStyle=col;ctx.fillText(s,x,y)}
+  function mark(p,col,box){
+    ctx.save();ctx.translate(...p);ctx.fillStyle=col;ctx.beginPath();
+    if(box){ctx.rotate(Math.PI/4);ctx.fillRect(-4.4,-4.4,8.8,8.8)}
+    else{ctx.arc(0,0,4.8,0,2*Math.PI);ctx.fill()}
+    ctx.restore()
+  }
+  return {w,h,ctx,text,line,mark}
+}
+const swatches=["foreground","muted","border","viz-series-1","viz-series-2"].map(key=>{
+  const s=document.createElement("span");s.style.color="var(--"+key+")";s.style.display="none";
+  root.appendChild(s);return s
+});
+function draw(){
+  if(!row)return;
+  const [fg,bg,grid,...cols]=swatches.map(s=>getComputedStyle(s).color)
+  const at=+slider.value,max=+slider.max;
+  $("now").textContent=at.toFixed(2)+" / "+max.toFixed(2)+" s";
+  const sides=[row.G,row.I];
+  const point=(v,tm)=>{
+    const k=t.findIndex(s=>s>tm);
+    if(k<0||k>=v.length)return v[v.length-1];
+    if(!k)return v[0];
+    const z=(tm-t[k-1])/(t[k]-t[k-1]);
+    return v[k].map((x,j)=>x*z+v[k-1][j]*(1-z))
+  };
+  const track=(v,tm)=>[...v.filter((_,j)=>t[j]<tm),point(v,tm)];
+  const hi=Math.min(max,Math.max(4.6,at));
+  const xy=sides.flatMap(s=>track(s.x,hi));
+  const minY=Math.min(-230,...xy.flatMap(p=>[p[1]-80,p[4]-80])),maxY=Math.max(1950,...xy.flatMap(p=>[p[1]+80,p[4]+80]));
+  const minX=Math.min(-1630,...xy.flatMap(p=>[p[0]-70,p[3]-70])),maxX=Math.max(300,...xy.flatMap(p=>[p[0]+70,p[3]+70]));
+  sides.forEach((s,k)=>{
+    const {ctx,w,h,text,line,mark}=frame(k?"iview":"gview"),c=cols[k];
+    const scale=Math.min((w-51)/(maxY-minY),(h-53)/(maxX-minX));
+    const X=y=>40+(w-50-(maxY-minY)*scale)/2+(y-minY)*scale;
+    const Y=x=>17+(maxX-x)*scale;
+    const P=(p,j)=>[X(p[j+1]),Y(p[j])];
+    ctx.fillStyle=bg;ctx.fillRect(X(minY),Y(150),X(maxY)-X(minY),Y(-150)-Y(150));
+    for(let j=0;j<=maxY;j+=(scale<.09?1000:500)){line([[X(j),Y(maxX)],[X(j),Y(minX)]],grid);text((j/1000).toFixed(1),X(j),Y(minX)+15,fg)}
+    for(let j=0;j>=minX;j-=(scale<.08?1000:500)){
+      line([[X(minY),Y(j)],[X(maxY),Y(j)]],grid);text((j/1000).toFixed(1),X(minY)-6,Y(j)+4,fg,"right")
+    }
+    text("↑  靠近传送带 X（米）",X(minY),11,fg,"left");
+    text("沿带位移（米） →",w/2,h-3,fg);
+    for(const j of [3,0]){
+      const co=j?fg:c,dash=j?[5,4]:[];
+      line(track(s.x,hi).map(p=>P(p,j)),co,1.7,dash,.22);
+      line(track(s.x,at).map(p=>P(p,j)),co,j?1.6:2.6,dash);
+    }
+    const z=point(s.x,at);
+    mark(P(z,3),fg,true);mark(P(z,0),c,false);
+    const lag=(z[4]-z[1])/10;
+    $(k?"I":"G").textContent=at>=t[s.x.length-1]?"回合已结束":(lag<0?"领先 ":"落后 ")+Math.abs(lag).toFixed(1)+" cm";
+  });
+  const {ctx,w,h,text,line,mark}=frame("height");
+  const zz=sides.flatMap(s=>s.x.map(p=>p[5]/10));
+  const zmin=Math.min(-5,...zz)-3,zmax=Math.max(32,...zz)+3;
+  const X=a=>35+(w-53)*a/max,Y=b=>7+(h-37)*(zmax-b)/(zmax-zmin);
+  for(let v=0;v<=max;v+=(w<450?2:1)){
+    line([[X(v),7],[X(v),h-30]],grid);text(v+" s",X(v),h-10,fg)
+  }
+  for(let j of [0,20]){line([[35,Y(j)],[w-18,Y(j)]],fg,1,[4,4],.44);text(j,27,Y(j)+4,fg,"right")}
+  line([[X(at),5],[X(at),h-30]],fg,1.2);
+  sides.forEach((s,k)=>{
+    const c=cols[k],end=t[s.x.length-1],q=point(s.x,at);
+    line(s.x.map((p,j)=>[X(t[j]),Y(p[5]/10)]),c,2,k?[]:[6,3]);
+    mark([X(Math.min(at,end)),Y(q[5]/10)],c,k===0)
+  })
+}
+function tick(ms){
+  if(!playing)return;
+  slider.value=(ms-started)/1000;draw();
+  if(+slider.value>=+slider.max){stop();save()}else raf=requestAnimationFrame(tick)
+}
+play.onclick=()=>{
+  if(playing){stop();save();return}
+  if(+slider.value>=+slider.max)slider.value=0;
+  playing=true;play.textContent="暂停";started=performance.now()-1000*(+slider.value);raf=requestAnimationFrame(tick)
+};
+slider.oninput=()=>{stop();draw()};slider.onchange=save;
+objects.onchange=()=>{options();change(1.46);save()};
+select.onchange=()=>{change(1.46);save()};
+$("early").onclick=()=>{change(1.46);save()};
+$("grip").onclick=()=>{const times=[row.G.close,row.I.close].filter(x=>x>0);change(times.length?Math.min(...times)-.16:3.3);save()};
+restore(window.openai?.widgetState);
+window.addEventListener("openai:set_globals",e=>{if(e.detail?.globals?.widgetState)restore(e.detail.globals.widgetState)});
+new ResizeObserver(draw).observe(root);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change",draw);
+})();
+</script>
+

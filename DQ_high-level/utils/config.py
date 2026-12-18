@@ -456,6 +456,10 @@ def load_cfg(file_path):
         cfg = yaml.safe_load(f)
     # Shape-set recipes inherit the active D1 settings. Saved runs contain
     # the fully resolved configuration and do not consult the recipe again.
+    if "keepOnlyFrom" in cfg:
+        # Use the same ordered keep list, recentered URDFs and PointNet features.
+        cfg = yaml.safe_load(Path(file_path).with_name(cfg["keepOnlyFrom"]).read_text())
+        cfg["add"] = {}
     if "shapeSetFor" in cfg:
         recipe = cfg
         cfg = yaml.safe_load(Path(file_path).with_name(recipe["shapeSetFor"]).read_text())

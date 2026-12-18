@@ -16,9 +16,12 @@ Defaults: 8192 environments, Level03, 120000 steps, seed 44, CUDA 0, headless.
                           or connector ends the episode as a failure.
 
 Objects: the D1 YAML lists 30, each with 30 Contact-GraspNet grasp candidates.
-  OBJECTS=shapes selects the deduplicated combined set for fresh training (new PointNet features).
+  OBJECTS=shapes26 selects the 26 original Contact-GraspNet objects in the shape bank.
+  OBJECTS=shapes selects all 45, including the 19 geometric additions.
+  Both use the same PointNet features and object-frame grasps for the original 26.
   OBJECTS=sugar_box (default) | OBJECTS=all (original 30) | OBJECTS=green_bowl,mug,... (or --object_name ...)
-Environment i gets object i % N (8192 environments / 30 objects = 273 per object).
+Environment i gets object i % N (315 or 316 environments per object for shapes26 at 8192).
+The two shape sets write to DQ_teacher/d1-piper-pick-<shapes26|shapes>-ekf.
 One object keeps DQ_teacher/d1-piper-pick-<object>-ekf as the default output;
 all or a list uses DQ_teacher/d1-piper-pick-multi-ekf. TensorBoard then shows
 "SuccessRate / total" and "SuccessRate / <object>" (window: about 100 episodes per object).
@@ -75,7 +78,7 @@ Level03-H (harder carrier dynamics; Level03 itself is unchanged):
 Environment overrides:
   PYTHON_BIN       Python from the activated dqwbc environment (default: python)
   LOW_POLICY_PATH  Alternative D1/Piper exported policy.onnx (default: path in YAML)
-  OBJECTS          Objects: one name, a comma-separated list, all or shapes (default: sugar_box)
+  OBJECTS          Objects: one name, a comma-separated list, all, shapes26 or shapes (default: sugar_box)
   NUM_ENVS         Parallel environments (default: 8192)
   TIMESTEPS        Planned training steps (default: 120000)
   SEED             Random seed (default: 44)
@@ -124,7 +127,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     esac
 done
 if [[ -z "${objects//[[:space:],]/}" ]]; then
-    echo "OBJECTS/--object_name needs an object name, a comma-separated list, or all" >&2
+    echo "OBJECTS/--object_name needs an object name, a comma-separated list, all, shapes26 or shapes" >&2
     exit 2
 fi
 case "${level03_preset-}" in
@@ -134,10 +137,10 @@ case "${level03_preset-}" in
 esac
 cfg_file=data/cfg/DQ_teacher_d1_piper.yaml
 case "$objects" in
-    shapes)
-        objects=all
-        cfg_file=data/cfg/DQ_teacher_d1_piper_shapes.yaml
-        default_experiment_dir="DQ_teacher/d1-piper-pick-shapes-ekf${preset_suffix}" ;;
+    shapes|shapes26)
+        cfg_file="data/cfg/DQ_teacher_d1_piper_${objects}.yaml"
+        default_experiment_dir="DQ_teacher/d1-piper-pick-${objects}-ekf${preset_suffix}"
+        objects=all ;;
     all|*,*) default_experiment_dir="DQ_teacher/d1-piper-pick-multi-ekf${preset_suffix}" ;;
     *) default_experiment_dir="DQ_teacher/d1-piper-pick-${objects//_/-}-ekf${preset_suffix}" ;;
 esac

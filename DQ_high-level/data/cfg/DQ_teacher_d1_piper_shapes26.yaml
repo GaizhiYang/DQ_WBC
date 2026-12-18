@@ -1,0 +1,2 @@
+# Original Contact-GraspNet objects only. Reuse the shape bank and origin corrections.
+keepOnlyFrom: DQ_teacher_d1_piper_shapes.yaml

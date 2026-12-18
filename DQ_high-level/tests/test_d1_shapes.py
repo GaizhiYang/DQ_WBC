@@ -28,6 +28,33 @@ BANK = ROOT / ASSET['shapeBank']
 
 
 class ShapeTests(unittest.TestCase):
+    def test_shapes26_keeps_original_grasps_features_and_object_frames(self):
+        names = RECIPE['keep']
+        self.assertEqual(len(names), 26)
+        expected = config.load_cfg(SPEC)
+        expected['env']['asset']['asset_multi'] = {name: OBJECTS[name] for name in names}
+        for launcher, tag in [('ekf', 'ekf'), ('baseline', 'dqnet')]:
+            script = ROOT / f'train_teacher_d1_piper_{launcher}.sh'
+            text = subprocess.check_output(
+                ['bash', str(script), '--dry-run', '--motion_level', 'Level02'],
+                cwd='/tmp', env=dict(os.environ, OBJECTS='shapes26', EXPERIMENT_DIR=''), text=True)
+            args = config.get_params(shlex.split(text.partition('Command: ')[2])[2:])
+            self.assertEqual(args.experiment_dir, f'DQ_teacher/d1-piper-pick-shapes26-{tag}')
+            self.assertEqual(args.object_name, 'all')
+            cfg = config.load_cfg(ROOT / args.cfg_file)
+            self.assertEqual(cfg, expected)
+            self.assertEqual(list(cfg['env']['asset']['asset_multi']), names)
+            with tempfile.TemporaryDirectory() as folder:
+                config.copy_cfg(args.cfg_file, folder, cfg=cfg)
+                saved = config.load_cfg(Path(folder) / Path(args.cfg_file).name)
+                self.assertEqual(saved, expected)
+        features, poses = load_shape_inputs(BANK, names, 2 * len(names))
+        with np.load(BANK, allow_pickle=False) as data:
+            for i, name in enumerate(names):
+                np.testing.assert_array_equal(features[i:i+1], data['feature/' + name])
+                np.testing.assert_array_equal(poses[i].numpy(), data['grasp/' + name])
+        self.assertTrue(torch.equal(poses[:26], poses[26:]))
+
     def test_representatives_cover_both_sources_once(self):
         assets = ROOT / ASSET['assetRoot']
         source = {(folder, d.name) for folder in ('obj_set', 'unseen_obj_set')

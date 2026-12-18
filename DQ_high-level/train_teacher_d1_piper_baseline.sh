@@ -41,8 +41,11 @@ this repository's Level03 task and rewards, and 8192 environments x 120000 steps
 (the paper: 6000 x 80000).
 
 Objects, as in train_teacher_d1_piper_ekf.sh: the D1 YAML lists 30.
-  OBJECTS=shapes selects the deduplicated combined set for fresh training (new PointNet features).
+  OBJECTS=shapes26 selects the 26 original Contact-GraspNet objects in the shape bank.
+  OBJECTS=shapes selects all 45, including the 19 geometric additions.
+  Both use the same PointNet features and object-frame grasps for the original 26.
   OBJECTS=sugar_box (default) | OBJECTS=all (original 30) | OBJECTS=green_bowl,mug,... (or --object_name ...)
+The two shape sets write to DQ_teacher/d1-piper-pick-<shapes26|shapes>-dqnet.
 One object writes to DQ_teacher/d1-piper-pick-<object>-dqnet by default; all or a
 list writes to DQ_teacher/d1-piper-pick-multi-dqnet. Compare with the method runs
 in DQ_teacher/d1-piper-pick-*-ekf at the same OBJECTS and SEED.
@@ -52,7 +55,7 @@ run's frames, velocity, EKF and critic settings); one object per call with --obj
 Environment overrides:
   PYTHON_BIN       Python from the activated dqwbc environment (default: python)
   LOW_POLICY_PATH  Alternative D1/Piper exported policy.onnx (default: path in YAML)
-  OBJECTS          Objects: one name, a comma-separated list, all or shapes (default: sugar_box)
+  OBJECTS          Objects: one name, a comma-separated list, all, shapes26 or shapes (default: sugar_box)
   NUM_ENVS         Parallel environments (default: 8192)
   TIMESTEPS        Planned training steps (default: 120000)
   SEED             Random seed (default: 44)
@@ -105,7 +108,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     esac
 done
 if [[ -z "${objects//[[:space:],]/}" ]]; then
-    echo "OBJECTS/--object_name needs an object name, a comma-separated list, or all" >&2
+    echo "OBJECTS/--object_name needs an object name, a comma-separated list, all, shapes26 or shapes" >&2
     exit 2
 fi
 case "${level03_preset-}" in
@@ -115,10 +118,10 @@ case "${level03_preset-}" in
 esac
 cfg_file=data/cfg/DQ_teacher_d1_piper.yaml
 case "$objects" in
-    shapes)
-        objects=all
-        cfg_file=data/cfg/DQ_teacher_d1_piper_shapes.yaml
-        default_experiment_dir="DQ_teacher/d1-piper-pick-shapes-dqnet${preset_suffix}" ;;
+    shapes|shapes26)
+        cfg_file="data/cfg/DQ_teacher_d1_piper_${objects}.yaml"
+        default_experiment_dir="DQ_teacher/d1-piper-pick-${objects}-dqnet${preset_suffix}"
+        objects=all ;;
     all|*,*) default_experiment_dir="DQ_teacher/d1-piper-pick-multi-dqnet${preset_suffix}" ;;
     *) default_experiment_dir="DQ_teacher/d1-piper-pick-${objects//_/-}-dqnet${preset_suffix}" ;;
 esac

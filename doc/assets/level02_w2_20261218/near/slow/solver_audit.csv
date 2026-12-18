@@ -1,0 +1,4 @@
+model,env_id,object,outcome,warning_step,terminal_step,after_end
+G,238,plastic_lemon,object_fell,33,33,False
+I,273,plastic_peach,success,53,41,True
+I,108,plastic_orange,success,71,42,True
