@@ -1,0 +1,7 @@
+key,N,D,T,I
+run.arguments.wandb_name,esra_no_margin_level02_shapes26_s44,esra_current_distance_level02_shapes26_s44,esra_current_time_level02_shapes26_s44,esra_itg_pos_level02_shapes26_s44
+run.arguments.margin_reward,False,True,True,True
+run.arguments.margin_potential,,current_distance,current_time,intercept
+cfg.env.margin.reward,False,True,True,True
+cfg.env.margin.potential,intercept,current_distance,current_time,intercept
+cfg.reward.scales.margin_shaping,0.0,1.0,1.0,1.0

@@ -49,6 +49,7 @@ aside{display:flex;flex-direction:column}
 #stage{position:relative;isolation:isolate;background:radial-gradient(ellipse at 50% 45%,#fafcfd,#ecf2f6);flex:1;min-height:300px;overflow:hidden}
 #stage canvas{display:block;width:100%;height:100%;position:absolute;inset:0;touch-action:none;cursor:grab}
 #stage canvas:active{cursor:grabbing}
+#objectOverlay{pointer-events:none;z-index:1}
 #stage .overlay{position:absolute;z-index:2;display:flex;gap:5px;align-items:center}
 #angles{right:13px;top:13px}
 #angles button,#shot{font-size:12px;box-shadow:0 1px 3px #00000008;padding:5px 9px;background:#ffffffdc;color:#28475c}
@@ -77,9 +78,18 @@ aside{display:flex;flex-direction:column}
 #inspector select{font-size:12px;padding:5px 7px}
 #inspector label{font-size:13px}
 #inspector .row{gap:5px}
-.metrics{display:grid;grid-template-columns:1fr 1fr;gap:9px}
-.metrics div{background:#f2f6f8;border-radius:8px;padding:9px 11px}
-.metrics span{display:block;font:600 19px/1.5 var(--mono)}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.metrics div{background:#f2f6f8;border-radius:8px;padding:8px 6px;text-align:center}
+.metrics span{display:block;font:600 17px/1.5 var(--mono)}
+#detail.objectOnly :is(#picks,#approach,#alert,#tcpBlock,.tcpOnly,[data-angle="jaw"]),
+#detail:not(.objectOnly) #basisBlock{display:none}
+#detail.objectOnly .metrics{grid-template-columns:1fr}
+#detail.objectOnly .metrics div:first-child{display:flex;align-items:center;justify-content:space-between;padding:6px 10px}
+#detail.objectOnly #kBadge{color:var(--ink)}
+#basis{display:grid;grid-template-columns:auto repeat(3,1fr);align-items:center;gap:6px;font:13px var(--mono);text-align:center}
+#basis span{background:#f2f6f8;padding:6px 0;border-radius:5px}
+.xyzKey b{font:700 13px var(--mono)}
+.xyzKey b:nth-child(1){color:#ce283f}.xyzKey b:nth-child(2){color:#008343}.xyzKey b:nth-child(3){color:#165be0}
 #approach{display:flex;justify-content:space-between;align-items:center;font-size:13px}
 #approach b{color:var(--color)}
 #alert{padding:8px 10px;background:#fff1e7;color:#9b451d;border-radius:6px;font-size:12px}
@@ -88,7 +98,7 @@ aside{display:flex;flex-direction:column}
 .coords{display:flex;justify-content:space-between;gap:4px;text-align:center;padding-top:5px}
 .coords span{flex:1;background:#f4f7fa;border-radius:6px;font:13px/1.8 var(--mono);padding:3px 0}
 .coords i{display:block;font:11px/1.4 var(--mono);color:var(--sub)}
-#matrix{border:none;color:var(--accent);font-size:12px;padding:2px}
+#matrix,#objectMatrix{border:none;color:var(--accent);font-size:12px;padding:2px}
 output{color:var(--accent);font:600 14px var(--mono)}
 input[type=range]{width:100%;margin:3px 0 0;cursor:pointer}
 input[type=checkbox]{vertical-align:-2px;width:15px;height:15px;margin:0 5px 0 0;cursor:pointer}
@@ -133,13 +143,14 @@ pre{font:13px/1.6 var(--mono);background:#f0f6f8;padding:14px;border-radius:8px}
 <div id="filter"><div class="row between"><h3>训练物体</h3><small id="count"></small></div>
 <input type="search" id="search" placeholder="搜索中文名或英文名" aria-label="搜索物体">
 <select id="kind" aria-label="按来源或高度筛选物体">
-<option value="">全部来源</option><option value="keep">Contact-GraspNet · 26</option><option value="add">几何生成 · 19</option><option value="low">TCP 或法兰低于带面</option><option value="dup">有重复位姿</option></select></div>
+<option value="">全部来源</option><option value="keep">当前训练 · shapes26</option><option value="add">几何生成 · 19</option><option value="low">TCP 或法兰低于带面</option><option value="dup">有重复位姿</option></select></div>
 <div id="list"></div>
 </aside>
 <section class="panel" id="center">
 <div class="row between" id="objhead"><div><div class="row"><h2 id="title"></h2><span id="eng"></span></div><div id="source" class="sub"></div></div>
-<div id="modes" class="group"><button data-mode="arrows" class="active">接近方向</button><button data-mode="jaws">夹爪线框</button><button data-mode="solo">单个位姿</button></div></div>
+<div id="modes" class="group"><button data-mode="arrows" class="active">接近方向</button><button data-mode="jaws">夹爪线框</button><button data-mode="solo">单个位姿</button><button data-mode="object">只看物体</button></div></div>
 <div id="stage">
+<canvas id="objectOverlay" aria-label="训练物体坐标系，红色 X 轴、绿色 Y 轴、蓝色 Z 轴"></canvas>
 <div id="loading">正在载入物体网格…</div>
 <div id="kBadge" class="overlay"></div>
 <div id="angles" class="overlay"><button data-angle="iso">复位</button><button data-angle="top">俯视</button><button data-angle="side">侧视</button><button data-angle="jaw" title="沿 TCP 的 X 轴看向夹爪">正对夹爪</button>
@@ -156,12 +167,20 @@ pre{font:13px/1.6 var(--mono);background:#f0f6f8;padding:14px;border-radius:8px}
 </section>
 <section id="inspector" class="panel">
 <div class="block">
-<div class="row between"><h3>带面相对高度</h3><select id="rest" aria-label="物体放置高度"><option value="reset">重置时 +5 mm</option><option value="nominal">标称静置</option></select></div>
-<div class="metrics"><div><small>TCP · mm</small><span id="zt"></span></div><div><small>法兰 · mm</small><span id="zf"></span></div></div>
+<div class="row between"><h3>距带面高度 <small>mm</small></h3><select id="rest" aria-label="物体放置高度"><option value="reset">重置时 +5 mm</option><option value="nominal">标称静置</option></select></div>
+<div class="metrics"><div><small>物体原点</small><span id="zo"></span></div><div class="tcpOnly"><small>TCP</small><span id="zt"></span></div><div class="tcpOnly"><small>法兰</small><span id="zf"></span></div></div>
+<div class="row between"><label><input id="objectAxes" type="checkbox" checked>物体坐标系</label><button id="objectMatrix">查看物体位姿</button></div>
+<div class="hint xyzKey">深色圆点为训练原点。<b>X</b> 红、<b>Y</b> 绿、<b>Z</b> 蓝，正向各 50 mm。</div>
 <div id="approach"><span>接近轴相对水平面</span><b id="tilt"></b></div>
 <div id="alert"></div>
 </div>
-<div class="block">
+<div id="basisBlock" class="block">
+<h3>物体各轴在带面系中的方向</h3>
+<div id="basis"></div>
+<div class="hint">每行是物体一根正轴的单位向量，三列分别对应带面系的 X、Y、Z 分量。带面系与世界系同向，+Z 竖直向上。</div>
+<div><span class="sub">物体旋转四元数 · xyzw</span><div id="objectQuat" class="coords"></div></div>
+</div>
+<div class="block" id="tcpBlock">
 <div class="row between"><h3>Piper TCP 位姿</h3><select id="frame" aria-label="坐标系"><option value="local">物体系</option><option value="belt">带面参考系</option></select></div>
 <div><span class="sub">位置 · mm</span><div id="xyz" class="coords"></div></div>
 <div><div class="row between"><span class="sub">旋转四元数 · xyzw</span><button id="matrix">查看 4×4 矩阵</button></div><div id="quat" class="coords"></div></div>
@@ -169,17 +188,17 @@ pre{font:13px/1.6 var(--mono);background:#f0f6f8;padding:14px;border-radius:8px}
 </div>
 <div class="block">
 <div class="row between"><h3>显示设置</h3><button id="reset" class="sub" style="padding:3px 9px">恢复默认</button></div>
-<div><label class="row between" for="width">夹爪开度<output id="w"></output></label><input id="width" type="range" min="0" max="100" step="0.01"><div id="spanText" class="hint"></div></div>
+<div class="tcpOnly"><label class="row between" for="width">夹爪开度<output id="w"></output></label><input id="width" type="range" min="0" max="100" step="0.01"><div id="spanText" class="hint"></div></div>
 <div><label class="row between" for="yaw">物体偏航偏移<output id="y"></output></label><input id="yaw" type="range" min="-180" max="180" value="0"></div>
-<div class="row between"><label><input id="showHand" type="checkbox" checked>夹爪实体</label><label><input id="glass" type="checkbox">半透明物体</label></div>
-<div class="row between"><label><input id="belt" type="checkbox" checked>传送带面</label><label><input id="axes" type="checkbox">TCP 坐标轴</label></div>
-<div class="hint">箭头沿 +Z 指向抓取中心，双指沿 Y 轴开合。<span id="triad"></span>网格间距 25 mm。</div>
+<div class="row between"><label><input id="belt" type="checkbox" checked>传送带面</label><label><input id="glass" type="checkbox">半透明物体</label></div>
+<div class="row between tcpOnly"><label><input id="showHand" type="checkbox" checked>夹爪实体</label><label><input id="axes" type="checkbox">TCP 坐标轴</label></div>
+<div class="hint"><span class="tcpOnly">橙色箭头沿夹爪 +Z 指向抓取中心，双指沿 Y 轴开合。<span id="triad"></span></span>网格间距 25 mm。</div>
 </div>
 </section>
 </main></div>
 <section id="atlas" hidden>
 <div class="row between"><div><div class="id">D1 / PIPER-L &nbsp; · &nbsp; LEVEL02 &nbsp; / &nbsp; SHAPES 45</div><h1>45 件物体的抓取接近方向</h1>
-<p class="sub">每件叠加 30 条候选，箭头沿夹爪 +Z 指向 TCP，部分被物体遮挡。各物体单独缩放，按训练顺序排列。</p></div>
+<p class="sub xyzKey">物体坐标系以深色圆点为原点，<b>X</b> 红、<b>Y</b> 绿、<b>Z</b> 蓝，各 50 mm。每件叠加 30 个候选，按物体独立缩放。</p></div>
 <div class="legend"><span class="down">向下 718</span><span class="up">向上 632</span><button id="closeAtlas" class="primary">返回三维视图</button></div></div>
 <div id="cards"></div>
 <footer><span>01–26 &nbsp; Contact-GraspNet &nbsp; · &nbsp; 27–45 &nbsp; 几何生成 &nbsp; · &nbsp; 水壶的 30 条中有 21 个不同位姿</span><span>参考摆放 &nbsp; / &nbsp; 偏航偏移 0° &nbsp; · &nbsp; 重置时抬高 5 mm</span></footer>
@@ -190,14 +209,15 @@ pre{font:13px/1.6 var(--mono);background:#f0f6f8;padding:14px;border-radius:8px}
 </dialog>
 <dialog id="notes">
 <div class="row between"><h2>怎么看这组候选</h2><button onclick="this.closest('dialog').close()">关闭</button></div>
+<p><b>物体坐标系。</b>深色圆点是训练中物体根节点的原点，抓取库中的位姿都以它为参考。坐标轴使用 Level02 的初始朝向，随物体一起绕世界 Z 轴偏航。URDF 的网格偏移只作用于外形。选「只看物体」可以隐藏夹爪和候选。沿坐标轴观察时，⊙ 表示正方向朝向你，⊗ 表示背向你。</p>
 <p><b>先看方向，再看夹持。</b>青色箭头向下，紫色箭头向上，颜色取决于接近轴沿世界竖直方向的分量。切到「夹爪线框」查看 30 个开合方向，切到「单个位姿」可单独检查橙色夹爪。用 ← → 按训练下标切换，↑ ↓ 切换物体。</p>
-<p><b>候选从哪里来？</b>当前 shapes 配置按物体名读取 <code>grasp/&lt;name&gt;</code>。每个环境按编号对 45 取余。下标 00–29 保留文件顺序，不代表成功率。ESRA 将这组候选随物体位姿变换到当前及 0.30、0.60、0.90 秒。这里显示静态候选，不含策略选择或实际运动轨迹。</p>
+<p><b>候选从哪里来？</b>完整的 shapes 库按物体名读取 <code>grasp/&lt;name&gt;</code>，其中前 26 件是 shapes26 的训练物体。下标 00–29 保留文件顺序，不代表成功率。ESRA 将这组候选随物体位姿变换到当前及 0.30、0.60、0.90 秒。这里显示静态候选，不含策略选择或实际运动轨迹。</p>
 <p><b>如何定位夹爪？</b>物体系下的平移直接来自库，旋转右乘 Piper 的工具修正，原始 +X 对应 TCP 的 +Y。按训练 MJCF 放置夹爪网格，法兰中心位于 TCP 沿 −Z 方向 100 mm 处。格点、接近箭头和线框用作示意。训练的加载函数只读特征和位姿，未读开度。</p>
 <p><b>带面参考系。</b>原点设在物体原点向带面的竖直投影处，轴平行世界轴。电钻侧卧，默认偏航偏移为 0°。重置时物体比配置标称高度高 5 mm。标注点低于带面表示几何高度为负，未进行碰撞或可达性仿真。</p>
 <p><b>值得检查</b>　几何生成的 570 条接近轴都向上。<button data-jump="grey_plate">灰色盘子</button> 可见夹爪从带面下方接近。<button data-jump="pitcher">水壶</button> 有 9 对重复，<button data-jump="plastic_lemon">塑料柠檬</button> 有 TCP 低于带面的候选。</p>
 <p class="hint" id="digest"></p>
 </dialog>
-<dialog id="numbers"><div class="row between"><h2 id="matrixLabel"></h2><button onclick="this.closest('dialog').close()">关闭</button></div><p>从 Piper TCP 变换到所选坐标系，平移单位为米。</p><pre id="matrixVal"></pre><button class="primary" id="download">保存 JSON</button></dialog>
+<dialog id="numbers"><div class="row between"><h2 id="matrixLabel"></h2><button onclick="this.closest('dialog').close()">关闭</button></div><p id="matrixHint"></p><pre id="matrixVal"></pre><button class="primary" id="download">保存 JSON</button></dialog>
 <script type="application/json" id="data">__DATA__</script>
 <script type="application/json" id="thumbs">__THUMBS__</script>
 <!-- __LICENSE__ -->
@@ -232,6 +252,93 @@ function position(){
     local.quaternion.fromArray(obj.q)
     world.updateMatrixWorld(true)
 }
+// The actor root is the frame used by T_grasp_in_obj. The visual origin
+// correction is already baked into the vertex buffer, never into these axes.
+const axisLength=.05, axisColors=['#ce283f','#008343','#165be0']
+const objectBasis=[V(),V(axisLength,0,0),V(0,axisLength,0),V(0,0,axisLength)]
+function objectPoints(root){
+    return objectBasis.map(v=>v.clone().applyMatrix4(root.matrixWorld))
+}
+// Project the 3D basis after rendering, keeping labels legible even inside a
+// closed mesh. The orthographic camera and pose are shared with the gripper.
+function paintAxes(ctx,cam,root,scale){
+    const w=ctx.canvas.width/scale,h=ctx.canvas.height/scale
+    const [origin,...ends]=objectPoints(root).map(v=>{
+        v.project(cam)
+        return V((1+v.x)*w/2,(1-v.y)*h/2,v.z)
+    })
+    ctx.save()
+    ctx.scale(scale,scale)
+    ctx.translate(origin.x,origin.y)
+    ctx.lineJoin=ctx.lineCap='round'
+    ctx.textAlign='center'
+    ctx.textBaseline='middle'
+    ctx.font='bold 14px sans-serif'
+    const labelPositions=[]
+    const headOn=[]
+    for(const [i,end] of ends.entries()){
+        const {x,y,z}=end.sub(origin), length=Math.hypot(x,y)
+        const color=axisColors[i]
+        if(length<Math.min(10,.12*axisLength*h*cam.zoom/(cam.top-cam.bottom))){
+            headOn.push({i,color,symbol:z<0?'⊙':'⊗'})
+            continue
+        }
+        ctx.save()
+        ctx.rotate(Math.atan2(y,x))
+        const base=length-Math.min(11,length*.5)
+        ctx.beginPath()
+        ctx.moveTo(0,-1.7)
+        ctx.lineTo(base,-1.7)
+        ctx.lineTo(base,-5.5)
+        ctx.lineTo(length,0)
+        ctx.lineTo(base,5.5)
+        ctx.lineTo(base,1.7)
+        ctx.lineTo(0,1.7)
+        ctx.closePath()
+        ctx.strokeStyle='white'
+        ctx.lineWidth=2.4
+        ctx.stroke()
+        ctx.fillStyle=color
+        ctx.fill()
+        ctx.restore()
+        const offset=labelPositions.some(p=>Math.hypot(p.x-x,p.y-y)<20)?28:12
+        labelPositions.push({i,color,x:x*(1+offset/length),y:y*(1+offset/length)})
+    }
+    // A foreshortened axis would cover the origin. Put its sign in a free quadrant.
+    for(const entry of headOn){
+        const choices=[[22,-18],[-22,-18],[22,18],[-22,18]]
+        const [x,y]=choices.find(([a,b])=>labelPositions.every(p=>Math.hypot(p.x-a,p.y-b)>25))||choices[0]
+        labelPositions.push({...entry,x,y})
+    }
+    for(const {i,color,x,y,symbol=''} of labelPositions){
+        const label=symbol+'XYZ'[i]
+        ctx.strokeStyle='white'
+        ctx.lineWidth=4
+        ctx.strokeText(label,x,y)
+        ctx.fillStyle=color
+        ctx.fillText(label,x,y)
+    }
+    ctx.beginPath()
+    ctx.arc(0,0,4.2,0,Math.PI*2)
+    ctx.lineWidth=2.4
+    ctx.strokeStyle='white'
+    ctx.stroke()
+    ctx.fillStyle='#122538'
+    ctx.fill()
+    ctx.restore()
+}
+const exportCanvas=document.createElement('canvas')
+function snapshot(cam,root,scale,withAxes=$('objectAxes').checked){
+    const src=renderer.domElement
+    if(!withAxes)return src
+    const image=exportCanvas
+    image.width=src.width
+    image.height=src.height
+    const ctx=image.getContext('2d')
+    ctx.drawImage(src,0,0)
+    paintAxes(ctx,cam,root,scale)
+    return image
+}
 function matrix(){
     const t = pose(obj,k)
     return $('frame').value==='local' ? t : t.premultiply(local.matrixWorld)
@@ -251,10 +358,21 @@ function displayInfo(){
     const pos=matrix(), p=V().setFromMatrixPosition(pos)
     const q=new T.Quaternion().setFromRotationMatrix(pos).normalize()
     const values = (keys,arr,digits)=>arr.map((x,i)=>`<span><i>${keys[i]}</i>${x.toFixed(digits)}</span>`).join('')
+    if(mode==='object'){
+        const rot=new T.Quaternion().setFromRotationMatrix(local.matrixWorld).normalize()
+        $('objectQuat').innerHTML=values('xyzw',rot.toArray(),4)
+        $('basis').innerHTML='<small>物体</small><small>X</small><small>Y</small><small>Z</small>'+
+            axisColors.map((color,i)=>{
+                const v=V().setFromMatrixColumn(local.matrixWorld,i)
+                return `<b style="color:${color}">+${'XYZ'[i]}</b>`+
+                    v.toArray().map(x=>`<span>${Math.abs(x)<.0005?'0.000':x.toFixed(3)}</span>`).join('')
+            }).join('')
+    }
     $('xyz').innerHTML=values('XYZ',p.multiplyScalar(1000).toArray(),2)
     $('quat').innerHTML=values('xyzw',q.toArray(),4)
     $('ref').textContent=$('frame').value==='local'?'相对物体原点，随物体一起运动。':'原点为物体原点在带面上的投影，轴平行世界轴。'
     const h=heights(obj,k)
+    $('zo').textContent=distance(local.matrixWorld.elements[14])
     for(const [j,el] of ['zt','zf'].entries()){
         $(el).textContent=distance(h[j])
         $(el).classList.toggle('lowVal', h[j]<0)
@@ -268,7 +386,7 @@ function displayInfo(){
     const eq=obj.first.map((v,c)=>v===obj.first[k]&&c!==k?pad(c):'').filter(Boolean)
     if(eq.length)msg.push('与候选 '+eq.join('、')+' 的位姿完全相同。')
     $('alert').textContent=msg.join(' ')
-    $('kBadge').textContent='TCP  /  '+pad(k)
+    $('kBadge').textContent=mode==='object'?'物体系':'TCP  /  '+pad(k)
     $('y').textContent=$('yaw').value+'°'
     $('w').textContent=(+$('width').value).toFixed(2)+' mm'
     $('spanText').textContent=(obj.width?'建库接触间距 '+distance(obj.width[k])+' mm。':'库中无接触间距，默认全开 100 mm。')+'开度仅作展示。'
@@ -403,7 +521,7 @@ function setupScene(){
     let start
     renderer.domElement.addEventListener('pointerdown',e=>{start=[e.clientX,e.clientY]})
     renderer.domElement.addEventListener('pointerup',e=>{
-        if(!start||Math.hypot(e.clientX-start[0],e.clientY-start[1])>4||mode==='solo')return
+        if(!start||Math.hypot(e.clientX-start[0],e.clientY-start[1])>4||!tool.visible||mode==='solo')return
         const b=renderer.domElement.getBoundingClientRect()
         ray.setFromCamera({x:2*(e.clientX-b.left)/b.width-1,y:1-2*(e.clientY-b.top)/b.height},camera)
         const picked=ray.intersectObjects((mode==='arrows'?arrows:jaws).children.filter(m=>m.visible))[0]
@@ -425,6 +543,8 @@ function resize(){
     if(!w||!h||capture||!renderer)return
     renderer.setPixelRatio(Math.min(2,window.devicePixelRatio||1))
     renderer.setSize(w,h,false)
+    $('objectOverlay').width=renderer.domElement.width
+    $('objectOverlay').height=renderer.domElement.height
     camera.top=size/2
     camera.bottom=-size/2
     camera.right=size*w/h/2
@@ -435,6 +555,9 @@ function resize(){
 function draw(){
     if(!renderer||capture||$('detail').hidden)return
     renderer.render(scene,camera)
+    const layer=$('objectOverlay'), ctx=layer.getContext('2d')
+    ctx.clearRect(0,0,layer.width,layer.height)
+    if($('objectAxes').checked)paintAxes(ctx,camera,local,renderer.getPixelRatio())
     $('scale').firstElementChild.style.width=50e-3*$('stage').clientHeight*camera.zoom/size+'px'
 }
 function corners(mesh){
@@ -467,16 +590,17 @@ function view(type){
     const dirs={top:V(0,-.00001,1),side:V(0,-1,0),iso:V(.74,-1.25,.82),keep:camera.position.clone().sub(controls.target),
                 jaw:V(1,0,0).transformDirection(tool.matrixWorld)}
     const pts=corners(model)
+    if($('objectAxes').checked)pts.push(...objectPoints(local))
     if(hand.visible)for(const part of hand.children)pts.push(...corners(part))
-    for(const v of [[0,0,-.08],[0,0,0]])pts.push(V(...v).applyMatrix4(tool.matrixWorld))
-    if(mode!=='solo'){
+    if(tool.visible)for(const v of [[0,0,-.08],[0,0,0]])pts.push(V(...v).applyMatrix4(tool.matrixWorld))
+    if(mode==='arrows'||mode==='jaws'){
         const group=mode==='arrows'?arrows:jaws
         for(const m of group.children){
             for(const side of (mode==='arrows'?[0]:[-.05,.05]))pts.push(V(0,side,mode==='arrows'?(obj.width?-.081:-.052):-.075).applyMatrix4(m.matrixWorld))
         }
     }
     const aspect=$('stage').clientWidth/$('stage').clientHeight
-    const pos=fit(camera,dirs[type],pts,aspect,1.27)
+    const pos=fit(camera,dirs[type],pts,aspect,mode==='object'?1.42:1.27)
     size=pos.height
     controls.target.copy(pos.target)
     controls.update()
@@ -490,10 +614,11 @@ function sync(){
     tool.matrix.copy(pose(obj,k))
     tool.matrixWorldNeedsUpdate=true
     for(const part of hand.children)part.position.copy(part.userData.axis).multiplyScalar(+$('width').value/1000)
-    hand.visible=$('showHand').checked
+    tool.visible=mode!=='object'
+    hand.visible=tool.visible&&$('showHand').checked
     floor.visible=$('belt').checked
-    axis.visible=$('axes').checked
-    $('triad').textContent=axis.visible?'X 红、Y 绿、Z 蓝。':''
+    axis.visible=tool.visible&&$('axes').checked
+    $('triad').textContent=axis.visible?'TCP 用细线表示。':''
     if(model){
         model.material.transparent=$('glass').checked
         model.material.depthWrite=!model.material.transparent
@@ -515,7 +640,7 @@ function choose(c,playing=false){
     $('width').value=obj.width?obj.width[k]*1000:100
     updatePicker()
     sync()
-    if(renderer && model){
+    if(renderer && model && tool.visible){
         scene.updateMatrixWorld(true)
         const visible=hand.visible ? hand.children.flatMap(corners) : [V().setFromMatrixPosition(tool.matrixWorld)]
         if(camera.zoom===1 && visible.some(v=>{v.project(camera);return Math.abs(v.x)>.99||Math.abs(v.y)>.96}))view('keep')
@@ -594,11 +719,11 @@ async function renderGallery(){
         group.add(mesh)
         for(let c=0;c<30;c++)group.add(marker(o,c,'arrows',true))
         scene.updateMatrixWorld(true)
-        const pts=corners(mesh)
+        const pts=[...corners(mesh),...objectPoints(group)]
         for(const m of group.children.slice(1))for(const z of [o.width?-.081:-.052,0])pts.push(V(0,0,z).applyMatrix4(m.matrixWorld))
-        fit(cam,V(.72,-1.3,.7),pts,512/324,1.10)
+        fit(cam,V(.72,-1.3,.7),pts,512/324,1.22)
         renderer.render(scene,cam)
-        result.push(renderer.domElement.toDataURL('image/webp',.93))
+        result.push(snapshot(cam,group,1.3,true).toDataURL('image/webp',.93))
         release(mesh)
     }
     group.removeFromParent()
@@ -619,6 +744,7 @@ function compare(){
     const sheet=$('sheet'), ctx=sheet.getContext('2d')
     const cam=camera.clone(), dir=camera.position.clone().sub(controls.target)
     const cells={x:360,y:290,header:140}, pts=corners(model)
+    if($('objectAxes').checked)pts.push(...objectPoints(local))
     const width=c=>obj.width?obj.width[c]:.1
     function setPose(c){
         tool.matrix.copy(pose(obj,c))
@@ -629,12 +755,12 @@ function compare(){
     capture=true
     try{
         arrows.visible=jaws.visible=axis.visible=false
-        hand.visible=true
+        tool.visible=hand.visible=true
         for(let c=0;c<30;c++){
             setPose(c)
             for(const part of hand.children)pts.push(...corners(part))
         }
-        fit(cam,dir,pts,340/228,1.06)
+        fit(cam,dir,pts,340/228,$('objectAxes').checked?1.16:1.06)
         renderer.setPixelRatio(1)
         renderer.setSize(680,456,false)
         ctx.fillStyle='#eff4f7'
@@ -652,7 +778,7 @@ function compare(){
             const x=(c%6)*cells.x+6,y=Math.floor(c/6)*cells.y+cells.header
             ctx.fillStyle='#fff'
             ctx.fillRect(x,y,348,278)
-            ctx.drawImage(renderer.domElement,x+4,y+3,340,228)
+            ctx.drawImage(snapshot(cam,local,1.38),x+4,y+3,340,228)
             ctx.fillStyle='#132e40'
             ctx.font='bold 24px monospace'
             ctx.fillText(pad(c),x+14,y+260)
@@ -697,11 +823,17 @@ $('grid').onclick=e=>{
 }
 $('modes').onclick=e=>{
     if(!e.target.dataset.mode)return
+    const wasObject=mode==='object'
     mode=e.target.dataset.mode
+    $('detail').classList.toggle('objectOnly',mode==='object')
+    if(mode==='object'){
+        stop()
+        $('objectAxes').checked=true
+    }
     for(const b of $('modes').children)b.classList.toggle('active',b===e.target)
-    $('status').textContent='拖动旋转 · 滚轮缩放'+(mode==='solo'?'':mode==='arrows'?' · 点击箭头选取':' · 点击线框选取')
+    $('status').textContent='拖动旋转 · 滚轮缩放'+(mode==='arrows'?' · 点击箭头选取':mode==='jaws'?' · 点击线框选取':'')
     sync()
-    if(camera.zoom===1)view('keep')
+    if(camera.zoom===1||wasObject||mode==='object')view('keep')
 }
 $('angles').onclick=e=>{
     const b=e.target.closest('button')
@@ -709,10 +841,10 @@ $('angles').onclick=e=>{
 }
 $('shot').onclick=()=>{
     draw()
-    save(renderer.domElement.toDataURL(),obj.name+'_'+pad(k)+'.png')
+    save(snapshot(camera,local,renderer.getPixelRatio()).toDataURL(),obj.name+'_'+(mode==='object'?'frame':pad(k))+'.png')
 }
 $('reset').onclick=()=>{
-    for(const id of ['showHand','belt','axes','glass'])$(id).checked=$(id).defaultChecked
+    for(const id of ['showHand','belt','axes','glass','objectAxes'])$(id).checked=$(id).defaultChecked
     $('yaw').value=0
     $('frame').selectedIndex=$('rest').selectedIndex=0
     $('modes').firstElementChild.click()
@@ -721,6 +853,10 @@ $('reset').onclick=()=>{
     view('iso')
 }
 for(const id of ['width','yaw','frame','showHand','belt','axes','glass'])$(id).oninput=sync
+$('objectAxes').oninput=()=>{
+    sync()
+    if(camera?.zoom===1)view('keep')
+}
 $('rest').onchange=()=>{sync();updatePicker();renderList()}
 $('list').onclick=e=>{
     const b=e.target.closest('button')
@@ -734,20 +870,24 @@ $('notes').onclick=e=>{
         jump(objects.findIndex(o=>o.name===e.target.dataset.jump))
     }
 }
-$('matrix').onclick=()=>{
+function showMatrix(isObject){
     stop()
-    $('matrixLabel').textContent=obj.name+' / '+pad(k)
-    const a=matrix().transpose().toArray()
+    $('matrixLabel').textContent=obj.name+' / '+(isObject?'物体位姿':pad(k))
+    $('matrixHint').textContent=isObject?'从物体系变换到带面参考系。前三列为物体 X、Y、Z 轴的方向，最后一列为原点位置，单位为米。':'从 Piper TCP 变换到所选坐标系，平移单位为米。'
+    const a=(isObject?local.matrixWorld.clone():matrix()).transpose().toArray()
     const rows=[0,4,8,12].map(i=>a.slice(i,i+4))
-    $('matrixVal').textContent=$('frame').selectedOptions[0].text+' ← Piper TCP\n\n'+
+    $('matrixVal').textContent=(isObject?'带面参考系 ← 物体系':$('frame').selectedOptions[0].text+' ← Piper TCP')+'\n\n'+
         rows.map(row=>row.map(x=>x.toFixed(6).padStart(10)).join(' ')).join('\n')
     $('download').onclick=()=>{
-        const dataOut={name:obj.name,k,frame:$('frame').value,units:'m',T_frame_tcp:rows,
+        const transform=isObject?{frame:'belt',T_belt_object:rows}:{k,frame:$('frame').value,T_frame_tcp:rows}
+        const dataOut={name:obj.name,...transform,units:'m',
             yaw_offset_deg:+$('yaw').value,lift_m:lift(),source:data.path,sha256:data.sha}
-        save('data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(dataOut,null,2)),obj.name+'_'+pad(k)+'.json')
+        save('data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(dataOut,null,2)),obj.name+'_'+(isObject?'frame':pad(k))+'.json')
     }
     $('numbers').showModal()
 }
+$('matrix').onclick=()=>showMatrix(false)
+$('objectMatrix').onclick=()=>showMatrix(true)
 $('all').onclick=async()=>{
     if(thumbs.length || !renderer){showAtlas();return}
     stop()
@@ -768,7 +908,9 @@ document.addEventListener('keydown',e=>{
     if(!$('atlas').hidden){if(e.key==='Escape')back();return}
     if(!e.key.startsWith('Arrow'))return
     e.preventDefault()
-    if(['ArrowLeft','ArrowRight'].includes(e.key))choose(k+(e.key==='ArrowLeft'?-1:1))
+    if(['ArrowLeft','ArrowRight'].includes(e.key)){
+        if(mode!=='object')choose(k+(e.key==='ArrowLeft'?-1:1))
+    }
     else{
         const items=[...document.querySelectorAll('.item')]
         if(!items.length)return

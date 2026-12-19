@@ -215,6 +215,16 @@ env:
     gateMae: 0.3
     annealEndFraction: 0.8
     tauClip: 4.5
+  # Optional ESRA categorical grasp/horizon and conditional Gaussian corrections.
+  # on uses these values. wide uses the Level02 preset in utils/config.py.
+  hybridGrasp:
+    enabled: false
+    positionLimit: 0.01       # m, local translation norm
+    rotationLimitDeg: 10.0   # deg, local rotation angle
+    approachLimit: 0.08      # m, maximum approach standoff
+    lockDistance: 0.20       # m, TCP to object origin
+    closeDistance: 0.20      # m, enter the lift head only after a near close command
+    correctionStd: 0.5       # initial raw Gaussian std for the six pose adjustments
   posePrediction:
     enabled: true
     gfmFuturePoses: true

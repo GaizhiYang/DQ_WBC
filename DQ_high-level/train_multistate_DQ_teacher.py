@@ -26,11 +26,13 @@ from utils.config import (load_cfg, get_params, copy_cfg, configure_teacher_expe
                           apply_action_scaling_config, apply_reward_options, apply_margin_config,
                           apply_ee_delta_limits, apply_critic_history_config, saved_history_frames,
                           teacher_robot_start_pose, validate_teacher_robot_config, apply_esra_config,
-                          select_objects, apply_velocity_obs_config, apply_perception_config)
+                          select_objects, apply_velocity_obs_config, apply_perception_config,
+                          apply_hybrid_grasp_config, validate_hybrid_grasp_config)
 import utils.wrapper as wrapper
 import time
 from legged_gym.envs.manip_loco.b1z1_config import B1Z1RoughCfg
 from modules.predictattention import PredictAttentionSelector, teacher_gfm_kwargs
+from modules.hybrid_grasp import HybridGraspMixin, PACKED_WIDTH
 from utils.tsil_checkpoint import (TemporalCheckpointMetadata, read_temporal_checkpoint,
                                    restore_temporal_arguments)
 # Re-exported: rollout scripts import get_predict_point from this entry point.
@@ -449,6 +451,11 @@ class Policy(GaussianMixin, Model, PredictAttentionSelector):
                                               self.critic_only_blocks))
         return actions, self.log_std_parameter, {}
 
+
+class HybridGraspPolicy(HybridGraspMixin, Policy):
+    """Choose an ESRA grasp and condition the continuous D1 action on it."""
+
+
 class Value(DeterministicMixin, Model, PredictAttentionSelector):
     def __init__(self, observation_space, action_space, device, num_features, encode_dim, camera_6p_tensor, grasp_cv_tensor, cube_init_tensor,
                  num_future_pose_obs=0, num_tsil_obs=0, critic_time_index=None, actor_history_frames=1,
@@ -630,6 +637,24 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     # A saved run's own limits when evaluating its checkpoint (0.02 m / 0.06 rad if it predates them).
     ee_limits = apply_ee_delta_limits(cfg, args.checkpoint if is_eval else None)
     cprint(f"Teacher EE-goal increment limits per step: {ee_limits}", "yellow")
+    hybrid_settings = apply_hybrid_grasp_config(cfg, args)
+    args.hybrid_grasp = hybrid_settings["enabled"]
+    if not is_eval:
+        # The run writer intentionally keeps an existing YAML and metadata.
+        # Mixing two architectures under the same name would make it unloadable.
+        metadata_path = Path(args.experiment_dir) / args.wandb_name / "teacher_run.json"
+        if metadata_path.is_file():
+            metadata = json.loads(metadata_path.read_text())
+            previous = metadata.get("arguments", {})
+            if bool(previous.get("hybrid_grasp")) != args.hybrid_grasp:
+                raise ValueError("RUN_NAME already belongs to a different hybrid_grasp setting. "
+                                 "Use a new run name for the other policy.")
+            if args.hybrid_grasp:
+                saved_cfg = load_cfg(metadata_path.parent / Path(metadata["config_file"]).name)
+                if validate_hybrid_grasp_config(saved_cfg["env"]) != hybrid_settings:
+                    raise ValueError("RUN_NAME already has different hybrid grasp limits. Use a new run name.")
+    if args.hybrid_grasp:
+        cprint(f"Teacher hybrid grasp: {hybrid_settings}", "yellow")
     cfg['env']["near_goal_stop"] = args.near_goal_stop
     cfg['env']["obj_move_prob"] = args.obj_move_prob
     if args.debug:
@@ -684,7 +709,15 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     encode_dim = 0 if args.no_feature else 128
     models_ppo = {}
     gfm_kwargs = teacher_gfm_kwargs(env)
-    models_ppo["policy"] = Policy(env.observation_space, env.action_space, device, num_features, encode_dim, camera_6p_tensor, grasp_cv_tensor, cube_init_tensor, use_tanh=args.use_tanh, clip_actions=args.use_tanh, deterministic=args.eval, action_scaling=action_scaling, **gfm_kwargs)
+    policy_cls = HybridGraspPolicy if args.hybrid_grasp else Policy
+    policy_kwargs = dict(hybrid_settings=hybrid_settings, ee_limits=ee_limits) if args.hybrid_grasp else {}
+    models_ppo["policy"] = policy_cls(
+        env.observation_space, env.action_space, device, num_features, encode_dim,
+        camera_6p_tensor, grasp_cv_tensor, cube_init_tensor, use_tanh=args.use_tanh,
+        clip_actions=args.use_tanh, deterministic=args.eval, action_scaling=action_scaling,
+        **gfm_kwargs, **policy_kwargs)
+    if args.hybrid_grasp:
+        env.on_policy_reset = models_ppo["policy"].clear
     models_ppo["value"] = Value(env.observation_space, env.action_space, device, num_features, encode_dim, camera_6p_tensor, grasp_cv_tensor, cube_init_tensor, **gfm_kwargs)
     
     cfg_ppo = deepcopy(PPO_DEFAULT_CONFIG)
@@ -720,6 +753,9 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         from utils.esra_ppo import ESRAStateScaler
         cfg_ppo["state_preprocessor"] = ESRAStateScaler
         cfg_ppo["state_preprocessor_kwargs"]["unclipped"] = models_ppo["policy"].stacked_geometry_channels()
+        if args.hybrid_grasp:
+            from utils.hybrid_ppo import RolloutScaler
+            cfg_ppo["state_preprocessor"] = RolloutScaler
     cfg_ppo["value_preprocessor"] = RunningStandardScaler
     cfg_ppo["value_preprocessor_kwargs"] = {"size": 1, "device": device}
     cfg_ppo["tsil"] = deepcopy(cfg["env"]["tsil"])
@@ -739,7 +775,14 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         # cfg_ppo["experiment"]["wandb_kwargs"]["resume"] = True
         
     agent_class, agent_kwargs = PPO, {}
-    if cfg["env"]["tsil"]["enabled"]:
+    # Only the training memory stores [mode, choice, raw sample]. Both models,
+    # the environment and the evaluation agent keep the original 9-D interface.
+    memory_action_space = env.action_space
+    if args.hybrid_grasp and not is_eval:
+        from utils.hybrid_ppo import HybridPPO
+        agent_class, agent_kwargs = HybridPPO, {"esra_env": env._env}
+        memory_action_space = PACKED_WIDTH
+    elif cfg["env"]["tsil"]["enabled"]:
         from utils.tsil_ppo import TSILPPO
         agent_class, agent_kwargs = TSILPPO, {"tsil_env": env._env}
     elif margin_settings["hits"] == "replay":
@@ -756,11 +799,15 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
             memory=memory,
             cfg=cfg_ppo,
             observation_space=env.observation_space,
-            action_space=env.action_space,
+            action_space=memory_action_space,
             device=device, **agent_kwargs)
     if esra_layout is not None:
         # Evaluation (plain PPO) needs it too; the scaler's statistics load with the checkpoint.
         models_ppo["policy"].attach_state_scaler(agent._state_preprocessor)
+    if is_eval and args.hybrid_grasp:
+        # HybridPPO inherits ESRAPPO's checkpoint format, including this schedule.
+        from utils.esra_ppo import ESRASchedule
+        agent.checkpoint_modules["esra_schedule"] = ESRASchedule(device)
     if cfg["env"]["tsil"]["enabled"]:
         agent.checkpoint_modules["tsil_metadata"] = TemporalCheckpointMetadata(
             experiment_cfg, args, env.observation_space.shape[0], env.tsil_time_reference)
@@ -808,10 +855,12 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         if esra_settings["enabled"] or esra_layout is not None:
             for source in ('modules/esra.py', 'utils/esra_ppo.py', 'utils/margin_task.py'):
                 wandb.save(source, policy='now')
+        if args.hybrid_grasp:
+            for source in ('modules/hybrid_grasp.py', 'utils/hybrid_ppo.py'):
+                wandb.save(source, policy='now')
     if not args.eval:
         if not os.path.exists(os.path.join(args.experiment_dir, args.wandb_name, cfg_file)):
             copy_cfg(file_path, os.path.join(args.experiment_dir, args.wandb_name), cfg=experiment_cfg)
-        metadata_path = Path(args.experiment_dir) / args.wandb_name / "teacher_run.json"
         if not metadata_path.exists():
             metadata_path.parent.mkdir(parents=True, exist_ok=True)
             with metadata_path.open("w") as stream:

@@ -1,0 +1,10 @@
+object,n,a,b,a_only,b_only,both,neither,paired_grip_count,abs_grip_change_deg,abs_heading_change_deg
+sugar_box,216,182,10,180,8,2,26,216,2.176,2.153
+lipton_tea,216,147,1,147,1,0,68,195,2.83,1.654
+phillips_screwdriver,216,204,74,136,6,68,6,216,2.478,1.596
+plastic_banana,216,215,59,156,0,59,1,216,2.129,1.43
+power_drill,216,5,121,0,116,5,95,198,3.421,2.727
+pitcher,216,20,28,13,21,7,175,209,2.679,1.74
+blue_tea_box,216,213,213,3,3,210,0,216,2.136,1.242
+book_holder_3,216,173,154,51,32,122,11,212,2.619,1.562
+clear_box,216,208,204,7,3,201,5,214,1.83,1.061

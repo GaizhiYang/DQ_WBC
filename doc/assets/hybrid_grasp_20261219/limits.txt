@@ -1,0 +1,22 @@
+random 1 10 2 / 1242 0.16 %
+random 4 40 590 / 1242 47.5 %
+random 5 45 764 / 1242 61.51 %
+random 6 60 966 / 1242 77.78 %
+   sugar_box 19 / 21
+   lipton_tea 17 / 17
+   power_drill 0 / 17
+   pitcher 0 / 7
+random 8 60 991 / 1242 79.79 %
+offset 1 10 3 / 647 0.46 %
+offset 4 40 239 / 647 36.94 %
+offset 5 45 311 / 647 48.07 %
+offset 6 60 438 / 647 67.7 %
+   sugar_box 41 / 44
+   lipton_tea 43 / 43
+   power_drill 3 / 24
+   pitcher 0 / 15
+offset 8 60 464 / 647 71.72 %
+Median steps before close 20/30 cm 4.0 6.0
+limits 0.01 10.0 0.5 median change mm/deg 0.893 0.24
+limits 0.06 60.0 0.5 median change mm/deg 5.128 1.46
+limits 0.06 60.0 0.15 median change mm/deg 1.952 0.512

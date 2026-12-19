@@ -1,0 +1,5 @@
+ref,other,n,init_max,ref_lift,alt_lift,ref_ok,alt_ok,lost,gained,eligible,matched_k,matched,max_drift,risk_available
+cart-cart-38137-12-read,cart-cart-38137-12-pause,540,0.0,486,465,481,457,42,18,540,540,540,0.0,540
+cart-hard-38137-12-read,cart-hard-38137-12-pause,540,0.0,458,443,456,437,44,25,539,538,537,0.10004619508981705,537
+w2-belt-38137-12-read,w2-belt-38137-12-pause,540,0.0,421,387,413,377,58,22,540,540,540,0.0,540
+w2-switch-38137-12-read,w2-switch-38137-12-pause,540,0.0,383,355,365,342,59,36,540,540,540,0.0,540

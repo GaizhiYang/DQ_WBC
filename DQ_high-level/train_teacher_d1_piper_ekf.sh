@@ -55,6 +55,18 @@ Loss weights: --esra_aux_weight, --esra_sel_weight, --esra_tau_weight,
 --esra_pos_weight, --esra_cons_weight (0 removes a term); --esra_gate_mae.
 If the PPO update runs out of GPU memory, add --esra_checkpoint_tokens.
 
+Hybrid grasp (off by default, env.hybridGrasp in the D1 YAML).
+  --hybrid_grasp wide  6 cm / 60 deg, lock at 30 cm, transition to lift within 20 cm
+  --hybrid_grasp on    sample a grasp and horizon, then adjust the selected pose
+  --hybrid_grasp off   keep the original actor and PPO
+Use with --esra, without --esra_supervision or --esra_privileged_actor.
+Example for the Level02 shape bank with the current-time reward:
+  OBJECTS=shapes26 SEED=44 RUN_NAME=hybrid_wide_current_time_level02_shapes26_s44 \
+    bash DQ_high-level/train_teacher_d1_piper_ekf.sh --motion_level Level02 --stop_after 30000 \
+    --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online \
+    --reach_goal position --esra_privileged_critic --margin_reward --margin_potential current_time \
+    --hybrid_grasp wide --esra_checkpoint_tokens
+
 Camera perception (off by default: the actor sees the true object pose at every step).
   --perception    two simulated D435s, on the chassis front face and beside the gripper
                   (env.perception in data/cfg/DQ_teacher_d1_piper.yaml): the actor's object

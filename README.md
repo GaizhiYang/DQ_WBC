@@ -1,10 +1,35 @@
 ## Level02 传送带抓取实验（D1 + Piper-L）
 
-在仓库根目录执行 `conda activate dqwbc`。先跑 **ITG** 和 **GFM + EKF**，再跑 **B** 检验拦截时间奖励的作用。训练默认启用 W&B，如需关闭，在命令末尾加 `--no-wandb`。
+在仓库根目录执行 `conda activate dqwbc`。训练默认启用 W&B，如需关闭，在命令末尾加 `--no-wandb`。
 
 各组使用 `OBJECTS=shapes26`，只加载 [`keep` 名单](DQ_high-level/data/cfg/DQ_teacher_d1_piper_shapes.yaml)中的 26 件物体，每件保留 30 个 Contact-GraspNet 候选和原有 PointNet 特征。复现 45 件实验时使用 `OBJECTS=shapes`，另设 `RUN_NAME`。`OBJECTS=all` 仍对应旧版 30 件物体。
 
 种子 44，训练到 30,000 步。传送带沿 ±Y 直线运动，速度 0.30～0.50 m/s，带面宽 0.30 m，高 0.30～0.60 m，物体初始偏航角随机偏移 ±180°。[场景与动作限幅配置](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml)
+
+### 抓姿选择与局部修正（混合动作 PPO）
+
+保持原 `current_time` 奖励。先从 30 个抓法和 4 个时刻中选一组，再在选中抓姿的局部坐标系内调整位置与姿态。保留原来的 9 维环境动作。训练计划仍为 120,000 步，`--stop_after 30000` 在本次运行 30,000 步后存档退出。
+
+```bash
+OBJECTS=shapes26 SEED=44 RUN_NAME=hybrid_wide_current_time_level02_shapes26_s44 \
+  bash DQ_high-level/train_teacher_d1_piper_ekf.sh \
+  --motion_level Level02 --stop_after 30000 \
+  --esra --future_pose_horizons 0.30 0.60 0.90 \
+  --reach_model new:mlp --reach_online --reach_goal position \
+  --esra_privileged_critic --margin_reward --margin_potential current_time \
+  --hybrid_grasp wide --esra_checkpoint_tokens
+```
+
+| 开关 | 抓姿修正上限 | 锁定距离 | 负开度指令触发抬升头的距离 | 前六维初始标准差 |
+|---|---|---|---|---|
+| `--hybrid_grasp wide`（推荐） | 6 cm、60° | 30 cm | 20 cm | 0.15 |
+| `--hybrid_grasp on`（按 YAML） | 1 cm、10° | 20 cm | 20 cm | 0.5 |
+| `--hybrid_grasp off`（默认） | 使用原策略 | — | — | — |
+
+- [wide 参数](DQ_high-level/utils/config.py) 和 [on 的 YAML 参数](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml) 都保留 8 cm 退距、单轴每步 2 cm 与 0.06 rad 限制。锁定后可继续选预测时刻和修正位姿。负开度指令仍直接控制夹爪，20 cm 只约束切换到抬升头的时机。
+- 新配置使用独立的 `RUN_NAME` 从头训练。评估和续训从保存的 YAML 读取修正范围。保留 `--esra`，关闭 ESRA 辅助监督和特权 Actor。
+- **检查日志**。TensorBoard 的 `Hybrid grasp` 下记录锁定比例、闭爪后比例、预测时刻、平移和旋转修正、退距及探索标准差。负开度指令只触发阶段切换，抓稳率仍看 `SuccessRate`。
+- **小规模检查**。默认 8,192 个环境。先在小显存设备上检查时，可在命令开头加 `NUM_ENVS=52`，改用独立的 `RUN_NAME`，把 `--stop_after` 改为 `240` 并加 `--no-wandb`。
 
 ### ITG 主实验
 
@@ -51,6 +76,12 @@ OBJECTS=shapes26 SEED=44 RUN_NAME=esra_current_distance_level02_shapes26_s44 bas
 <summary>Level02 评估命令（25k 检查点，每件物体 100 回合）</summary>
 
 等对应训练目录生成 `checkpoints/agent_25000.pt` 后，执行该组命令。共用评估脚本通过 `--motion_level Level02` 选择传送带场景。每组共 2,600 回合，结果保存在该组的 `eval/level02_*` 目录。
+
+**抓姿选择与局部修正**
+
+```bash
+bash DQ_high-level/eval_level03_multi.sh --run_dir DQ_high-level/DQ_teacher/d1-piper-pick-shapes26-ekf/hybrid_wide_current_time_level02_shapes26_s44 --motion_level Level02 --checkpoint 25000 --seed 2026 --envs_per_object 20 --episodes_per_object 100
+```
 
 **ITG**
 

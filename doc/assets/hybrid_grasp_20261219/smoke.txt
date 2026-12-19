@@ -1,0 +1,23 @@
+ppo_check
+Actor MLP input: 95 x 4 + 128 static + 32 ESRA = 540
+Critic MLP input: 113 x 4 + 128 static = 580
+LAYOUT {'frame_width': 287, 'object_pose': 0, 'ee_position': 6, 'ee_rotation': 9, 'arm_joints': 27, 'gripper': [33, 1], 'commands': [56, 2], 'future_poses': 79, 'future_valid': 97, 'horizons': [0.3, 0.6, 0.9], 'grasp_positions': 98, 'grasp_rotations': 188, 'num_candidates': 30, 'last_action': [278, 9]}
+REPLAY 24 1.9669532775878906e-06 mode_counts [1248, 0, 0]
+UPDATED {'step': 24, 'max_ratio_error': 1.9669532775878906e-06, 'selection_change': 0.009527727961540222, 'correction_change': 0.006957928650081158}
+REPLAY 48 1.9669532775878906e-06 mode_counts [1248, 0, 0]
+UPDATED {'step': 48, 'max_ratio_error': 1.9669532775878906e-06, 'selection_change': 0.006121218204498291, 'correction_change': 0.006041285581886768}
+CHECK_OK [{"step": 24, "max_ratio_error": 1.9669532775878906e-06, "selection_change": 0.009527727961540222, "correction_change": 0.006957928650081158}, {"step": 48, "max_ratio_error": 1.9669532775878906e-06, "selection_change": 0.006121218204498291, "correction_change": 0.006041285581886768}]
+near_check
+Actor MLP input: 95 x 4 + 128 static + 32 ESRA = 540
+Critic MLP input: 113 x 4 + 128 static = 580
+LAYOUT {'frame_width': 287, 'object_pose': 0, 'ee_position': 6, 'ee_rotation': 9, 'arm_joints': 27, 'gripper': [33, 1], 'commands': [56, 2], 'future_poses': 79, 'future_valid': 97, 'horizons': [0.3, 0.6, 0.9], 'grasp_positions': 98, 'grasp_rotations': 188, 'num_candidates': 30, 'last_action': [278, 9]}
+Actor MLP input: 95 x 4 + 128 static + 32 ESRA = 540
+WARM_START 25 near 41
+REPLAY 24 1.9073486328125e-06 mode_counts [880, 179, 189]
+UPDATED {'step': 24, 'max_ratio_error': 1.9073486328125e-06, 'selection_change': 0.009665638208389282, 'correction_change': 0.008868541568517685}
+REPLAY 48 1.9669532775878906e-06 mode_counts [1161, 82, 5]
+UPDATED {'step': 48, 'max_ratio_error': 1.9669532775878906e-06, 'selection_change': 0.0036606714129447937, 'correction_change': 0.005826703272759914}
+CHECK_OK [{"step": 24, "max_ratio_error": 1.9073486328125e-06, "selection_change": 0.009665638208389282, "correction_change": 0.008868541568517685}, {"step": 48, "max_ratio_error": 1.9669532775878906e-06, "selection_change": 0.0036606714129447937, "correction_change": 0.005826703272759914}]
+PASS: 2172 observations, 12 replay fields, 9 executed controls, free/locked/post masks, invalid forecasts
+PASS: shuffled replay without RNG, joint density, hidden critic labels excluded, padding ignored, reset
+PASS: gripper symmetry, local 8 mm / 5 deg correction, approach point, normalized command limits

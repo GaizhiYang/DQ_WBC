@@ -1,0 +1,279 @@
+"""CPU tests for D1/Piper conditional grasp selection and its real PPO update."""
+import json
+import math
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+import torch
+import yaml
+from skrl.memories.torch import RandomMemory
+from skrl.resources.preprocessors.torch import RunningStandardScaler
+
+from modules import esra
+from modules.hybrid_grasp import HybridGraspMixin, PACKED_WIDTH, align_jaws, decode_grasp
+from modules.reachability import matrix_to_6d
+from test_actor_history import FakeTask
+from test_teacher_gfm import Policy, Value
+from utils import config
+from utils.hybrid_ppo import HybridPPO, RolloutScaler
+from utils.wrapper import IsaacGymPreview3Wrapper
+
+ROOT = Path(__file__).resolve().parents[1]
+SETTINGS = dict(config.HYBRID_GRASP_DEFAULTS, enabled=True)
+LIMITS = dict(eeDeltaPositionLimit=.02, eeDeltaRotationLimit=.06)
+LAYOUT = esra.validate_esra_layout(dict(
+    frame_width=287, object_pose=0, ee_position=6, ee_rotation=9, arm_joints=27,
+    gripper=[33, 1], commands=[56, 2], future_poses=79, future_valid=97,
+    horizons=[.3, .6, .9], grasp_positions=98, grasp_rotations=188,
+    num_candidates=30, last_action=[278, 9]))
+
+
+class HybridPolicy(HybridGraspMixin, Policy):
+    pass
+
+
+def models(checkpoint=False, hybrid=SETTINGS):
+    args = (2172, 9, "cpu", 1024, 128, None, None, None)
+    settings = dict(config.ESRA_DEFAULTS, enabled=True, layout=LAYOUT,
+                    privilegedCritic=True, checkpointTokens=checkpoint)
+    kwargs = dict(num_future_pose_obs=19, critic_time_index=-209, esra_index=-220, esra_width=11,
+                  static_feature_size=1024, actor_history_frames=4, critic_history_frames=4, esra=settings)
+    pi = HybridPolicy(*args, **kwargs, hybrid_settings=hybrid, ee_limits=LIMITS, action_scaling="normalized")
+    pi.attach_state_scaler(RolloutScaler(2172, pi.stacked_geometry_channels(), device="cpu"))
+    return pi, Value(*args, **kwargs)
+
+
+def states(batch=8):
+    x = torch.randn(batch, 2172) * .04
+    f = x[:, -287:]
+    f[:, 97] = 1.
+    f[1:3, 97] = 0.
+    for start in (9, 61):
+        f[:, start:start + 6] = matrix_to_6d(esra.rpy_to_matrix(torch.randn(batch, 3) * .2))
+    f[:, 188:278] = torch.randn(batch, 90)
+    return x
+
+
+class ConfigTests(unittest.TestCase):
+    def test_wide_profile_and_legacy_lock(self):
+        cfg = config.load_cfg(ROOT / "data/cfg/DQ_teacher_d1_piper_shapes26.yaml")
+        cfg["env"].update(actionScaling="normalized")
+        cfg["env"]["esra"]["enabled"] = True
+        args = config.get_params(["--hybrid_grasp", "wide"])
+        wide = config.apply_hybrid_grasp_config(cfg, args)
+        self.assertEqual(wide, config.HYBRID_GRASP_WIDE)
+        self.assertEqual(config.apply_hybrid_grasp_config(cfg, config.get_params([])), wide)
+        legacy = config.validate_hybrid_grasp_config({"hybridGrasp": {"lockDistance": .16}})
+        self.assertEqual(legacy["closeDistance"], .16)
+        self.assertEqual(legacy["correctionStd"], .5)
+        with self.assertRaisesRegex(ValueError, "correctionStd"):
+            config.validate_hybrid_grasp_config({"hybridGrasp": {"correctionStd": 0}})
+
+    def test_switch_legacy_and_rejected_combinations(self):
+        cfg = config.load_cfg(ROOT / "data/cfg/DQ_teacher_d1_piper_shapes26.yaml")
+        env = cfg["env"]
+        self.assertFalse(config.apply_hybrid_grasp_config(cfg, config.get_params([]))["enabled"])
+        on = config.get_params(["--hybrid_grasp", "on"])
+        with self.assertRaisesRegex(ValueError, "requires --esra"):
+            config.apply_hybrid_grasp_config(cfg, on)
+        env.update(actionScaling="normalized")
+        env["posePrediction"].update(enabled=True, horizons=[.3, .6, .9])
+        env["esra"].update(enabled=True)
+        self.assertEqual(config.apply_hybrid_grasp_config(cfg, on), SETTINGS)
+        self.assertTrue(config.apply_hybrid_grasp_config(cfg, config.get_params([]))["enabled"])
+        self.assertFalse(config.apply_hybrid_grasp_config(
+            cfg, config.get_params(["--hybrid_grasp", "off"]))["enabled"])
+        with self.assertRaisesRegex(ValueError, "positionLimit"):
+            config.validate_hybrid_grasp_config(dict(env, hybridGrasp={"positionLimit": float("nan")}))
+        with self.assertRaisesRegex(ValueError, "normalized"):
+            config.validate_hybrid_grasp_config(dict(env, actionScaling="legacy"), True)
+
+    def test_saved_architecture_and_limits_override_launcher_yaml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "teacher_run.json").write_text(json.dumps({"config_file": "saved.yaml"}))
+            saved = dict(SETTINGS, lockDistance=.13)
+            (base / "saved.yaml").write_text(yaml.safe_dump(
+                {"env": {"compactTeacherObs": True, "hybridGrasp": saved}}))
+            args = config.get_params(["--checkpoint", str(base / "checkpoints/agent_24.pt")])
+            cfg = config.load_cfg(ROOT / "data/cfg/DQ_teacher_d1_piper.yaml")
+            config.configure_teacher_experiment(cfg, args)
+            self.assertEqual(cfg["env"]["hybridGrasp"], saved)
+            args.hybrid_grasp = False
+            with self.assertRaisesRegex(ValueError, "architecture"):
+                config.configure_teacher_experiment(cfg, args)
+            args.hybrid_grasp = "wide"
+            with self.assertRaisesRegex(ValueError, "saved grasp settings"):
+                config.configure_teacher_experiment(cfg, args)
+
+
+class PolicyTests(unittest.TestCase):
+    def setUp(self):
+        torch.manual_seed(441)
+        self.pi, self.value = models()
+        self.x = states()
+        self.pi.mode = torch.tensor([0, 0, 7, 7, 31, 31, 3, 9])
+
+    def test_joint_likelihood_masks_and_shuffled_replay(self):
+        pi = self.pi
+        x = pi._esra_scaler(self.x)
+        actions, logp, out = pi.act({"states": x})
+        self.assertEqual(actions.shape, (8, 9))
+        self.assertEqual(out["packed"].shape, (8, 12))
+        self.assertLessEqual(actions.abs().max().item(), 1.)
+        prob = out["probabilities"]
+        self.assertEqual(prob[1, 30:].sum(), 0)
+        self.assertEqual(prob[2, 6], 1)
+        self.assertEqual((prob[3] > 0).nonzero().flatten().tolist(), [6, 36, 66, 96])
+        self.assertTrue((out["log_d"][[2, 4, 5]] == 0).all())
+        torch.testing.assert_close(logp[:, 0], out["log_d"] + out["log_c"])
+        pi.clear()
+        order = torch.randperm(len(x))
+        rng = torch.random.get_rng_state()
+        replay = out["packed"][order]
+        a, lp, _ = pi.act({"states": x[order], "taken_actions": replay})
+        self.assertTrue(torch.equal(rng, torch.random.get_rng_state()))
+        self.assertIsNone(pi.mode)
+        torch.testing.assert_close(lp, logp[order])
+        torch.testing.assert_close(a, actions[order])
+        # Critic-only labels and the padded slot can change without affecting PPO.
+        x[:, 1024:].reshape(8, 4, 287)[:, :, 67:79] = 100.
+        replay[replay[:, 0] == pi.post_mode, 8] = 1000.
+        a, lp, _ = pi.act({"states": x[order], "taken_actions": replay})
+        torch.testing.assert_close(lp, logp[order])
+        torch.testing.assert_close(a, actions[order])
+
+    def test_wide_locks_earlier_without_switching_to_lift(self):
+        pi, _ = models(hybrid=config.HYBRID_GRASP_WIDE)
+        pi.deterministic = True
+        torch.testing.assert_close(pi.pre_log_std.exp(), torch.tensor([.15] * 6 + [.5] * 4))
+        torch.testing.assert_close(pi.log_std_parameter.exp(), torch.full((9,), .5))
+        x = self.x[:3]
+        frame = x[:, -287:]
+        frame[:, 6:9] = frame[:, :3]
+        frame[:, 6] += torch.tensor([.32, .25, .18])
+        with torch.no_grad():
+            pi.correction.weight.zero_()
+            pi.correction.bias[7] = -1.
+            _, _, out = pi.act({"states": pi._esra_scaler(x)})
+            self.assertEqual(pi.mode.tolist(), [0, int(out["choice"][1]) % 30 + 1, 31])
+
+    def test_deterministic_lock_close_reopen_and_partial_reset(self):
+        pi = self.pi
+        pi.clear()
+        pi.deterministic = True
+        self.x[:, -287 + 6:-287 + 9] = self.x[:, -287:-287 + 3]
+        inputs = {"states": pi._esra_scaler(self.x)}
+        with torch.no_grad():
+            pi.correction.weight.zero_()
+            pi.correction.bias[7] = 1.
+            a, _, info = pi.act(inputs)
+            torch.testing.assert_close(info["mean_actions"], a)
+            torch.testing.assert_close(pi.mode, info["choice"] % 30 + 1)
+            pi.correction.bias[7] = -1.
+            pi.act(inputs)
+            self.assertTrue((pi.mode == pi.post_mode).all())
+            pi.clear(torch.arange(8) % 2 == 0)
+            self.assertTrue((pi.mode[::2] == 0).all() and (pi.mode[1::2] == 31).all())
+            pi.net[-1].weight.zero_()
+            pi.net[-1].bias[6] = 1.
+            pi.act(inputs)
+            self.assertTrue((pi.mode[1::2] == 0).all())
+
+    def test_reset_callback_without_training_transition(self):
+        for frames in (1, 4):
+            raw = FakeTask()
+            env = IsaacGymPreview3Wrapper(raw, actor_history_frames=frames)
+            self.pi.clear()
+            env.on_policy_reset = self.pi.clear
+            env.reset()
+            env.step(None)
+            self.pi.mode = torch.tensor([2, 31])
+            raw.reset_buf[0] = 1
+            env.reset()
+            self.assertEqual(self.pi.mode.tolist(), [0, 31])
+
+    def test_geometry_in_local_frame_and_custom_command_limits(self):
+        r = esra.rpy_to_matrix(torch.tensor([[0., 0., math.pi / 2]]))
+        eye = torch.eye(3)[None]
+        torch.testing.assert_close(align_jaws(r, eye), align_jaws(r * torch.tensor([-1., -1., 1.]), eye))
+        sample = torch.zeros(1, 10)
+        sample[:, 0] = math.atanh(.8)
+        sample[:, 5] = math.atanh(.5)
+        zero = torch.zeros(1, 3)
+        limits = dict(LIMITS, eeDeltaPositionLimit=.08, eeDeltaRotationLimit=.2)
+        action, center, angle, point = decode_grasp(sample, zero, r, zero, r, torch.tensor([False]),
+                                                   SETTINGS, limits)
+        torch.testing.assert_close(center, torch.tensor([[0., .008, 0.]]))
+        torch.testing.assert_close(point, torch.tensor([[0., .008, -.04]]))
+        torch.testing.assert_close(angle, esra.rpy_to_matrix(torch.tensor([[0., 0., math.radians(95.)]])))
+        torch.testing.assert_close(action[0, :6], torch.tensor([0., .1, -.5, 0., 0., math.radians(5.) / .2]))
+
+    def test_checkpointed_selection_has_identical_gradients(self):
+        pi = self.pi
+        x = pi._esra_scaler(self.x)
+        with torch.no_grad():
+            replay = pi.act({"states": x})[2]["packed"]
+
+        def gradients(enabled):
+            pi.esra_selector.checkpoint_tokens = enabled
+            pi.zero_grad()
+            _, logp, _ = pi.act({"states": x, "taken_actions": replay})
+            (-logp.mean()).backward()
+            return {name: p.grad.clone() for name, p in pi.named_parameters() if p.grad is not None}
+
+        actual = gradients(True)
+        torch.testing.assert_close(actual, gradients(False))
+        for key in ("esra_selector.score_out.weight", "correction.weight", "net.6.weight"):
+            self.assertGreater(actual[key].abs().max(), 0)
+
+    def test_real_ppo_buffer_and_update(self):
+        pi = self.pi
+        pi.esra_selector.checkpoint_tokens = True
+        cfg = dict(rollouts=4, learning_epochs=2, mini_batches=2, learning_rate=1e-3, grad_norm_clip=1.,
+                   clip_predicted_values=True, value_clip=.2, entropy_loss_scale=0.,
+                   state_preprocessor=RolloutScaler,
+                   state_preprocessor_kwargs=dict(size=2172, unclipped=pi.stacked_geometry_channels(), device="cpu"),
+                   value_preprocessor=RunningStandardScaler, value_preprocessor_kwargs=dict(size=1, device="cpu"),
+                   experiment=dict(write_interval=0, checkpoint_interval=0))
+        env = SimpleNamespace(cfg={"env": {"esra": dict(config.ESRA_DEFAULTS, enabled=True)}})
+        agent = HybridPPO(models={"policy": pi, "value": self.value}, memory=RandomMemory(4, 8, device="cpu"),
+                          observation_space=2172, action_space=PACKED_WIDTH, device="cpu", cfg=cfg, esra_env=env)
+        agent.init()
+        scale = agent._state_preprocessor
+        for step in range(4):
+            x = states()
+            with torch.no_grad():
+                a, _, out = agent.act(x, step, 4)
+                done = torch.arange(8).view(-1, 1) == step
+                agent.record_transition(x, a, torch.randn(8, 1), states(), done, torch.zeros_like(done), {}, step, 4)
+                self.assertEqual(pi.mode[step], 0)
+                torch.testing.assert_close(agent.memory.get_tensor_by_name("actions")[step], out["packed"])
+            if step < 3:
+                agent.post_interaction(step, 4)
+        getter = agent.memory.get_tensor_by_name
+        order = torch.randperm(32)
+        with torch.no_grad():
+            x = scale(getter("states").reshape(-1, 2172)[order], train=True)
+            self.assertEqual(float(scale.current_count), 1.)
+            saved = getter("actions").reshape(-1, 12)[order]
+            _, lp, _ = pi.act({"states": x, "taken_actions": saved})
+            torch.testing.assert_close(lp, getter("log_prob").reshape(-1, 1)[order])
+        heads = [pi.esra_selector.score_out.weight, pi.correction.weight, pi.net[-1].weight]
+        before = [p.detach().clone() for p in heads]
+        agent.post_interaction(3, 4)
+        for p, old in zip(heads, before):
+            self.assertGreater((p - old).abs().max(), 0)
+        self.assertEqual(float(scale.current_count), 33.)
+        for param in pi.parameters():
+            self.assertTrue(torch.isfinite(param).all())
+        self.assertIn("Hybrid grasp / locked fraction", agent.tracking_data)
+        # A singleton vectorized environment must not produce NaN variance.
+        scale.observe_rollout(torch.zeros(4, 1, 2172))
+        self.assertTrue(torch.isfinite(scale.running_variance).all())
+
+
+if __name__ == "__main__":
+    unittest.main()

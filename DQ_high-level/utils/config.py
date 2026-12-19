@@ -367,6 +367,18 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
             saved = _saved_teacher_settings(args.checkpoint)
             if saved is not None:
                 env_cfg["compactTeacherObs"] = saved[1].get("compactTeacherObs", False)
+                # The policy architecture and local correction ranges belong to
+                # the checkpoint, even when the launcher passes the base recipe.
+                hybrid = saved[1].get("hybridGrasp", {})
+                enabled = hybrid.get("enabled", saved[0].get("hybrid_grasp") or False)
+                requested = getattr(args, "hybrid_grasp", None)
+                if requested == "wide":
+                    if any(hybrid.get(k) != v for k, v in HYBRID_GRASP_WIDE.items()):
+                        raise ValueError("--hybrid_grasp wide conflicts with the saved grasp settings")
+                    requested = True
+                if requested not in (None, enabled):
+                    raise ValueError("--hybrid_grasp conflicts with the checkpoint's policy architecture")
+                env_cfg["hybridGrasp"] = dict(hybrid, enabled=enabled)
         if not isinstance(env_cfg.setdefault("compactTeacherObs", False), bool):
             raise ValueError("env.compactTeacherObs must be a boolean")
     if getattr(args, "motion_level", None) is not None:
@@ -1118,6 +1130,78 @@ def apply_esra_config(cfg, args):
     return settings
 
 
+HYBRID_GRASP_DEFAULTS = {
+    "enabled": False,
+    "positionLimit": 0.01,      # m, norm of the local translation correction
+    "rotationLimitDeg": 10.0,   # norm of the local rotation vector, degrees
+    "approachLimit": 0.08,      # m, maximum standoff along the approach axis
+    "lockDistance": 0.20,       # m, TCP to object origin
+    "closeDistance": 0.20,      # m, allow transition to the lift head
+    "correctionStd": 0.5,       # initial Gaussian std for the first six dimensions
+}
+
+# A wider workspace does not require six times the initial exploration noise.
+HYBRID_GRASP_WIDE = dict(enabled=True, positionLimit=.06, rotationLimitDeg=60.,
+                         approachLimit=.08, lockDistance=.30, closeDistance=.20, correctionStd=.15)
+
+
+def validate_hybrid_grasp_config(env_cfg, enabled=None):
+    """Validate after resolving ESRA, the observation layout and action scaling."""
+    supplied = env_cfg.get("hybridGrasp", {})
+    if not isinstance(supplied, dict) or set(supplied) - set(HYBRID_GRASP_DEFAULTS):
+        raise ValueError(f"env.hybridGrasp expects a mapping with keys from {sorted(HYBRID_GRASP_DEFAULTS)}")
+    settings = {**HYBRID_GRASP_DEFAULTS, **supplied}
+    # Saved recipes predating separate lock and close distances used a single threshold.
+    if "closeDistance" not in supplied:
+        settings["closeDistance"] = settings["lockDistance"]
+    if enabled == "wide":
+        settings.update(HYBRID_GRASP_WIDE)
+    elif enabled is not None:
+        settings["enabled"] = enabled
+    if type(settings["enabled"]) is not bool:
+        raise ValueError("env.hybridGrasp.enabled must be a boolean")
+    for name in ("positionLimit", "rotationLimitDeg", "approachLimit", "lockDistance",
+                 "closeDistance", "correctionStd"):
+        value = settings[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"env.hybridGrasp.{name} must be positive and finite")
+    if settings["correctionStd"] > 1:
+        raise ValueError("env.hybridGrasp.correctionStd must be at most 1")
+    if settings["enabled"]:
+        esra = validate_esra_config(env_cfg)
+        if not esra["enabled"]:
+            raise ValueError("env.hybridGrasp.enabled requires --esra")
+        if esra["supervision"] or esra["privilegedActor"]:
+            raise ValueError("hybrid grasp requires --no_esra_supervision and --no_esra_privileged_actor")
+        if not env_cfg.get("compactTeacherObs", False):
+            raise ValueError("hybrid grasp requires env.compactTeacherObs=true")
+        if validate_action_scaling(env_cfg) != "normalized":
+            raise ValueError("hybrid grasp requires --action_scaling normalized")
+        if env_cfg.get("tsil", {}).get("enabled") or env_cfg.get("margin", {}).get("hits") == "replay":
+            raise ValueError("hybrid grasp cannot be combined with TSIL or HITS replay")
+    return settings
+
+
+def apply_hybrid_grasp_config(cfg, args):
+    """Keep the original teacher unless enabled explicitly in YAML or on the CLI."""
+    env_cfg = cfg["env"]
+    enabled = getattr(args, "hybrid_grasp", None)
+    settings = validate_hybrid_grasp_config(env_cfg, enabled)
+    if settings["enabled"] and getattr(args, "no_feature", False):
+        raise ValueError("hybrid grasp requires object features; remove --no_feature")
+    if "hybridGrasp" in env_cfg or enabled is not None:
+        env_cfg["hybridGrasp"] = settings
+    return settings
+
+
+def _hybrid_grasp_mode(value):
+    if value == "wide":
+        return value
+    if value not in ("on", "off"):
+        raise argparse.ArgumentTypeError("expected on, wide or off")
+    return value == "on"
+
+
 def get_parser():
     parser = argparse.ArgumentParser(
         prog="Z1 training",
@@ -1267,6 +1351,11 @@ def get_parser():
                              "(<= 0.9 s), an embodied query and a nonlinear readout replace the GFM.")
     parser.add_argument("--no_esra", dest="esra", action="store_false")
     parser.set_defaults(esra=None)
+    parser.add_argument("--hybrid_grasp", nargs="?", const=True, type=_hybrid_grasp_mode, metavar="on|wide|off",
+                        help="Select an ESRA grasp and horizon, then predict a local correction. "
+                             "wide selects 6 cm / 60 degrees with earlier grasp lock. Default follows YAML (off).")
+    parser.add_argument("--no_hybrid_grasp", dest="hybrid_grasp", action="store_false")
+    parser.set_defaults(hybrid_grasp=None)
     parser.add_argument("--esra_checkpoint_tokens", dest="esra_checkpoint_tokens", action="store_true",
                         help="Recompute ESRA's per-token networks in the backward pass (less GPU memory, "
                              "identical results); use it if the PPO update runs out of memory.")

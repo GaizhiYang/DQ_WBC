@@ -144,6 +144,9 @@ class IsaacGymPreview3Wrapper(Wrapper):
 
         self._reset_once = True
         self._obs_dict = None
+        # Stateful policies must see the same per-environment resets as history,
+        # including evaluation waves that never call agent.record_transition().
+        self.on_policy_reset = None
 
     @property
     def observation_space(self):
@@ -183,12 +186,15 @@ class IsaacGymPreview3Wrapper(Wrapper):
         #     self._obs_dict = self._env.reset()
         #     self._reset_once = False
         # return self._obs_dict["obs"], {}
-        reset_mask = self._env.reset_buf.bool().clone() if self.history_frames > 1 else None
+        need_mask = self.history_frames > 1 or self.on_policy_reset is not None
+        reset_mask = self._env.reset_buf.bool().clone() if need_mask else None
         self._obs_dict = self._env.reset()
         if reset_mask is not None:
             # Also handles a raw reset_idx() followed by wrapper.reset().
             reset_mask |= self._env.progress_buf == 0
         self._stack_actor_observations(reset_mask=reset_mask)
+        if self.on_policy_reset is not None:
+            self.on_policy_reset(reset_mask.to(self._obs_dict["obs"].device))
         if self.num_states:
             return self._obs_dict, {}
         return self._obs_dict["obs"], {}

@@ -303,11 +303,15 @@ class ESRASelector(nn.Module):
         return {"z": z, "attention": attention, "logits": logits, "horizons": self.horizons,
                 "tau": self.tau_head(z).squeeze(-1), "target": self.target_head(z)}
 
-    def _attend(self, features, query_hidden, temperature):
-        """Per-token networks: logits / attention [B, H, C] and the pooled value [B, d]."""
+    def score_tokens(self, features, query_hidden):
+        """Shared by the pooled ESRA actor and the discrete grasp selector."""
         keys = self.token_mlp(features) + self.horizon_embedding[None, :, None, :]
         hidden = F.elu(self.score_key(keys) + query_hidden[:, None, None, :])
-        logits = self.score_out(hidden).squeeze(-1)
+        return keys, self.score_out(hidden).squeeze(-1)
+
+    def _attend(self, features, query_hidden, temperature):
+        """Per-token networks: logits / attention [B, H, C] and the pooled value [B, d]."""
+        keys, logits = self.score_tokens(features, query_hidden)
         batch, count, candidates = logits.shape
         attention = torch.softmax(logits.reshape(batch, -1) / temperature, dim=-1)
         attention = attention.reshape(batch, count, candidates)

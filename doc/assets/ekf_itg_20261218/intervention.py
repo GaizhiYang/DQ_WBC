@@ -16,9 +16,7 @@ class Adapter:
         self.r=raw
         self.hold=control=='pause'
         if self.hold:
-            self.when=torch.full((raw.num_envs,),-1,dtype=torch.long,device=raw.margin_all_ids.device)
-            rng=np.random.RandomState(int(os.environ['TEST_SEED'])+941)
-            self.threshold=torch.as_tensor(rng.uniform(.25,.50,raw.num_envs),dtype=torch.float32,device=self.when.device)
+            self.when=None
             return
         self.kind,mm=control.split('_')
         self.sigma=int(mm)/1000.
@@ -99,7 +97,12 @@ class Adapter:
         r._future_object_observations=wrap
     def act(self,k,a):
         if self.hold:
+            if k<5:return a
             x=self.r
+            if self.when is None:
+                self.when=torch.full((x.num_envs,),-1,dtype=torch.long,device=x.margin_all_ids.device)
+                rng=np.random.RandomState(int(os.environ['TEST_SEED'])+941)
+                self.threshold=torch.as_tensor(rng.uniform(.25,.50,x.num_envs),dtype=torch.float32,device=self.when.device)
             go=(self.when<0)&((x.ee_pos-x._cube_root_states[:,:3]).norm(dim=-1)<=self.threshold)&(k>=5)
             self.when[go]=k
             y=a.clone()
