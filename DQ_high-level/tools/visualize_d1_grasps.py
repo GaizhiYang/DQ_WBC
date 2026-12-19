@@ -3,6 +3,7 @@
 From the repo root, using the dqwbc environment for the first Python:
   npm install --prefix /tmp/d1viewer three@0.169.0
   python DQ_high-level/tools/visualize_d1_grasps.py --three /tmp/d1viewer/node_modules/three
+Add --shape-bank data/asset/d1_shapes/inputs_v2.npz for the 26 training objects.
 Pass --browser-python /path/to/python (with playwright and Chrome) to embed
 rendered thumbnails and produce the PNGs. No network is used by the viewer.
 """
@@ -19,6 +20,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 SPEC = ROOT / "data/cfg/DQ_teacher_d1_piper_shapes.yaml"
+TRAIN_SPEC = SPEC.with_name("DQ_teacher_d1_piper_shapes26.yaml")
 OUTPUT = ROOT.parent / "doc/assets/d1_shapes45_grasps"
 # Same displacement as B1Z1PickMulti._start_conveyor, before the physics step.
 RESET_LIFT = 0.005
@@ -42,7 +44,7 @@ def pack(value):
     return base64.b64encode(gzip.compress(data, compresslevel=3, mtime=0)).decode()
 
 
-def load_data():
+def load_data(shape_bank=None):
     import numpy as np
     import torch
     from scipy.spatial.transform import Rotation
@@ -53,8 +55,10 @@ def load_data():
     from PredictPiontTransform.predictpoint_mul import PredictPoint
     from grasp_mesh import gripper_meshes, object_mesh
 
-    env = load_cfg(SPEC)['env']
+    env = load_cfg(TRAIN_SPEC if shape_bank else SPEC)['env']
     asset = env['asset']
+    if shape_bank:
+        asset['shapeBank'] = str(Path(shape_bank).expanduser())
     objects = conveyor_objects(select_objects(asset['asset_multi'], 'all'))
     root = ROOT / asset['assetRoot']
     bank = ROOT / asset['shapeBank']
@@ -88,6 +92,9 @@ def load_data():
 
     rows, meshes = [], []
     with np.load(bank, allow_pickle=False) as data:
+        # The Piper bank records the simulated hold aperture. Legacy geometry
+        # entries instead store distance between contacts on the mesh.
+        hold_width = all('screen/success/' + name in data.files for name in names)
         for i, (name, entry) in enumerate(objects.items()):
             urdf = entry.get('urdf', asset['assetFileObj'] + name + '/model.urdf')
             widths = data.get('width/' + name)
@@ -103,7 +110,7 @@ def load_data():
             meshes.append(pack(object_mesh(root / urdf)))
     print('Loaded', n, 'objects.', 'TCP +Z pointing up:', (placed[..., 2, 2] > 0).sum(),
           'Flanges below belt at reset:', (placed[..., 2, 3] < .1 * placed[..., 2, 2]).sum())
-    return dict(objects=rows, meshes=meshes, hand=pack(gripper_meshes(root / asset['assetFileRobot'])),
+    return dict(objects=rows, meshes=meshes, holdWidth=hold_width, hand=pack(gripper_meshes(root / asset['assetFileRobot'])),
                 sha=hashlib.sha256(bank.read_bytes()).hexdigest(), path=asset['shapeBank'],
                 lift=RESET_LIFT, yaw=env['level02Conveyor']['objectYawLimitDeg'],
                 belt=env['level02Conveyor']['width'], correction=correction.tolist())
@@ -113,8 +120,9 @@ def export_csv(data, path):
     import numpy as np
     with path.open('w', encoding='utf-8-sig', newline='') as stream:
         writer = csv.writer(stream)
+        width_name = 'sim_hold_width_m' if data['holdWidth'] else 'contact_span_m'
         writer.writerow(['object', 'label', 'dict_idx', 'k', 'first_identical_k', 'source',
-                         'contact_span_m', 'reset_tcp_z_m', 'reset_flange_z_m', 'approach_z'] +
+                         width_name, 'reset_tcp_z_m', 'reset_flange_z_m', 'approach_z'] +
                         [f'{frame}_{r}{c}' for frame in ('object_T_grasp', 'object_T_tcp')
                          for r in range(4) for c in range(4)])
         for obj in data['objects']:
@@ -144,11 +152,15 @@ def document(three, data, thumbnails):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--three', type=Path, default=Path('node_modules/three'))
-    parser.add_argument('--out', type=Path, default=OUTPUT)
+    parser.add_argument('--shape-bank', type=Path,
+                        help='Show the shapes26 training set from this NPZ (relative to DQ_high-level or absolute).')
+    parser.add_argument('--out', type=Path, help='Output directory. Defaults to a separate folder for each bank.')
     parser.add_argument('--browser-python', type=Path)
     args = parser.parse_args()
+    if args.out is None:
+        args.out = OUTPUT.with_name('d1_shapes26_' + args.shape_bank.stem) if args.shape_bank else OUTPUT
+    data = load_data(args.shape_bank)
     args.out.mkdir(parents=True, exist_ok=True)
-    data = load_data()
     export_csv(data, args.out / 'poses.csv')
     page = args.out / 'index.html'
     page.write_text(document(args.three, data, []))

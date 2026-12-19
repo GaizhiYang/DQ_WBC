@@ -68,7 +68,7 @@ def geometry(tri, entry):
     # Approach from above and from either side. Project onto the plane normal
     # to the jaw axis so tilted contact pairs still yield a proper rotation.
     side = np.cross(jaw, [0, 0, 1])
-    down = np.cross(jaw, -side)
+    down = np.cross(jaw, side)
     options = []
     for approach in (down, side + .22*down, -side + .22*down):
         approach = approach / np.maximum(np.linalg.norm(approach, axis=1, keepdims=True), 1e-10)

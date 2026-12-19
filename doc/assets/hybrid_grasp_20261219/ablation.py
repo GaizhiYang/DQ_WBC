@@ -16,6 +16,7 @@ HIGH = SCRIPT.parents[3] / "DQ_high-level"
 KEEP = {"no_pose": [6, 7, 8, 9], "no_pos": list(range(3, 10)),
         "no_rot": [0, 1, 2, 6, 7, 8, 9]}
 VARIANTS = (*KEEP, "nearest", "current", "no_lock", "aligned_t")
+ANGLE_BASELINES = ("wide", "wide_v2", "t")
 
 
 def install(variant):
@@ -179,7 +180,7 @@ def summarize(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("train", "eval", "angles", "summarize"))
-    parser.add_argument("variant", nargs="?", choices=(*VARIANTS, "wide", "t"))
+    parser.add_argument("variant", nargs="?", choices=(*VARIANTS, *ANGLE_BASELINES))
     parser.add_argument("--seed", type=int, default=44, help="training seed / run selector")
     parser.add_argument("--steps", type=int, default=30000)
     parser.add_argument("--eval-seed", type=int, default=2026)
@@ -192,9 +193,9 @@ def main():
         return summarize(HIGH / "DQ_teacher")
     if not a.variant:
         parser.error("Choose a variant")
-    if a.variant in ("wide", "t") and a.action != "angles":
-        parser.error("Use the regular shell launchers for training and evaluating wide or t")
-    prefix = {"aligned_t": "esra_aligned", "wide": "hybrid_wide", "t": "esra"}.get(
+    if a.variant in ANGLE_BASELINES and a.action != "angles":
+        parser.error(f"Use the regular shell launchers for training and evaluating {a.variant}")
+    prefix = {"aligned_t": "esra_aligned", "wide": "hybrid_wide", "wide_v2": "hybrid_wide_v2", "t": "esra"}.get(
         a.variant, f"hybrid_wide_{a.variant}")
     name = f"{prefix}_current_time_level02_shapes26_s{a.seed}"
     os.chdir(HIGH)

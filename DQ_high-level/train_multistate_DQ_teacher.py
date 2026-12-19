@@ -26,7 +26,7 @@ from utils.config import (load_cfg, get_params, copy_cfg, configure_teacher_expe
                           apply_action_scaling_config, apply_reward_options, apply_margin_config,
                           apply_ee_delta_limits, apply_critic_history_config, saved_history_frames,
                           teacher_robot_start_pose, validate_teacher_robot_config, apply_esra_config,
-                          select_objects, apply_velocity_obs_config, apply_perception_config,
+                          select_objects, apply_velocity_obs_config, apply_perception_config, validate_shape_bank,
                           apply_hybrid_grasp_config, validate_hybrid_grasp_config)
 import utils.wrapper as wrapper
 import time
@@ -579,6 +579,10 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         # Offscreen rollout cameras need a graphics context even without a viewer.
         cfg["enableCameraSensors"] = True
     configure_teacher_experiment(cfg, args, is_eval=is_eval, strict_eval=strict_eval)
+    asset = cfg["env"]["asset"]
+    if args.shape_bank or "shapeBankSha256" in asset:
+        validate_shape_bank(asset)
+        cprint(f"Shape bank: {asset['shapeBank']} ({asset['shapeBankSha256']})", "yellow")
     # Record the resolved frame counts in teacher_run.json, not only the CLI values.
     args.actor_history_frames = cfg["env"]["actorHistoryFrames"]
     args.critic_history_frames = cfg["env"]["criticHistoryFrames"]
@@ -649,9 +653,13 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
             if bool(previous.get("hybrid_grasp")) != args.hybrid_grasp:
                 raise ValueError("RUN_NAME already belongs to a different hybrid_grasp setting. "
                                  "Use a new run name for the other policy.")
-            if args.hybrid_grasp:
+            if args.hybrid_grasp or asset.get("shapeBank"):
                 saved_cfg = load_cfg(metadata_path.parent / Path(metadata["config_file"]).name)
-                if validate_hybrid_grasp_config(saved_cfg["env"]) != hybrid_settings:
+                saved_asset = saved_cfg["env"]["asset"]
+                if (saved_asset.get("shapeBank") != asset.get("shapeBank")
+                        or saved_asset.get("shapeBankSha256") != asset.get("shapeBankSha256")):
+                    raise ValueError("RUN_NAME already uses a different shape bank. Use a new run name.")
+                if args.hybrid_grasp and validate_hybrid_grasp_config(saved_cfg["env"]) != hybrid_settings:
                     raise ValueError("RUN_NAME already has different hybrid grasp limits. Use a new run name.")
     if args.hybrid_grasp:
         cprint(f"Teacher hybrid grasp: {hybrid_settings}", "yellow")

@@ -352,6 +352,17 @@ def validate_teacher_robot_config(cfg, args):
         raise ValueError("D1/Piper env.low_policy_path must point to the exported .onnx policy")
 
 
+def validate_shape_bank(asset):
+    """Record the exact offline inputs for a new bank and check them on replay."""
+    import hashlib
+    path = Path(asset["shapeBank"])
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing shape bank: {path}. Generate or copy it before training/evaluation.")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if asset.setdefault("shapeBankSha256", digest) != digest:
+        raise ValueError(f"Shape bank {path} differs from the file used for this checkpoint")
+
+
 def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     """Apply entrypoint overrides without changing the planned reward horizon."""
     if args.timesteps <= 0:
@@ -360,12 +371,30 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
         raise ValueError("--stop_after must be positive")
     env_cfg = cfg["env"]
     apply_teacher_robot_config(cfg, args)
+    bank = getattr(args, "shape_bank", None)
+    asset = env_cfg.get("asset", {})
+    if bank is not None:
+        if not asset.get("shapeBank") or not bank.strip():
+            raise ValueError("--shape_bank requires an NPZ path and a shapes or shapes26 experiment")
+        asset["shapeBank"] = str(Path(bank).expanduser())
     if env_cfg.get("robotProfile") == "d1_piper_l":
         # The launcher passes the current YAML even on resume. Old runs have
         # no compactTeacherObs key and must keep their original input shapes.
         if args.checkpoint:
             saved = _saved_teacher_settings(args.checkpoint)
             if saved is not None:
+                saved_asset = saved[1].get("asset", {})
+                saved_bank = saved_asset.get("shapeBank") or saved[0].get("shape_bank")
+                if saved_bank:
+                    if not asset.get("shapeBank"):
+                        raise ValueError("Use the shape-set config associated with this checkpoint")
+                    if bank is not None and Path(asset["shapeBank"]).resolve() != Path(saved_bank).resolve():
+                        raise ValueError("--shape_bank conflicts with the checkpoint's saved shape bank")
+                    asset["shapeBank"] = saved_bank
+                    if "shapeBankSha256" in saved_asset:
+                        asset["shapeBankSha256"] = saved_asset["shapeBankSha256"]
+                elif bank is not None and saved_asset:
+                    raise ValueError("--shape_bank conflicts with a checkpoint trained without a shape bank")
                 env_cfg["compactTeacherObs"] = saved[1].get("compactTeacherObs", False)
                 # The policy architecture and local correction ranges belong to
                 # the checkpoint, even when the launcher passes the base recipe.
@@ -1212,6 +1241,9 @@ def get_parser():
                         help="Stop training after this many steps in this invocation without shortening the --timesteps reward schedule.")
     parser.add_argument("--cfg_file", type=str, default=None,
                         help="Teacher YAML path; defaults to data/cfg/DQ_teacher.yaml.")
+    parser.add_argument("--shape_bank", type=str, default=None,
+                        help="Override the shape-set NPZ for fresh training (path relative to DQ_high-level). "
+                             "Evaluation and resume use the bank saved with the checkpoint.")
     parser.add_argument("--robot_profile", choices=ROBOT_PROFILES, default=None,
                         help="Override env.robotProfile; asset and low-policy defaults come from the selected YAML.")
     parser.add_argument("--low_policy_path", type=str, default=None,

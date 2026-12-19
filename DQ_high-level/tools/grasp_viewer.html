@@ -134,7 +134,7 @@ pre{font:13px/1.6 var(--mono);background:#f0f6f8;padding:14px;border-radius:8px}
 <header>
 <svg class="logo" viewBox="0 0 32 32" stroke="currentColor" stroke-width="2.6" fill="none" stroke-linejoin="round" stroke-linecap="round"><path d="M16 3v6M5 22V9h22v13M5 22h3m19 0h-3"/><path stroke="#fff" d="m16 15 5 3v6l-5 3-5-3v-6z"/></svg>
 <div><h1>候选抓取位姿</h1><div class="id">D1 / PIPER-L &nbsp;·&nbsp; LEVEL02</div></div>
-<div class="hmark">45 件物体 &nbsp; × &nbsp; 30 个候选 &nbsp; / &nbsp; 1,350 条</div>
+<div class="hmark" id="bankSummary"></div>
 <button id="info" class="push">数据说明</button>
 <button id="all" class="primary"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="12" y="2" width="6" height="6" rx="1"/><rect x="2" y="12" width="6" height="6" rx="1"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>全部物体</button>
 </header>
@@ -143,7 +143,7 @@ pre{font:13px/1.6 var(--mono);background:#f0f6f8;padding:14px;border-radius:8px}
 <div id="filter"><div class="row between"><h3>训练物体</h3><small id="count"></small></div>
 <input type="search" id="search" placeholder="搜索中文名或英文名" aria-label="搜索物体">
 <select id="kind" aria-label="按来源或高度筛选物体">
-<option value="">全部来源</option><option value="keep">当前训练 · shapes26</option><option value="add">几何生成 · 19</option><option value="low">TCP 或法兰低于带面</option><option value="dup">有重复位姿</option></select></div>
+<option value="">全部物体</option><option value="low">TCP 或法兰低于带面</option><option value="dup">有重复位姿</option></select></div>
 <div id="list"></div>
 </aside>
 <section class="panel" id="center">
@@ -192,16 +192,16 @@ pre{font:13px/1.6 var(--mono);background:#f0f6f8;padding:14px;border-radius:8px}
 <div><label class="row between" for="yaw">物体偏航偏移<output id="y"></output></label><input id="yaw" type="range" min="-180" max="180" value="0"></div>
 <div class="row between"><label><input id="belt" type="checkbox" checked>传送带面</label><label><input id="glass" type="checkbox">半透明物体</label></div>
 <div class="row between tcpOnly"><label><input id="showHand" type="checkbox" checked>夹爪实体</label><label><input id="axes" type="checkbox">TCP 坐标轴</label></div>
-<div class="hint"><span class="tcpOnly">橙色箭头沿夹爪 +Z 指向抓取中心，双指沿 Y 轴开合。<span id="triad"></span></span>网格间距 25 mm。</div>
+<div class="hint"><span class="tcpOnly">橙色箭头表示接近方向 +Z，双指沿 Y 轴开合。指尖比 TCP 向前伸出 42.5 mm。<span id="triad"></span></span>网格间距 25 mm。</div>
 </div>
 </section>
 </main></div>
 <section id="atlas" hidden>
-<div class="row between"><div><div class="id">D1 / PIPER-L &nbsp; · &nbsp; LEVEL02 &nbsp; / &nbsp; SHAPES 45</div><h1>45 件物体的抓取接近方向</h1>
+<div class="row between"><div><div class="id">D1 / PIPER-L &nbsp; · &nbsp; LEVEL02 &nbsp; / &nbsp; <span id="bankName"></span></div><h1 id="atlasTitle"></h1>
 <p class="sub xyzKey">物体坐标系以深色圆点为原点，<b>X</b> 红、<b>Y</b> 绿、<b>Z</b> 蓝，各 50 mm。每件叠加 30 个候选，按物体独立缩放。</p></div>
-<div class="legend"><span class="down">向下 718</span><span class="up">向上 632</span><button id="closeAtlas" class="primary">返回三维视图</button></div></div>
+<div class="legend"><span id="atlasDown" class="down"></span><span id="atlasUp" class="up"></span><button id="closeAtlas" class="primary">返回三维视图</button></div></div>
 <div id="cards"></div>
-<footer><span>01–26 &nbsp; Contact-GraspNet &nbsp; · &nbsp; 27–45 &nbsp; 几何生成 &nbsp; · &nbsp; 水壶的 30 条中有 21 个不同位姿</span><span>参考摆放 &nbsp; / &nbsp; 偏航偏移 0° &nbsp; · &nbsp; 重置时抬高 5 mm</span></footer>
+<footer><span id="atlasSources"></span><span>参考摆放 &nbsp; / &nbsp; 偏航偏移 0° &nbsp; · &nbsp; 重置时抬高 5 mm</span></footer>
 </section>
 <dialog id="contact">
 <div class="row"><b>点击分图查看该位姿</b><button class="push" id="saveSheet">保存 PNG</button><button onclick="this.closest('dialog').close()">关闭</button></div>
@@ -211,10 +211,10 @@ pre{font:13px/1.6 var(--mono);background:#f0f6f8;padding:14px;border-radius:8px}
 <div class="row between"><h2>怎么看这组候选</h2><button onclick="this.closest('dialog').close()">关闭</button></div>
 <p><b>物体坐标系。</b>深色圆点是训练中物体根节点的原点，抓取库中的位姿都以它为参考。坐标轴使用 Level02 的初始朝向，随物体一起绕世界 Z 轴偏航。URDF 的网格偏移只作用于外形。选「只看物体」可以隐藏夹爪和候选。沿坐标轴观察时，⊙ 表示正方向朝向你，⊗ 表示背向你。</p>
 <p><b>先看方向，再看夹持。</b>青色箭头向下，紫色箭头向上，颜色取决于接近轴沿世界竖直方向的分量。切到「夹爪线框」查看 30 个开合方向，切到「单个位姿」可单独检查橙色夹爪。用 ← → 按训练下标切换，↑ ↓ 切换物体。</p>
-<p><b>候选从哪里来？</b>完整的 shapes 库按物体名读取 <code>grasp/&lt;name&gt;</code>，其中前 26 件是 shapes26 的训练物体。下标 00–29 保留文件顺序，不代表成功率。ESRA 将这组候选随物体位姿变换到当前及 0.30、0.60、0.90 秒。这里显示静态候选，不含策略选择或实际运动轨迹。</p>
+<p><b>候选从哪里来？</b>按训练配置中的物体名读取候选库的 <code>grasp/&lt;name&gt;</code>。下标 00–29 保留文件顺序。ESRA 将这组候选随物体位姿变换到当前及 0.30、0.60、0.90 秒。这里显示静态候选，不含策略选择或实际运动轨迹。</p>
 <p><b>如何定位夹爪？</b>物体系下的平移直接来自库，旋转右乘 Piper 的工具修正，原始 +X 对应 TCP 的 +Y。按训练 MJCF 放置夹爪网格，法兰中心位于 TCP 沿 −Z 方向 100 mm 处。格点、接近箭头和线框用作示意。训练的加载函数只读特征和位姿，未读开度。</p>
-<p><b>带面参考系。</b>原点设在物体原点向带面的竖直投影处，轴平行世界轴。电钻侧卧，默认偏航偏移为 0°。重置时物体比配置标称高度高 5 mm。标注点低于带面表示几何高度为负，未进行碰撞或可达性仿真。</p>
-<p><b>值得检查</b>　几何生成的 570 条接近轴都向上。<button data-jump="grey_plate">灰色盘子</button> 可见夹爪从带面下方接近。<button data-jump="pitcher">水壶</button> 有 9 对重复，<button data-jump="plastic_lemon">塑料柠檬</button> 有 TCP 低于带面的候选。</p>
+<p><b>带面参考系。</b>原点设在物体原点向带面的竖直投影处，轴平行世界轴。电钻侧卧，默认偏航偏移为 0°。重置时物体比配置标称高度高 5 mm。红点表示 TCP 或法兰中心低于带面。页面只检查这两个点的高度。</p>
+<p><b>检查夹持位置。</b>选择「单个位姿」再点「正对夹爪」，观察两指能否夹住物体。几何生成的候选默认按库中的参考夹宽展示夹爪。</p>
 <p class="hint" id="digest"></p>
 </dialog>
 <dialog id="numbers"><div class="row between"><h2 id="matrixLabel"></h2><button onclick="this.closest('dialog').close()">关闭</button></div><p id="matrixHint"></p><pre id="matrixVal"></pre><button class="primary" id="download">保存 JSON</button></dialog>
@@ -230,6 +230,17 @@ let thumbs = JSON.parse($('thumbs').textContent)
 const pad = k => String(k).padStart(2,'0')
 const sub = o => o.width ? '几何生成' : 'Contact-GraspNet'
 const countUp = o => o.az.filter(z=>z>0).length
+const bankName = data.path.split('/').pop()
+const total = objects.reduce((n,o)=>n+o.az.length,0)
+const upward = objects.reduce((n,o)=>n+countUp(o),0)
+$('bankSummary').textContent=bankName+'　·　'+objects.length+' 件物体 × 30 个候选 / '+total.toLocaleString('zh-CN')+' 条'
+$('bankName').textContent=bankName
+$('atlasTitle').textContent=objects.length+' 件物体的抓取接近方向'
+$('atlasDown').textContent='向下 '+(total-upward)
+$('atlasUp').textContent='向上 '+upward
+const sources=[...new Set(objects.map(sub))].map(s=>[s,s+' · '+objects.filter(o=>sub(o)===s).length+' 件'])
+$('atlasSources').textContent=sources.map(([,label])=>label).join('　/　')
+if(sources.length>1)for(const [s,label] of sources)$('kind').add(new Option(label,s))
 const distance = x => (x*1000).toFixed(2)
 const V = (x=0,y=0,z=0) => new T.Vector3(x,y,z)
 const down = 0x008e98, up = 0x8055c7, orange = 0xff7214
@@ -347,7 +358,7 @@ function renderList(){
     const q=$('search').value.trim().toLowerCase(), f=$('kind').value
     const matches=objects.map((o,i)=>[o,i]).filter(([o])=>
         (o.label+o.name).toLowerCase().includes(q) &&
-        (!f || (f==='add' && o.width) || (f==='keep' && !o.width) ||
+        (!f || f===sub(o) ||
         (f==='low' && o.z.some((_,c)=>low(o,c))) || (f==='dup' && o.first.some((v,c)=>v!==c))))
     $('count').textContent=matches.length+' / '+objects.length
     $('list').innerHTML=matches.map(([o,i])=>`<button class="item ${i===ix?'selected':''}" data-i="${i}">
@@ -389,7 +400,8 @@ function displayInfo(){
     $('kBadge').textContent=mode==='object'?'物体系':'TCP  /  '+pad(k)
     $('y').textContent=$('yaw').value+'°'
     $('w').textContent=(+$('width').value).toFixed(2)+' mm'
-    $('spanText').textContent=(obj.width?'建库接触间距 '+distance(obj.width[k])+' mm。':'库中无接触间距，默认全开 100 mm。')+'开度仅作展示。'
+    const widthSource=data.holdWidth?'仿真保持阶段平均开度':'建库接触间距'
+    $('spanText').textContent=(obj.width?'参考夹宽 '+distance(obj.width[k])+' mm（'+widthSource+'）。':'库中无接触间距，默认全开 100 mm。')+'开度仅作展示。'
 }
 function updatePicker(){
     $('grid').innerHTML=obj.az.map((a,c)=>`<button data-c="${c}" class="${a>0?'up':'down'} ${k===c?'selected':''} ${low(obj,c)?'low':''} ${repeat(obj,c)?'dup':''}" title="候选 ${pad(c)} · TCP 高 ${distance(heights(obj,c)[0])} mm · 法兰高 ${distance(heights(obj,c)[1])} mm${repeat(obj,c)?' · 重复 '+pad(obj.first[c]):''}">${pad(c)}</button>`).join('')
@@ -457,12 +469,13 @@ function marker(o,c,type,small=false){
     if(type==='arrows'){
         arrow(g,color,o.width ? .081 : .052,small ? .00108 : .00088)
     }else{
-        // U-shaped guide in the TCP YZ plane. The crossbar is a schematic palm.
+        // From the schematic palm to the MJCF fingertip, 42.5 mm ahead of the TCP.
         const a=(o.width?o.width[c]:.10)/2, r=.00062
+        const palm=-.057, fingertip=.0425
         for(const side of [-1,1]){
-            solid(g,tube,[0,side*a,-.025],[r,.064,r],color).rotation.x=Math.PI/2
+            solid(g,tube,[0,side*a,(palm+fingertip)/2],[r,fingertip-palm,r],color).rotation.x=Math.PI/2
         }
-        solid(g,tube,[0,0,-.057],[r,2*a,r],color)
+        solid(g,tube,[0,0,palm],[r,2*a,r],color)
         solid(g,tube,[0,0,-.066],[r,.018,r],color).rotation.x=Math.PI/2
     }
     g.applyMatrix4(pose(o,c))
@@ -596,7 +609,8 @@ function view(type){
     if(mode==='arrows'||mode==='jaws'){
         const group=mode==='arrows'?arrows:jaws
         for(const m of group.children){
-            for(const side of (mode==='arrows'?[0]:[-.05,.05]))pts.push(V(0,side,mode==='arrows'?(obj.width?-.081:-.052):-.075).applyMatrix4(m.matrixWorld))
+            if(mode==='arrows')pts.push(V(0,0,obj.width?-.081:-.052).applyMatrix4(m.matrixWorld))
+            else for(const side of [-.05,.05])for(const z of [-.075,.0425])pts.push(V(0,side,z).applyMatrix4(m.matrixWorld))
         }
     }
     const aspect=$('stage').clientWidth/$('stage').clientHeight
@@ -771,7 +785,7 @@ function compare(){
         ctx.fillStyle='#52697c'
         ctx.font='24px sans-serif'
         ctx.fillText('D1 / Piper-L     ·     Level02     ·     '+sub(obj)+'     ·     '+$('rest').selectedOptions[0].text+'     ·     偏航偏移 '+$('yaw').value+'°     ·     '+
-            (obj.width?'按建库接触间距示意开度':'按 100 mm 全开示意')+'     ·     橙色箭头沿 TCP +Z，短线沿夹合轴 Y',22,107)
+            (obj.width?'按库中参考夹宽示意':'按 100 mm 全开示意')+'     ·     橙色箭头沿 TCP +Z，短线沿夹合轴 Y',22,107)
         for(let c=0;c<30;c++){
             setPose(c)
             renderer.render(scene,cam)
@@ -864,12 +878,6 @@ $('list').onclick=e=>{
 }
 $('kind').onchange=$('search').oninput=renderList
 $('info').onclick=()=>{stop();$('notes').showModal()}
-$('notes').onclick=e=>{
-    if(e.target.dataset.jump){
-        $('notes').close()
-        jump(objects.findIndex(o=>o.name===e.target.dataset.jump))
-    }
-}
 function showMatrix(isObject){
     stop()
     $('matrixLabel').textContent=obj.name+' / '+(isObject?'物体位姿':pad(k))
