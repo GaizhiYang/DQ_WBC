@@ -16,7 +16,8 @@ HIGH = SCRIPT.parents[3] / "DQ_high-level"
 KEEP = {"no_pose": [6, 7, 8, 9], "no_pos": list(range(3, 10)),
         "no_rot": [0, 1, 2, 6, 7, 8, 9]}
 VARIANTS = (*KEEP, "nearest", "current", "no_lock", "aligned_t")
-ANGLE_BASELINES = ("wide", "wide_v2", "t")
+V2_VARIANTS = {f"{key}_v2": key for key in VARIANTS}
+ANGLE_BASELINES = ("wide", "wide_v1", "wide_v2", "t")
 
 
 def install(variant):
@@ -154,7 +155,7 @@ def summarize(root):
             break
 
     if not results:
-        raise SystemExit('没有找到完整的 30k 标准评估，先运行第 2 节。')
+        raise SystemExit('没有找到完整的 30k 标准评估，请先完成训练并执行 bash DQ_high-level/level02.sh eval。')
     dest = Path('level02_shapes26_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '.csv')
     with dest.open('x', encoding='utf-8-sig', newline='') as stream:
         writer = csv.writer(stream)
@@ -180,7 +181,7 @@ def summarize(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("train", "eval", "angles", "summarize"))
-    parser.add_argument("variant", nargs="?", choices=(*VARIANTS, *ANGLE_BASELINES))
+    parser.add_argument("variant", nargs="?", choices=(*VARIANTS, *V2_VARIANTS, *ANGLE_BASELINES))
     parser.add_argument("--seed", type=int, default=44, help="training seed / run selector")
     parser.add_argument("--steps", type=int, default=30000)
     parser.add_argument("--eval-seed", type=int, default=2026)
@@ -195,8 +196,12 @@ def main():
         parser.error("Choose a variant")
     if a.variant in ANGLE_BASELINES and a.action != "angles":
         parser.error(f"Use the regular shell launchers for training and evaluating {a.variant}")
-    prefix = {"aligned_t": "esra_aligned", "wide": "hybrid_wide", "wide_v2": "hybrid_wide_v2", "t": "esra"}.get(
-        a.variant, f"hybrid_wide_{a.variant}")
+    # The bank determines the run directory. The same ablation must be installed
+    # during training, evaluation and angle sweeps for either version.
+    variant = V2_VARIANTS.get(a.variant, a.variant)
+    prefix = {"aligned_t": "esra_aligned", "aligned_t_v2": "esra_aligned_v2",
+              "wide": "hybrid_wide", "wide_v1": "hybrid_wide_v1",
+              "wide_v2": "hybrid_wide_v2", "t": "esra"}.get(a.variant, f"hybrid_wide_{a.variant}")
     name = f"{prefix}_current_time_level02_shapes26_s{a.seed}"
     os.chdir(HIGH)
     parent = os.environ.get("EXPERIMENT_DIR") or "DQ_teacher/d1-piper-pick-shapes26-ekf"
@@ -209,7 +214,7 @@ def main():
     if a.action == "angles":
         if a.steps != 30000:
             parser.error("The angle protocol uses checkpoint 30000")
-        return angles(run.resolve(), a.variant, a.dry_run)
+        return angles(run.resolve(), variant, a.dry_run)
     if a.action == "train":
         # Reuse the production launcher's complete defaults and option ordering.
         flags = ("--motion_level Level02 --esra --future_pose_horizons 0.30 0.60 0.90 "
@@ -217,7 +222,9 @@ def main():
                  "--esra_privileged_critic --margin_reward --margin_potential current_time "
                  "--hybrid_grasp wide --esra_checkpoint_tokens --stop_after").split()
         flags.append(str(a.steps))
-        if a.variant == "aligned_t":
+        if a.variant in V2_VARIANTS:
+            flags.extend(["--shape_bank", "data/asset/d1_shapes/inputs_v2.npz"])
+        if variant == "aligned_t":
             flags[flags.index("wide")] = "off"
         if a.no_wandb:
             flags.append("--no-wandb")
@@ -243,7 +250,7 @@ def main():
     if a.dry_run:
         return
     os.execv(sys.executable, [sys.executable, "-u", str(SCRIPT),
-                              "_launch", a.variant, *argv])
+                              "_launch", variant, *argv])
 
 
 if __name__ == "__main__":

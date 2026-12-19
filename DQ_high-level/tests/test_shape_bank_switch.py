@@ -20,6 +20,30 @@ V2 = "data/asset/d1_shapes/inputs_v2.npz"
 
 
 class ShapeBankSwitchTests(unittest.TestCase):
+    def test_level02_v2_ablation_commands(self):
+        def flags(key):
+            text = subprocess.check_output(["bash", str(ROOT / "level02.sh"), key, "--dry-run"],
+                                           cwd="/tmp", env=dict(os.environ, SEED="44"), text=True)
+            line = next(line for line in text.splitlines() if "train_multistate_DQ_teacher.py" in line)
+            return config.get_params(shlex.split(line.split("train_multistate_DQ_teacher.py", 1)[1]))
+
+        names = set()
+        for key in ("nearest", "no_pose", "current", "no_rot", "no_pos", "no_lock", "aligned_t",
+                    "no_margin", "gfm_t", "gfm", "dqnet"):
+            with self.subTest(key=key):
+                old = vars(flags(key))
+                new = vars(flags(key + "_v2"))
+                self.assertIsNone(old.pop("shape_bank"))
+                self.assertEqual(new.pop("shape_bank"), V2)
+                run = new.pop("wandb_name")
+                self.assertNotEqual(run, old.pop("wandb_name"))
+                self.assertNotIn(run, names)
+                names.add(run)
+                self.assertEqual(new, old)
+        old, repeat = vars(flags("wide")), vars(flags("wide_v1"))
+        self.assertNotEqual(old.pop("wandb_name"), repeat.pop("wandb_name"))
+        self.assertEqual(old, repeat)
+
     def test_level02_same_training_flags_different_bank(self):
         def flags(group):
             out = subprocess.check_output(["bash", str(ROOT / "level02.sh"), group, "--dry-run"],

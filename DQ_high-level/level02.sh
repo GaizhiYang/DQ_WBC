@@ -7,13 +7,15 @@ export OBJECTS=shapes26 SEED=${SEED:-44} TIMESTEPS=120000 NUM_ENVS=${NUM_ENVS:-8
 base=DQ_teacher/d1-piper-pick-shapes26
 suffix=level02_shapes26_s$SEED
 export EXPERIMENT_DIR=$base-ekf
-group=${1:?Usage: bash level02.sh wide|wide_v2|aligned_t|nearest|no_pose|no_rot|no_pos|current|no_lock|no_margin|gfm_t|gfm|dqnet|eval|angles}
+group=${1:?Usage: bash level02.sh wide|wide_v1|wide_v2|aligned_t|nearest|no_pose|no_rot|no_pos|current|no_lock|no_margin|gfm_t|gfm|dqnet|eval|angles. Append _v2 for the new bank.}
 shift
 ablations=(aligned_t nearest no_pose no_rot no_pos current no_lock)
+for key in "${ablations[@]}"; do ablations+=("${key}_v2"); done
 declare -A names=(
-    [wide]=hybrid_wide_current_time [wide_v2]=hybrid_wide_v2_current_time
+    [wide]=hybrid_wide_current_time [wide_v1]=hybrid_wide_v1_current_time [wide_v2]=hybrid_wide_v2_current_time
     [t]=esra_current_time [itg]=esra_itg_pos
     [gfm_t]=gfm_current_time [gfm]=gfm_ekf [dqnet]=dqnet [no_margin]=hybrid_wide_no_margin
+    [gfm_t_v2]=gfm_v2_current_time [gfm_v2]=gfm_ekf_v2 [dqnet_v2]=dqnet_v2 [no_margin_v2]=hybrid_wide_no_margin_v2
 )
 
 if [[ $group == angles ]]; then
@@ -40,11 +42,11 @@ for path in Path(sys.argv[1]).glob("eval/level02_agent_30000_seed2026_*/episodes
 sys.exit(1)
 PY
     }
-    for key in wide wide_v2 t itg "${ablations[@]}" gfm_t gfm dqnet no_margin; do
+    for key in wide wide_v1 wide_v2 t itg "${ablations[@]}" gfm_t gfm dqnet no_margin gfm_t_v2 gfm_v2 dqnet_v2 no_margin_v2; do
         parent=$base-ekf
-        if [[ $key == dqnet ]]; then parent=$base-dqnet; fi
+        if [[ ${key%_v2} == dqnet ]]; then parent=$base-dqnet; fi
         prefix=${names[$key]:-hybrid_wide_${key}_current_time}
-        if [[ $key == aligned_t ]]; then prefix=esra_aligned_current_time; fi
+        if [[ ${key%_v2} == aligned_t ]]; then prefix=esra_aligned${key#aligned_t}_current_time; fi
         run=$parent/${prefix}_$suffix
         [[ -f "$run/checkpoints/agent_30000.pt" ]] || continue
         if has_standard_result "$run"; then
@@ -70,11 +72,11 @@ launcher=train_teacher_d1_piper_ekf.sh
 args=(--motion_level Level02 --stop_after 30000)
 forecast=(--future_pose_horizons 0.30 0.60 0.90)
 reach=(--reach_model new:mlp --reach_online --reach_goal position --esra_privileged_critic)
-case "$group" in
-    wide|wide_v2|no_margin)
+if [[ $group == *_v2 ]]; then args+=(--shape_bank data/asset/d1_shapes/inputs_v2.npz); fi
+case "${group%_v2}" in
+    wide|wide_v1|no_margin)
         reward=--margin_reward
-        if [[ $group == no_margin ]]; then reward=--no_margin_reward; fi
-        if [[ $group == wide_v2 ]]; then args+=(--shape_bank data/asset/d1_shapes/inputs_v2.npz); fi
+        if [[ ${group%_v2} == no_margin ]]; then reward=--no_margin_reward; fi
         args+=(--esra "${forecast[@]}" "${reach[@]}" "$reward" --margin_potential current_time
                --hybrid_grasp wide --esra_checkpoint_tokens) ;;
     gfm_t) args+=(--no_esra --hybrid_grasp off "${forecast[@]}" "${reach[@]}" --margin_reward --margin_potential current_time) ;;
