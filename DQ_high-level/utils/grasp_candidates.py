@@ -3,12 +3,30 @@
 from termcolor import cprint
 
 
-def load_shape_inputs(path, names, num_envs):
-    """Match feature rows and local candidate transforms by name, even for ordered subsets."""
+def grasp_frame(bank):
+    """Convention of the columns of grasp/<object>, always relative to the object."""
+    if 'metadata/grasp_frame' not in bank:
+        return 'contact_graspnet'  # Unmarked V1, V2 and original V3 have X along the jaws.
+    import numpy as np
+
+    frame = np.asarray(bank['metadata/grasp_frame']).item()
+    if frame not in ('contact_graspnet', 'piper_tcp'):
+        raise ValueError(f'Unknown grasp frame {frame!r}')
+    return frame
+
+
+def load_shape_inputs(path, names, num_envs, *, return_frame=False, return_tcp_x_down=False):
+    """Load features and poses, optionally appending the frame and TCP X-down flag in that order."""
     import numpy as np
     import torch
 
     with np.load(path, allow_pickle=False) as bank:
+        frame = grasp_frame(bank)
+        tcp_x_down = bank['metadata/tcp_x_down'].item() if 'metadata/tcp_x_down' in bank else False
+        if not isinstance(tcp_x_down, bool):
+            raise ValueError("metadata/tcp_x_down must be a boolean")
+        if tcp_x_down and frame != 'piper_tcp':
+            raise ValueError("metadata/tcp_x_down requires the piper_tcp grasp frame")
         features = np.concatenate([bank['feature/' + name] for name in names])
         grasps = np.stack([bank['grasp/' + name] for name in names])
     if features.shape != (len(names), 1024) or not np.isfinite(features).all():
@@ -20,7 +38,9 @@ def load_shape_inputs(path, names, num_envs):
             or not np.allclose(np.linalg.det(rot), 1., atol=1e-3)
             or not np.allclose(grasps[..., 3, :], [0., 0., 0., 1.])):
         raise ValueError("Invalid object-frame grasp transform")
-    return features, torch.from_numpy(grasps)[torch.arange(num_envs) % len(names)]
+    poses = torch.from_numpy(grasps)[torch.arange(num_envs) % len(names)]
+    result = (features, poses, frame) if return_frame else (features, poses)
+    return result + (tcp_x_down,) if return_tcp_x_down else result
 
 
 def get_predict_point(camera_6p_info=None, cube_predict_info_path=None, cube_root_states_info_path=None, num_env=None, intervel=None, delta_height=None, object_indices=None):

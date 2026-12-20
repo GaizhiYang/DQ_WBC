@@ -18,11 +18,44 @@ from tools.grasp_mesh import gripper_meshes
 from tools.shape_pointnet import triangles
 from utils.conveyor import conveyor_objects
 from utils.d1_piper_robot import load_d1_piper_spec
+from utils.grasp_candidates import grasp_frame
 
 DATA = Path(__file__).resolve().parents[1] / 'data/asset'
 OPEN = load_d1_piper_spec().gripper_max_width
 STANDOFF = 0.08
 GRID = 0.001
+OBLIQUE_BOUNDS = (31, 75)
+
+
+def as_piper_tcp_bank(bank):
+    """Convert once at export, after mesh sweeps and IK in the sampler's X-jaw frame."""
+    if grasp_frame(bank) == 'piper_tcp':
+        raise ValueError('Grasps are already in the Piper TCP frame')
+    correction = np.asarray(load_d1_piper_spec().grasp_rotation_correction)
+    result = dict(bank)
+    for key, source in bank.items():
+        if key.startswith('grasp/'):
+            pose = source.copy()
+            pose[..., :3, :3] = source[..., :3, :3] @ correction
+            result[key] = pose
+    result['metadata/grasp_frame'] = 'piper_tcp'
+    return result
+
+
+def orient_tcp_x_down(poses, entry):
+    """Choose the finger assignment in the Level02 resting frame, independent of world yaw."""
+    rest = Rotation.from_quat(entry['orientation']).as_matrix()
+    result = poses.copy()
+    up = (rest @ poses[:, :3, :3])[:, 2, 0] > 0
+    # A local half-turn preserves the approach, contact line and handedness.
+    result[up, :3, :2] *= -1
+    return result, up
+
+
+def oblique_mask(tilt_deg):
+    """Angle between the world-down vector and the TCP approach at belt reset."""
+    lo, hi = OBLIQUE_BOUNDS
+    return (tilt_deg >= lo) & (tilt_deg <= hi)
 
 
 def _mesh(name, entry):
@@ -179,8 +212,8 @@ def _score(center, root, R, quality, depth, width):
     )
 
 
-def generate(name, entry, seed=44):
-    """Rank object-frame poses using a resolved Shapes26 asset entry.
+def generate(name, entry, seed=44, *, oblique=False):
+    """Rank object-frame poses using a resolved Level02 shape asset entry.
 
     Return the collision-free subset first, followed by rejected candidates
     for diagnostics. Always apply collision_free before execution. The pad
@@ -199,7 +232,12 @@ def generate(name, entry, seed=44):
     down = np.cross(jaw, side)
     # Rotate about the closing axis without turning in through the table.
     options = []
-    for angle in (0.0, -25.0, 25.0, -55.0, 55.0, -80.0, 80.0):
+    angles = (0.0, -25.0, 25.0, -55.0, 55.0, -80.0, 80.0)
+    if oblique:
+        # Sample BOTH ways around the contact line. Recompute the TCP
+        # from each pad contact instead of twisting a finished TCP in place.
+        angles = tuple(sign * a for a in (32., 38., 46., 56., 66.) for sign in (-1, 1))
+    for angle in angles:
         theta = np.deg2rad(angle)
         approach = down * np.cos(theta) + side * np.sin(theta)
         R = np.stack((jaw, np.cross(approach, jaw), approach), axis=2)
@@ -210,6 +248,8 @@ def generate(name, entry, seed=44):
         clearance = _clearance(R, position)
         score = _score(center, root, R, quality, depth, width)
         rank = score + rng.uniform(0, 0.55, len(score)) - 100 * np.maximum(0.002 - clearance, 0)
+        if oblique:
+            rank -= 0.15 * np.abs(R[:, 2, 2] + np.sqrt(0.5))
         take = np.argsort(-rank)[: (1150 if angle == 0 else 340)]
         options.append(
             (
@@ -242,6 +282,12 @@ def generate(name, entry, seed=44):
         R, position = np.concatenate((R, r)), np.concatenate((position, p))
         width, depth = np.r_[width, width[idx]], np.r_[depth, d]
     free = (hits.sum(1) == 0) & (clearance > 0.001)
+    if oblique:
+        # The contact line may itself be inclined. Test the final approach
+        # axis after local refinement, before truncating the shortlist.
+        tilt = np.degrees(np.arccos(np.clip(-R[:, 2, 2], -1., 1.)))
+        free &= oblique_mask(tilt)
+        score -= .005 * abs(tilt - 46.)
     score -= (
         np.log1p(hits[:, 0]) * 0.16 + np.log1p(hits[:, 1]) * 0.09 + 100 * np.maximum(0.001 - clearance, 0)
     )
@@ -279,6 +325,13 @@ def refine(name, entry, row, seed):
     center = tcp[:, :3, 3] @ rot.T + root + R[:, :, 2] * row['pad_depth'][idx, None]
     angle = rng.uniform(-0.30, 0.30, len(idx))
     R = Rotation.from_rotvec(R[:, :, 0] * angle[:, None]).as_matrix() @ R
+    if name == 'can':
+        # This round can is centred by its URDF. A few successful chords
+        # otherwise leave entire azimuths uncovered. Recheck the rotated
+        # contacts against the actual mesh and simulator like all proposals.
+        spin = Rotation.from_euler('z', rng.uniform(-np.pi, np.pi, len(idx))).as_matrix()
+        center = np.einsum('nij,nj->ni', spin, center - root) + root
+        R = spin @ R
     depth = rng.uniform(
         np.maximum(0.014, row['pad_depth'][idx] - 0.012), np.minimum(0.041, row['pad_depth'][idx] + 0.012)
     )

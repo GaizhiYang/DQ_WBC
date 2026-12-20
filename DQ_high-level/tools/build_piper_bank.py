@@ -1,4 +1,4 @@
-"""Generate and verify a Level02 Shapes26 grasp bank using the installed Piper."""
+"""Build a Level02 Piper bank, or extend the shipped 26-object bank to 45."""
 import argparse
 import csv
 import hashlib
@@ -20,23 +20,28 @@ from utils.d1_piper_robot import load_d1_piper_spec
 
 BANK = ROOT / 'data/asset/d1_shapes'
 V1 = BANK / 'inputs_v1.npz'
+V2 = BANK / 'inputs_v2.npz'
 CONFIG = ROOT / 'data/cfg/DQ_teacher_d1_piper_shapes26.yaml'
+CONFIG45 = CONFIG.with_name('DQ_teacher_d1_piper_shapes.yaml')
 COUNT = 30
+PLATES = ('grey_plate', 'square_plate_1')
+PLATE_LIFT = 0.20
 
 
-def layouts(raw, entry, offset=0.0, fixed=False):
-    """Best feasible fixture placement out of 24 per pose, independent of simulation."""
+def layouts(raw, entry, offset=0.0, fixed=False, lift=0.12, *, directed_tcp=False,
+            distances=(0.42, 0.35, 0.51), yaw_steps=8):
+    """Search fixture placements. Directed poses are already in TCP axes and cannot swap fingers."""
     n = len(raw)
-    yaw = np.tile(np.arange(8) * np.pi / 4 + offset, 3)
+    yaw = np.tile(np.arange(yaw_steps) * (2 * np.pi / yaw_steps) + offset, len(distances))
     rot = Rotation.from_euler('z', yaw) * Rotation.from_quat(entry['orientation'])
     xyz = np.zeros((len(yaw), 3))
-    xyz[:, 0] = np.repeat([0.42, 0.35, 0.51], 8)
+    xyz[:, 0] = np.repeat(distances, yaw_steps)
     xyz[:, 2] = TABLE_Z - BASE_Z + entry['height'] + 0.002
-    c = np.array(load_d1_piper_spec().grasp_rotation_correction)
+    c = np.eye(3) if directed_tcp else np.array(load_d1_piper_spec().grasp_rotation_correction)
     tcp = np.broadcast_to(np.eye(4), (len(yaw), n, 4, 4)).copy()
     tcp[:, :, :3, :3] = rot.as_matrix()[:, None] @ raw[None, :, :3, :3] @ c
     tcp[:, :, :3, 3] = xyz[:, None] + np.einsum('kij,nj->kni', rot.as_matrix(), raw[:, :3, 3])
-    sol = solve_paths(tcp.reshape(-1, 4, 4))
+    sol = solve_paths(tcp.reshape(-1, 4, 4), lift=lift, allow_flip=not directed_tcp)
     q = sol['q'].reshape(-1, n, 3, 6)
     valid = (
         sol['valid'].reshape(-1, n)
@@ -44,13 +49,12 @@ def layouts(raw, entry, offset=0.0, fixed=False):
         & (np.abs(q[:, :, 2] - q[:, :, 1]).max(2) < 0.83)
     )
     if fixed:
-        # First eight placements share x=0.42 m. Each candidate receives
-        # exactly the same eight yaw tests, without optimizing the layout.
+        # Evaluate each yaw at the first distance without optimizing the layout.
         return dict(
-            valid=valid[:8].reshape(-1),
-            q=q[:8].reshape(-1, 3, 6),
-            goal=tcp[:8, :, :3, 3].reshape(-1, 3),
-            initial=np.repeat(np.column_stack([xyz, rot.as_quat()])[:8], n, axis=0),
+            valid=valid[:yaw_steps].reshape(-1),
+            q=q[:yaw_steps].reshape(-1, 3, 6),
+            goal=tcp[:yaw_steps, :, :3, 3].reshape(-1, 3),
+            initial=np.repeat(np.column_stack([xyz, rot.as_quat()])[:yaw_steps], n, axis=0),
         )
     best = np.where(valid, sol['quality'].reshape(-1, n), -1).argmax(0)
     ix = best, np.arange(n)
@@ -88,11 +92,11 @@ def diverse(poses, quality, count, weight):
     return np.asarray(ids, dtype=int)
 
 
-def shortlist(mesh, entry, count):
+def shortlist(mesh, entry, count, lift=0.12, *, offset=0.0):
     d = take(mesh, mesh['collision_free'])
     if not len(d['poses']):
         raise ValueError("no collision-free candidates")
-    d.update(layouts(d['poses'], entry))
+    d.update(layouts(d['poses'], entry, offset=offset, lift=lift))
     d = take(d, d['valid'])
     idx = diverse(d['poses'], d['score'] + 0.25 * d['coverage'], count, 0.35)
     return take(d, idx), len(d['poses'])
@@ -158,11 +162,17 @@ def select(name, r):
     return take(r, ix)
 
 
+def screen_lift(name):
+    # A plate held by one rim can pivot by almost its radius. Give its centre
+    # room to clear the table without relaxing the 75 mm hold requirement.
+    return PLATE_LIFT if name in PLATES else 0.12
+
+
 def build(cfg, objects, seed, device):
     rows, stats = {}, {}
     for name, entry in objects.items():
         m = generate(name, entry, seed)
-        r, valid = shortlist(m, entry, 160)
+        r, valid = shortlist(m, entry, 160, screen_lift(name))
         if not len(r['poses']):
             raise ValueError(f'{name}: no reachable candidate')
         rows[name] = r
@@ -178,12 +188,13 @@ def build(cfg, objects, seed, device):
     extra = {}
     for name, r in rows.items():
         passes = r['success'].all(1).sum()
+        print(name, 'three-trial passes:', passes, '/', len(r['q']), flush=True)
         stats[name].update(
             pass3=passes, refined=0, refined_free=0, refined_ik=0, refined_tested=0, refined_pass3=0
         )
         if passes < COUNT:
             m = refine(name, objects[name], r, seed + 1)
-            add, valid = shortlist(m, objects[name], 320)
+            add, valid = shortlist(m, objects[name], 320, screen_lift(name))
             if not len(add['poses']):
                 raise ValueError(f'{name}: no reachable refinement')
             extra[name] = add
@@ -208,7 +219,7 @@ def build(cfg, objects, seed, device):
         if chosen['reachable'].any(0).sum() < 20:
             m = upper_edge(name, objects[name], seed + 3)
             if m is not None and m['collision_free'].any():
-                add, valid = shortlist(m, objects[name], 960)
+                add, valid = shortlist(m, objects[name], 960, screen_lift(name))
                 if valid:
                     simulate(cfg, {name: objects[name]}, [add], min(960, len(add['q'])), TRAIN_TRIALS, device)
                     stats[name].update(
@@ -240,13 +251,13 @@ def package(selected):
 TEST_TRIALS = [(0, 0, 0), (0, 0.006, -4), (0, -0.006, 4)]
 
 
-def compare(cfg, objects, bank, stats, device, fixed=False):
+def compare(cfg, objects, bank, stats, device, fixed=False, lift=0.12, *, reference=V1, tags=('v1', 'v2')):
     """Same layout search for both banks. An unsolved path counts as a miss."""
     rows = []
-    with np.load(V1, allow_pickle=False) as old:
+    with np.load(reference, allow_pickle=False) as old:
         for name, entry in objects.items():
             raw = np.concatenate([b['grasp/' + name] for b in (old, bank)])
-            row = layouts(raw, entry, offset=np.pi / (16 if fixed else 8), fixed=fixed)
+            row = layouts(raw, entry, offset=np.pi / (16 if fixed else 8), fixed=fixed, lift=lift)
             # Pad infeasible lanes with a safe trajectory, and mask their results.
             if not row['valid'].any():
                 raise ValueError(f'{name}: no feasible paths for either bank in the comparison')
@@ -258,7 +269,7 @@ def compare(cfg, objects, bank, stats, device, fixed=False):
     )
     for name, r in zip(objects, rows):
         st = stats[name]
-        for tag, s in [('v1', slice(None, COUNT)), ('v2', slice(COUNT, None))]:
+        for tag, s in zip(tags, (slice(None, COUNT), slice(COUNT, None))):
             if fixed:
                 ok = r['success'].reshape(8, 2 * COUNT)[:, s]
                 st[tag + '_fixed_ik'] = r['valid'].reshape(8, 2 * COUNT)[:, s].sum()
@@ -272,16 +283,16 @@ def compare(cfg, objects, bank, stats, device, fixed=False):
             st[tag + '_nominal'] = ok[:, 0].sum()
             st[tag + '_perturbed'] = ok[:, 1:].sum()
             st[tag + '_pass3'] = ok.all(1).sum()
-            if tag == 'v2':
+            if tag == tags[1]:
                 bank['test/success/' + name] = ok
                 bank['test/valid/' + name] = r['valid'][s]
         if fixed:
-            print(name, 'fixed passes / 240:', st['v1_fixed_pass'], st['v2_fixed_pass'], flush=True)
+            print(name, 'fixed passes / 240:', *[st[k + '_fixed_pass'] for k in tags], flush=True)
             continue
         print(
             name,
             'held-out passes / 90:',
-            *[st[k + '_nominal'] + st[k + '_perturbed'] for k in ('v1', 'v2')],
+            *[st[k + '_nominal'] + st[k + '_perturbed'] for k in tags],
             flush=True,
         )
 
@@ -307,11 +318,13 @@ def save(bank, stats, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=BANK / 'inputs_v2.npz')
+    parser.add_argument('--shapes45', action='store_true',
+                        help='Keep inputs_v2.npz intact and generate only the 19 additional objects.')
+    parser.add_argument('--output', type=Path)
     parser.add_argument('--seed', type=int, default=44)
     parser.add_argument('--device', default='cuda:0')
     args = parser.parse_args()
-    out = args.output
+    out = args.output or (BANK / 'inputs_v2_45.npz' if args.shapes45 else V2)
     if (
         out.suffix != '.npz'
         or out.exists()
@@ -319,14 +332,50 @@ def main():
         or out.resolve() == V1.resolve()
     ):
         parser.error('Choose a new --output path (.npz). Both the NPZ and CSV must be new.')
-    cfg = load_cfg(str(CONFIG))
+    cfg = load_cfg(str(CONFIG45 if args.shapes45 else CONFIG))
     objects = conveyor_objects(cfg['env']['asset']['asset_multi'])
+    if args.shapes45:
+        keep = conveyor_objects(load_cfg(str(CONFIG))['env']['asset']['asset_multi'])
+        with V2.with_suffix('.csv').open() as f:
+            previous = {row['object']: row for row in csv.DictReader(f)}
+        if list(previous) != list(keep) or list(objects)[:26] != list(keep) or len(objects) != 45:
+            raise ValueError('Expected the 26 existing objects followed by 19 additions')
+        with np.load(V2, allow_pickle=False) as base, np.load(V1, allow_pickle=False) as old:
+            retained = dict(base)
+            for name in keep:
+                np.testing.assert_array_equal(retained['feature/' + name], old['feature/' + name])
+                if not retained['screen/success/' + name].all():
+                    raise ValueError(f'{name}: incomplete base-bank screening')
+        objects = {k: v for k, v in objects.items() if k not in keep}
     selected, stats = build(cfg, objects, args.seed, args.device)
     bank = package(selected)
-    bank['metadata/seed'] = args.seed
-    bank['metadata/robot_friction'] = np.mean(cfg['env']['robotFrictionRange'])
+    friction = np.mean(cfg['env']['robotFrictionRange'])
+    if args.shapes45:
+        if not np.isclose(retained['metadata/robot_friction'], friction):
+            raise ValueError('Existing bank was screened with different robot friction')
+        bank.update(retained)
+        bank['metadata/add_seed'] = args.seed
+        bank['metadata/base_sha256'] = hashlib.sha256(V2.read_bytes()).hexdigest()
+    else:
+        bank['metadata/seed'] = args.seed
+        bank['metadata/robot_friction'] = friction
+    # Keep the standard 12 cm benchmark unchanged, even for plates.
     compare(cfg, objects, bank, stats, args.device)
     compare(cfg, objects, bank, stats, args.device, fixed=True)
+    if args.shapes45:
+        # Report a second, matched fixed-layout test for the longer plate lift.
+        plates = {k: objects[k] for k in PLATES}
+        extra = {k: {} for k in plates}
+        extended = {'grasp/' + k: bank['grasp/' + k] for k in plates}
+        compare(cfg, plates, extended, extra, args.device, fixed=True, lift=PLATE_LIFT)
+        for key, value in extended.items():
+            if key.startswith('fixed/'):
+                bank['extended/' + key] = value
+        stats = {**previous, **stats}
+        for name, row in stats.items():
+            row['screen_lift_m'] = screen_lift(name)
+            for key in extra[PLATES[0]]:
+                row['extended_' + key] = extra.get(name, {}).get(key, '')
     save(bank, stats, out)
 
 

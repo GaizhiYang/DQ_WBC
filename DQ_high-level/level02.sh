@@ -1,22 +1,34 @@
 #!/usr/bin/env bash
-# Level02, Shapes26. One named training run, or evaluate completed runs.
+# Level02. Default: 26 objects. OBJECTS=shapes selects all 45 for training and eval.
 set -euo pipefail
 cd "$(dirname "$0")"
 helper=../doc/assets/hybrid_grasp_20261219/ablation.py
-export OBJECTS=shapes26 SEED=${SEED:-44} TIMESTEPS=120000 NUM_ENVS=${NUM_ENVS:-8192}
-base=DQ_teacher/d1-piper-pick-shapes26
-suffix=level02_shapes26_s$SEED
+case "${OBJECTS:-shapes26}" in
+    shapes26) export OBJECTS=shapes26; count=26; bank_v2=inputs_v2.npz ;;
+    shapes|shapes45) export OBJECTS=shapes; count=45; bank_v2=inputs_v2_45.npz ;;
+    *) echo 'Level02 expects OBJECTS=shapes26 or OBJECTS=shapes (45 objects).' >&2; exit 2 ;;
+esac
+export SEED=${SEED:-44} TIMESTEPS=120000 NUM_ENVS=${NUM_ENVS:-8192}
+base=DQ_teacher/d1-piper-pick-shapes$count
+suffix=level02_shapes${count}_s$SEED
 export EXPERIMENT_DIR=$base-ekf
-group=${1:?Usage: bash level02.sh wide|wide_v1|wide_v2|aligned_t|nearest|no_pose|no_rot|no_pos|current|no_lock|no_margin|gfm_t|gfm|dqnet|eval|angles. Append _v2 for the new bank.}
+group=${1:?Usage: bash level02.sh wide|wide_v1|aligned_t|nearest|no_pose|no_rot|no_pos|current|no_lock|no_margin|gfm_t|gfm|dqnet|eval|angles. Append _v2, _v3, _v3_tcp or _v3_xdown to select a bank.}
 shift
+versions=(v2 v3 v3_tcp v3_xdown)
 ablations=(aligned_t nearest no_pose no_rot no_pos current no_lock)
-for key in "${ablations[@]}"; do ablations+=("${key}_v2"); done
+for key in "${ablations[@]}"; do ablations+=("${versions[@]/#/${key}_}"); done
 declare -A names=(
-    [wide]=hybrid_wide_current_time [wide_v1]=hybrid_wide_v1_current_time [wide_v2]=hybrid_wide_v2_current_time
+    [wide]=hybrid_wide_current_time [wide_v1]=hybrid_wide_v1_current_time
     [t]=esra_current_time [itg]=esra_itg_pos
     [gfm_t]=gfm_current_time [gfm]=gfm_ekf [dqnet]=dqnet [no_margin]=hybrid_wide_no_margin
-    [gfm_t_v2]=gfm_v2_current_time [gfm_v2]=gfm_ekf_v2 [dqnet_v2]=dqnet_v2 [no_margin_v2]=hybrid_wide_no_margin_v2
 )
+for version in "${versions[@]}"; do
+    names[wide_$version]=hybrid_wide_${version}_current_time
+    names[gfm_t_$version]=gfm_${version}_current_time
+    names[gfm_$version]=gfm_ekf_$version
+    names[dqnet_$version]=dqnet_$version
+    names[no_margin_$version]=hybrid_wide_no_margin_$version
+done
 
 if [[ $group == angles ]]; then
     exec python "$helper" angles "${1:-wide}" --seed "$SEED" "${@:2}"
@@ -24,7 +36,7 @@ fi
 
 if [[ $group == eval ]]; then
     has_standard_result() {
-        python - "$1" <<'PY'
+        python - "$1" "$count" <<'PY'
 import csv, json, sys
 from collections import Counter
 from pathlib import Path
@@ -37,16 +49,18 @@ for path in Path(sys.argv[1]).glob("eval/level02_agent_30000_seed2026_*/episodes
         continue
     with path.open() as stream:
         counts = Counter(r["object"] for r in csv.DictReader(stream))
-    if len(counts) == 26 and set(counts.values()) == {100}:
+    if len(counts) == int(sys.argv[2]) and set(counts.values()) == {100}:
         sys.exit(0)
 sys.exit(1)
 PY
     }
-    for key in wide wide_v1 wide_v2 t itg "${ablations[@]}" gfm_t gfm dqnet no_margin gfm_t_v2 gfm_v2 dqnet_v2 no_margin_v2; do
+    eval_keys=(wide wide_v1 "${versions[@]/#/wide_}" t itg "${ablations[@]}")
+    for key in gfm_t gfm dqnet no_margin; do eval_keys+=("$key" "${versions[@]/#/${key}_}"); done
+    for key in "${eval_keys[@]}"; do
         parent=$base-ekf
-        if [[ ${key%_v2} == dqnet ]]; then parent=$base-dqnet; fi
+        if [[ ${key%%_v[23]*} == dqnet ]]; then parent=$base-dqnet; fi
         prefix=${names[$key]:-hybrid_wide_${key}_current_time}
-        if [[ ${key%_v2} == aligned_t ]]; then prefix=esra_aligned${key#aligned_t}_current_time; fi
+        if [[ ${key%%_v[23]*} == aligned_t ]]; then prefix=esra_aligned${key#aligned_t}_current_time; fi
         run=$parent/${prefix}_$suffix
         [[ -f "$run/checkpoints/agent_30000.pt" ]] || continue
         if has_standard_result "$run"; then
@@ -72,11 +86,22 @@ launcher=train_teacher_d1_piper_ekf.sh
 args=(--motion_level Level02 --stop_after 30000)
 forecast=(--future_pose_horizons 0.30 0.60 0.90)
 reach=(--reach_model new:mlp --reach_online --reach_goal position --esra_privileged_critic)
-if [[ $group == *_v2 ]]; then args+=(--shape_bank data/asset/d1_shapes/inputs_v2.npz); fi
-case "${group%_v2}" in
+case "$group" in
+    *_v3_xdown) bank=inputs_v3_45_xdown.npz ;;
+    *_v3_tcp) bank=inputs_v3_45_tcp.npz ;;
+    *_v3) bank=inputs_v3_45.npz ;;
+    *_v2) bank=$bank_v2 ;;
+    *) bank= ;;
+esac
+method=$group
+if [[ -n $bank ]]; then
+    args+=(--shape_bank "data/asset/d1_shapes/$bank")
+    method=${group%%_v[23]*}
+fi
+case "$method" in
     wide|wide_v1|no_margin)
         reward=--margin_reward
-        if [[ ${group%_v2} == no_margin ]]; then reward=--no_margin_reward; fi
+        if [[ $method == no_margin ]]; then reward=--no_margin_reward; fi
         args+=(--esra "${forecast[@]}" "${reach[@]}" "$reward" --margin_potential current_time
                --hybrid_grasp wide --esra_checkpoint_tokens) ;;
     gfm_t) args+=(--no_esra --hybrid_grasp off "${forecast[@]}" "${reach[@]}" --margin_reward --margin_potential current_time) ;;

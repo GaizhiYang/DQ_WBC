@@ -4,6 +4,9 @@ From the repo root, using the dqwbc environment for the first Python:
   npm install --prefix /tmp/d1viewer three@0.169.0
   python DQ_high-level/tools/visualize_d1_grasps.py --three /tmp/d1viewer/node_modules/three
 Add --shape-bank data/asset/d1_shapes/inputs_v2.npz for the 26 training objects.
+Use --shape-bank data/asset/d1_shapes/inputs_v2_45.npz for the extended bank.
+Use --shape-bank data/asset/d1_shapes/inputs_v3_45.npz for all 45 oblique sets.
+Use --shape-bank data/asset/d1_shapes/inputs_v3_45_tcp.npz for native Piper TCP poses.
 Pass --browser-python /path/to/python (with playwright and Chrome) to embed
 rendered thumbnails and produce the PNGs. No network is used by the viewer.
 """
@@ -51,27 +54,40 @@ def load_data(shape_bank=None):
     from utils.config import load_cfg, select_objects
     from utils.conveyor import conveyor_objects
     from utils.d1_piper_robot import load_d1_piper_spec
-    from utils.grasp_candidates import load_shape_inputs
+    from utils.grasp_candidates import grasp_frame, load_shape_inputs
     from PredictPiontTransform.predictpoint_mul import PredictPoint
-    from grasp_mesh import gripper_meshes, object_mesh
+    from grasp_mesh import _buffer, gripper_meshes, object_mesh
+    from tools.piper_mesh import _mesh
 
-    env = load_cfg(TRAIN_SPEC if shape_bank else SPEC)['env']
+    env = load_cfg(SPEC)['env']
+    tilt_bounds = None
+    bank_path = Path(shape_bank or env['asset']['shapeBank']).expanduser()
+    bank = ROOT / bank_path
+    with np.load(bank, allow_pickle=False) as saved:
+        frame = grasp_frame(saved)
+        tcp_x_down = bool(saved.get('metadata/tcp_x_down', False))
+        names = {key[6:] for key in saved.files if key.startswith('grasp/')}
+        if names != set(env['asset']['asset_multi']):
+            env = load_cfg(TRAIN_SPEC)['env']
+            if names != set(env['asset']['asset_multi']):
+                raise ValueError("Expected the full Level02 45- or 26-object grasp set")
+        if 'metadata/tilt_bounds_deg' in saved:
+            tilt_bounds = saved['metadata/tilt_bounds_deg'].tolist()
     asset = env['asset']
-    if shape_bank:
-        asset['shapeBank'] = str(Path(shape_bank).expanduser())
     objects = conveyor_objects(select_objects(asset['asset_multi'], 'all'))
     root = ROOT / asset['assetRoot']
-    bank = ROOT / asset['shapeBank']
     names = list(objects)
     _, poses = load_shape_inputs(bank, names, 8192)
     n = len(names)
     torch.testing.assert_close(poses[n:], poses[:-n], atol=0, rtol=0)
     poses = poses[:n]
-    # Use the actual D1 correction, not the Z1 default. Check every candidate
-    # against the teacher's world-frame decomposition, including the side-lying drill.
+    # Native TCP banks already include the tool rotation. Only legacy banks
+    # need the D1 correction before checking the teacher's world transforms.
     predictor = PredictPoint(None, None, None, object_grasps=poses)
+    predictor.grasps_in_tcp_frame = frame == 'piper_tcp'
     predictor.Rx_rot = torch.eye(3)
-    predictor.Rz_rot = torch.tensor(load_d1_piper_spec().grasp_rotation_correction)
+    predictor.Rz_rot = (torch.eye(3) if frame == 'piper_tcp' else
+                        torch.tensor(load_d1_piper_spec().grasp_rotation_correction))
     correction = np.eye(4)
     correction[:3, :3] = predictor.Rz_rot.numpy()
     tcp = poses.numpy() @ correction
@@ -79,6 +95,13 @@ def load_data(shape_bank=None):
     heights = np.array([entry['height'] for entry in objects.values()])
     placed = rests.as_matrix()[:, None] @ tcp[:, :, :3, :]
     placed[:, :, 2, 3] += heights[:, None] + RESET_LIFT
+    # World Z component of TCP +X after the object's resting rotation.
+    # Yaw around world Z does not affect this signed elevation.
+    x_elevation = np.degrees(np.arcsin(np.clip(placed[..., 2, 0], -1, 1)))
+    if tcp_x_down and np.any(x_elevation > 0):
+        i, k = np.unravel_index(x_elevation.argmax(), x_elevation.shape)
+        raise ValueError(f"metadata/tcp_x_down violated by {names[i]}[{k}]: "
+                         f"TCP +X elevation {x_elevation[i, k]:+.6f}° above the belt")
     for yaw in (0., 1.13, -2.38):
         yaw_rot = Rotation.from_euler('z', yaw)
         xyz = np.zeros((n, 3))
@@ -94,25 +117,35 @@ def load_data(shape_bank=None):
     with np.load(bank, allow_pickle=False) as data:
         # The Piper bank records the simulated hold aperture. Legacy geometry
         # entries instead store distance between contacts on the mesh.
-        hold_width = all('screen/success/' + name in data.files for name in names)
+        hold_width = tcp_x_down or all('screen/success/' + name in data.files for name in names)
         for i, (name, entry) in enumerate(objects.items()):
             urdf = entry.get('urdf', asset['assetFileObj'] + name + '/model.urdf')
             widths = data.get('width/' + name)
             raw = poses[i].numpy()
             np.testing.assert_array_equal(raw, data['grasp/' + name])
+            if tilt_bounds and ('screen/tilt_deg/' + name in data.files or not tcp_x_down):
+                tilt = np.degrees(np.arccos(np.clip(-placed[i, :, 2, 2], -1, 1)))
+                np.testing.assert_allclose(tilt, data['screen/tilt_deg/' + name], atol=1.e-4)
             _, first, inverse = np.unique(raw, axis=0, return_index=True, return_inverse=True)
             rows.append(dict(name=name, label=LABELS[name], idx=entry['dict_idx'], urdf=urdf,
                              h=heights[i], q=rests[i].as_quat().tolist(),
                              width=None if widths is None else widths.tolist(),
                              first=first[inverse].reshape(-1).tolist(),
                              local=tcp[i].reshape(-1, 16).tolist(), az=placed[i, :, 2, 2].tolist(),
-                             z=placed[i, :, 2, 3].tolist()))
-            meshes.append(pack(object_mesh(root / urdf)))
+                             z=placed[i, :, 2, 3].tolist(), tcpXElevationDeg=x_elevation[i].tolist()))
+            mesh = object_mesh(root / urdf)
+            if tilt_bounds:
+                # The screen uses the URDF collision triangles. Their extent can
+                # differ from the textured visual even before convex decomposition.
+                _, triangles = _mesh(name, entry)
+                p, index = np.unique(triangles.reshape(-1, 3), axis=0, return_inverse=True)
+                mesh['collision'] = dict(p=_buffer(p), i=_buffer(index, '<u4'))
+            meshes.append(pack(mesh))
     print('Loaded', n, 'objects.', 'TCP +Z pointing up:', (placed[..., 2, 2] > 0).sum(),
           'Flanges below belt at reset:', (placed[..., 2, 3] < .1 * placed[..., 2, 2]).sum())
     return dict(objects=rows, meshes=meshes, holdWidth=hold_width, hand=pack(gripper_meshes(root / asset['assetFileRobot'])),
-                sha=hashlib.sha256(bank.read_bytes()).hexdigest(), path=asset['shapeBank'],
-                lift=RESET_LIFT, yaw=env['level02Conveyor']['objectYawLimitDeg'],
+                sha=hashlib.sha256(bank.read_bytes()).hexdigest(), path=str(bank_path), graspFrame=frame,
+                tcpXDown=tcp_x_down, tiltBounds=tilt_bounds, lift=RESET_LIFT, yaw=env['level02Conveyor']['objectYawLimitDeg'],
                 belt=env['level02Conveyor']['width'], correction=correction.tolist())
 
 
@@ -124,7 +157,7 @@ def export_csv(data, path):
         writer.writerow(['object', 'label', 'dict_idx', 'k', 'first_identical_k', 'source',
                          width_name, 'reset_tcp_z_m', 'reset_flange_z_m', 'approach_z'] +
                         [f'{frame}_{r}{c}' for frame in ('object_T_grasp', 'object_T_tcp')
-                         for r in range(4) for c in range(4)])
+                         for r in range(4) for c in range(4)] + ['tilt_from_down_deg', 'tcp_x_elevation_deg'])
         for obj in data['objects']:
             for k, local in enumerate(obj['local']):
                 raw = np.array(local).reshape(4, 4) @ np.transpose(data['correction'])
@@ -132,7 +165,8 @@ def export_csv(data, path):
                 writer.writerow([obj['name'], obj['label'], obj['idx'], k, obj['first'][k],
                                  'geometry' if obj['width'] else 'Contact-GraspNet',
                                  obj['width'][k] if obj['width'] else '', z, z - .1 * az, az,
-                                 *raw.ravel(), *local])
+                                 *raw.ravel(), *local, np.degrees(np.arccos(np.clip(-az, -1, 1))),
+                                 obj['tcpXElevationDeg'][k]])
 
 
 def document(three, data, thumbnails):
@@ -153,13 +187,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--three', type=Path, default=Path('node_modules/three'))
     parser.add_argument('--shape-bank', type=Path,
-                        help='Show the shapes26 training set from this NPZ (relative to DQ_high-level or absolute).')
+                        help='Show a Piper training bank (relative to DQ_high-level or absolute).')
     parser.add_argument('--out', type=Path, help='Output directory. Defaults to a separate folder for each bank.')
     parser.add_argument('--browser-python', type=Path)
     args = parser.parse_args()
-    if args.out is None:
-        args.out = OUTPUT.with_name('d1_shapes26_' + args.shape_bank.stem) if args.shape_bank else OUTPUT
     data = load_data(args.shape_bank)
+    if args.out is None:
+        n = len(data['objects'])
+        args.out = OUTPUT.with_name(f'd1_shapes{n}_' + args.shape_bank.stem) if args.shape_bank else OUTPUT
     args.out.mkdir(parents=True, exist_ok=True)
     export_csv(data, args.out / 'poses.csv')
     page = args.out / 'index.html'

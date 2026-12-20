@@ -67,12 +67,13 @@ def _post_slots(x):
 class HybridGraspMixin:
     """Extends the existing teacher Policy, retaining its feature encoder and lift head."""
 
-    def __init__(self, *args, hybrid_settings, ee_limits, **kwargs):
+    def __init__(self, *args, hybrid_settings, ee_limits, tcp_x_down=False, **kwargs):
         super().__init__(*args, **kwargs)
         if (not self.esra_enabled or not self.static_feature_size or self.num_actions != 9
                 or self.action_scaling != "normalized" or self.transform_func is not None):
             raise ValueError("Hybrid grasp requires compact D1 ESRA and 9 normalized controls without use_tanh")
         self.hybrid_settings = dict(hybrid_settings)
+        self.tcp_x_down = tcp_x_down
         self.ee_limits = dict(ee_limits)
         self.grasp_count = self.esra_layout["num_candidates"]
         self.post_mode = self.grasp_count + 1
@@ -127,7 +128,9 @@ class HybridGraspMixin:
             obj[:, :3], obj_r, future[:, :, :3], esra.rpy_to_matrix(future[:, :, 3:]),
             block("grasp_positions", 3 * count).reshape(-1, count, 3),
             esra.rpy_to_matrix(block("grasp_rotations", 3 * count).reshape(-1, count, 3)))
-        r = align_jaws(r, cmd_r[:, None, None])
+        # A half-turn about TCP Z would reverse the bank's prescribed X direction.
+        if not self.tcp_x_down:
+            r = align_jaws(r, cmd_r[:, None, None])
         tokens = esra.token_features(p, r, selector.horizons, tcp, tcp_r, valid,
                                      selector.velocity_floor, selector.max_horizon)
         extra = current.index_select(-1, self.esra_query_channels)

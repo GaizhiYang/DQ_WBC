@@ -18,7 +18,7 @@ def _solver(device):
     return PiperIK(device=device)
 
 
-def _solve_batch(ik, poses, approach, lift):
+def _solve_batch(ik, poses, approach, lift, allow_flip):
     n = len(poses)
     center = poses[:, :3, 3]
     rot = poses[:, :3, :3]
@@ -26,18 +26,19 @@ def _solve_batch(ik, poses, approach, lift):
         (center - approach * rot[:, :, 2], center, center + center.new_tensor([0.0, 0.0, lift])), dim=1
     )
     # Local Z is the approach axis. A half-turn interchanges the fingers.
-    both = torch.stack((rot, rot * rot.new_tensor([-1.0, -1.0, 1.0])), dim=1)
-    xyz = targets[:, None].expand(-1, 2, -1, -1).reshape(-1, 3)
-    rotations = both[:, :, None].expand(-1, -1, 3, -1, -1).reshape(-1, 3, 3)
+    options = torch.stack((rot, rot * rot.new_tensor([-1.0, -1.0, 1.0])), dim=1) if allow_flip else rot[:, None]
+    choices = options.shape[1]
+    xyz = targets[:, None].expand(-1, choices, -1, -1).reshape(-1, 3)
+    rotations = options[:, :, None].expand(-1, -1, 3, -1, -1).reshape(-1, 3, 3)
     q, feasible = ik.branches(xyz, rotations, xyz.new_zeros(len(xyz), 6))
-    q = q.reshape(n, 2, 3, 8, 6).transpose(2, 3)
-    good = feasible.reshape(n, 2, 3, 8).all(dim=2)
+    q = q.reshape(n, choices, 3, 8, 6).transpose(2, 3)
+    good = feasible.reshape(n, choices, 3, 8).all(dim=2)
     delta = (q[..., 1:, :] - q[..., :-1, :]).abs().amax(dim=(-1, -2))
     # Short Cartesian strokes must not force an elbow/wrist wraparound.
     good = good & (delta <= 1.5)
     margin = torch.minimum(q - ik.lower, ik.upper - q).amin(dim=(-1, -2))
     quality = 0.5 * (margin / 0.25).clamp(0.0, 1.0) + 0.5 * torch.exp(-delta)
-    score = quality.masked_fill(~good, -1.0).reshape(n, 16)
+    score = quality.masked_fill(~good, -1.0).reshape(n, -1)
     best, index = score.max(dim=1)
     row = torch.arange(n, device=poses.device)
     flip = index >= 8
@@ -45,7 +46,7 @@ def _solve_batch(ik, poses, approach, lift):
     # rows with valid=True should ever be sent to the simulator.
     q = q[row, index // 8, index % 8].clamp(ik.lower, ik.upper)
     p_fk, r_fk = ik.forward(q)
-    r_target = both[row, index // 8][:, None]
+    r_target = options[row, index // 8][:, None]
     pos_error = (targets - p_fk).norm(dim=-1).amax(dim=-1)
     rot_error = rotation_vector(r_target @ r_fk.transpose(-1, -2)).norm(dim=-1).amax(dim=-1)
     valid = (best >= 0.0) & (pos_error <= 0.001) & (rot_error <= 0.01)
@@ -60,12 +61,13 @@ def _solve_batch(ik, poses, approach, lift):
 
 
 @torch.no_grad()
-def solve_paths(poses, device='cpu', approach=0.06, lift=0.12):
+def solve_paths(poses, device='cpu', approach=0.06, lift=0.12, *, allow_flip=True):
     """Solve N object grasp targets, shape (N,4,4), in arm-base TCP axes.
 
     Returns NumPy arrays. q is (N,3,6) float32 radians in joint1..joint6
     order for pregrasp, grasp and lift. Pregrasp backs off along TCP -Z,
     lift moves along arm-base +Z. flip=True uses R @ diag(-1,-1,1).
+    Set allow_flip=False to require the supplied TCP axes at all waypoints.
     pos_error (m) and rot_error (rad) are maximum waypoint errors. Quality
     in [0, 1] rewards joint-limit clearance and small inter-waypoint jumps.
     """
@@ -94,5 +96,5 @@ def solve_paths(poses, device='cpu', approach=0.06, lift=0.12):
     batches = []
     for start in range(0, len(a), 4096):
         t = torch.as_tensor(a[start : start + 4096], device=device)
-        batches.append(_solve_batch(ik, t, float(approach), float(lift)))
+        batches.append(_solve_batch(ik, t, float(approach), float(lift), allow_flip))
     return {key: torch.cat([b[key] for b in batches]).cpu().numpy() for key in batches[0]}

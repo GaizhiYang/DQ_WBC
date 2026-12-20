@@ -1,8 +1,10 @@
-"""The Wide v2 experiment changes only the bank and keeps it across replay."""
+"""Level02 bank variants keep the same training flags and remember the bank on replay."""
+import csv
 import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -17,22 +19,45 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "data/cfg/DQ_teacher_d1_piper_shapes26.yaml"
 V1 = "data/asset/d1_shapes/inputs_v1.npz"
 V2 = "data/asset/d1_shapes/inputs_v2.npz"
+V2_45 = "data/asset/d1_shapes/inputs_v2_45.npz"
+V3_45 = "data/asset/d1_shapes/inputs_v3_45.npz"
+V3_TCP = "data/asset/d1_shapes/inputs_v3_45_tcp.npz"
+V3_XDOWN = "data/asset/d1_shapes/inputs_v3_45_xdown.npz"
+
+
+def level02_flags(key, objects=""):
+    text = subprocess.check_output(["bash", str(ROOT / "level02.sh"), key, "--dry-run"],
+                                   cwd="/tmp", env=dict(os.environ, OBJECTS=objects, SEED="44"), text=True)
+    line = next(line for line in text.splitlines() if "train_multistate_DQ_teacher.py" in line)
+    return config.get_params(shlex.split(line.split("train_multistate_DQ_teacher.py", 1)[1]))
 
 
 class ShapeBankSwitchTests(unittest.TestCase):
-    def test_level02_v2_ablation_commands(self):
-        def flags(key):
-            text = subprocess.check_output(["bash", str(ROOT / "level02.sh"), key, "--dry-run"],
-                                           cwd="/tmp", env=dict(os.environ, SEED="44"), text=True)
-            line = next(line for line in text.splitlines() if "train_multistate_DQ_teacher.py" in line)
-            return config.get_params(shlex.split(line.split("train_multistate_DQ_teacher.py", 1)[1]))
+    def test_level02_v3_uses_one_bank_for_both_object_sets(self):
+        for objects, count in (("shapes26", 26), ("shapes", 45)):
+            for key in ("wide", "aligned_t", "nearest", "no_pose", "no_rot", "no_pos", "current",
+                        "no_lock", "no_margin", "gfm_t", "gfm", "dqnet"):
+                v2 = vars(level02_flags(key + "_v2", objects))
+                for suffix, bank in (("_v3", V3_45), ("_v3_tcp", V3_TCP), ("_v3_xdown", V3_XDOWN)):
+                    with self.subTest(objects=objects, key=key, suffix=suffix):
+                        args = level02_flags(key + suffix, objects)
+                        cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
+                        asset = cfg["env"]["asset"]
+                        self.assertEqual(len(asset["asset_multi"]), count)
+                        self.assertEqual(asset["shapeBank"], bank)
+                        self.assertEqual(args.stop_after, 30000)
+                        self.assertIn(f"shapes{count}_s44", args.wandb_name)
+                        self.assertIn(suffix, args.wandb_name)
+                        self.assertEqual(vars(args), dict(v2, shape_bank=bank,
+                                                          wandb_name=v2["wandb_name"].replace("_v2", suffix)))
 
+    def test_level02_v2_ablation_commands(self):
         names = set()
         for key in ("nearest", "no_pose", "current", "no_rot", "no_pos", "no_lock", "aligned_t",
                     "no_margin", "gfm_t", "gfm", "dqnet"):
             with self.subTest(key=key):
-                old = vars(flags(key))
-                new = vars(flags(key + "_v2"))
+                old = vars(level02_flags(key))
+                new = vars(level02_flags(key + "_v2"))
                 self.assertIsNone(old.pop("shape_bank"))
                 self.assertEqual(new.pop("shape_bank"), V2)
                 run = new.pop("wandb_name")
@@ -40,15 +65,13 @@ class ShapeBankSwitchTests(unittest.TestCase):
                 self.assertNotIn(run, names)
                 names.add(run)
                 self.assertEqual(new, old)
-        old, repeat = vars(flags("wide")), vars(flags("wide_v1"))
+        old, repeat = vars(level02_flags("wide")), vars(level02_flags("wide_v1"))
         self.assertNotEqual(old.pop("wandb_name"), repeat.pop("wandb_name"))
         self.assertEqual(old, repeat)
 
     def test_level02_same_training_flags_different_bank(self):
         def flags(group):
-            out = subprocess.check_output(["bash", str(ROOT / "level02.sh"), group, "--dry-run"],
-                                          cwd="/tmp", env=dict(os.environ, SEED="44"), text=True)
-            args = config.get_params(shlex.split(out.split("Command: ")[1])[2:])
+            args = level02_flags(group)
             cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
             asset = cfg["env"]["asset"]
             self.assertEqual(len(asset["asset_multi"]), 26)
@@ -61,6 +84,93 @@ class ShapeBankSwitchTests(unittest.TestCase):
         self.assertEqual(new.pop("shape_bank"), V2)
         self.assertIsNone(baseline.pop("shape_bank"))
         self.assertEqual(new, baseline)
+
+    def test_level02_shapes45_variants(self):
+        for key in ("wide", "wide_v2", "aligned_t_v2", "nearest_v2", "no_pose_v2", "current_v2",
+                    "no_rot_v2", "no_pos_v2", "no_lock_v2", "no_margin_v2", "gfm_t_v2", "gfm_v2", "dqnet_v2"):
+            with self.subTest(key=key):
+                small = vars(level02_flags(key))
+                args = level02_flags(key, "shapes")
+                cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
+                asset = cfg["env"]["asset"]
+                self.assertEqual(len(asset["asset_multi"]), 45)
+                self.assertEqual(asset["shapeBank"], V2_45 if key.endswith("_v2") else V1)
+                self.assertEqual(args.object_name, "all")
+                full = vars(args)
+                for field in ("experiment_dir", "wandb_name"):
+                    self.assertIn("shapes26", small[field])
+                    self.assertEqual(full.pop(field), small.pop(field).replace("shapes26", "shapes45"))
+                for field in ("shape_bank", "cfg_file"):
+                    small.pop(field)
+                    full.pop(field)
+                self.assertEqual(small, full)
+        self.assertEqual(vars(level02_flags("wide_v2", "shapes45")), vars(level02_flags("wide_v2", "shapes")))
+
+    def test_level02_shapes45_eval_and_summary(self):
+        # Isolate the real launcher from the user's checkpoints. A 26-object
+        # partial evaluation must never suppress a full 45-object evaluation.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            high = root / ROOT.name
+            high.mkdir()
+            launcher = high / "level02.sh"
+            shutil.copy2(ROOT / launcher.name, launcher)
+            helper = Path("doc/assets/hybrid_grasp_20261219/ablation.py")
+            (root / helper.parent).mkdir(parents=True)
+            shutil.copy2(ROOT.parent / helper, root / helper)
+            name = "esra_aligned_v2_current_time_level02_shapes45_s44"
+            run = high / "DQ_teacher/d1-piper-pick-shapes45-ekf" / name
+            (run / "checkpoints").mkdir(parents=True)
+            (run / "checkpoints/agent_30000.pt").touch()
+            ev = run / "eval/level02_agent_30000_seed2026_001"
+            ev.mkdir(parents=True)
+            (ev / "summary.json").write_text(json.dumps({
+                "checkpoint_step": 30000, "environment": {"task_level": "Level02"},
+                "settings": {"seed": 2026, "episodes_per_object": 100, "envs_per_object": 20}}))
+            names = config.load_cfg(SPEC.with_name("DQ_teacher_d1_piper_shapes.yaml"))["env"]["asset"]["asset_multi"]
+            cmd = ["bash", str(launcher), "eval"]
+            env = dict(os.environ, SEED="44", OBJECTS="shapes")
+            for n in (26, 45):
+                with (ev / "episodes.csv").open("w") as stream:
+                    stream.write("object,success,closure_found,ever_lifted\n")
+                    for obj in list(names)[:n]:
+                        stream.write(f"{obj},True,True,True\n" * 100)
+                if n == 26:
+                    out = subprocess.check_output([*cmd, "--dry-run"], cwd=tmp, env=env, text=True)
+                    self.assertIn(f"--run_dir DQ_teacher/d1-piper-pick-shapes45-ekf/{name}", out)
+                else:
+                    subprocess.check_output(cmd, cwd=tmp, env=env, text=True)
+            result, = root.glob("level02_shapes45_*.csv")
+            with result.open(encoding="utf-8-sig") as stream:
+                row, = csv.DictReader(stream)
+            self.assertEqual(row["实验"], name)
+            self.assertEqual(float(row["其余39"]), 100)
+            self.assertTrue(set(names) <= row.keys())
+
+    def test_level02_v3_eval_finds_matching_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            high = root / ROOT.name
+            high.mkdir()
+            helper = Path("doc/assets/hybrid_grasp_20261219/ablation.py")
+            (root / helper.parent).mkdir(parents=True)
+            shutil.copy2(ROOT / "level02.sh", high)
+            shutil.copy2(ROOT.parent / helper, root / helper)
+            (high / "eval_level03_multi.sh").write_text('echo "$@"\n')
+            env = dict(os.environ, SEED="44", OBJECTS="shapes")
+            runs = []
+            for key in ("wide_v3", "aligned_t_v3", "no_rot_v3", "dqnet_v3"):
+                for extra in ("", "_tcp", "_xdown"):
+                    args = level02_flags(key + extra, "shapes")
+                    run = Path(args.experiment_dir) / args.wandb_name
+                    (high / run / "checkpoints").mkdir(parents=True)
+                    (high / run / "checkpoints/agent_30000.pt").touch()
+                    runs.append(run)
+            out = subprocess.check_output(["bash", str(high / "level02.sh"), "eval", "--dry-run"],
+                                          cwd=tmp, env=env, text=True)
+            for run in runs:
+                self.assertIn(f"--run_dir {run} --motion_level Level02 --checkpoint 30000", out)
+            self.assertEqual(out.count("--run_dir "), len(runs))
 
     def test_restore_and_verify_saved_bank(self):
         with tempfile.TemporaryDirectory() as d:

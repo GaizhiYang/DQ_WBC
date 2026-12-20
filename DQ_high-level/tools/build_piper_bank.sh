@@ -5,4 +5,9 @@ python_bin="${PYTHON_BIN:-python}"
 python_lib="$("$python_bin" -c 'import sys; print(sys.prefix + "/lib")')"
 export LD_LIBRARY_PATH="${python_lib}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-exec "$python_bin" -u "$(dirname "$0")/build_piper_bank.py" "$@"
+builder=build_piper_bank.py
+if [[ ${1:-} == --oblique ]]; then
+    builder=build_oblique_bank.py
+    shift
+fi
+exec "$python_bin" -u "$(dirname "$0")/$builder" "$@"

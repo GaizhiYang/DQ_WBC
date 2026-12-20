@@ -141,9 +141,8 @@ class InterceptionMarginMixin:
                           f"but this run's {source} allows {getattr(limits, name):.3f} m/s. "
                           "Retrain T with a teacher that uses these limits (or use --reach_online).")
         self.margin_model = model.to(device).eval()
-        # A parallel gripper turned by pi about its approach axis (TCP z) grasps the
-        # same way: with pose goals each candidate takes the faster of the two.
-        self.margin_flip = pose and settings["gripperSymmetric"]
+        # Match the actor: the X-down bank fixes which jaw is which.
+        self.margin_flip = pose and settings["gripperSymmetric"] and not getattr(self, "tcp_x_down", False)
         self.margin_flip_rotation = torch.diag(torch.tensor([-1., -1., 1.], device=device))
         self.margin_potential_kind = settings["potential"]
         # tau* never exceeds T's own clamp, so Phi = 1 - tau* / max_time lies in [0, 1].

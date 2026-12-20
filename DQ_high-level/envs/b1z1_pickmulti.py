@@ -78,6 +78,8 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         this hook; replacing the pair after construction reaches the actor's
         candidates but not what construction derived from them.
         """
+        if self.grasps_in_tcp_frame:
+            raise ValueError("A Piper TCP grasp bank requires the D1/Piper robot profile")
 
     def _init_tsil(self):
         """Persistent TSIL targets follow configurations, never simulator slots."""
@@ -546,10 +548,13 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self.obj_scale = [self.multi_obj[obj]["scale"] for obj in self.obj_list]
         obj_dir = os.path.join(self.cfg["env"]["asset"]["assetRoot"], self.cfg["env"]["asset"]["assetFileObj"])
         self.object_grasps = None
+        self.grasps_in_tcp_frame = False
+        self.tcp_x_down = False
         shape_bank = self.cfg["env"]["asset"].get("shapeBank")
         if shape_bank:
-            self.features, self.object_grasps = load_shape_inputs(
-                shape_bank, self.obj_list, self.cfg["env"]["numEnvs"])
+            self.features, self.object_grasps, frame, self.tcp_x_down = load_shape_inputs(
+                shape_bank, self.obj_list, self.cfg["env"]["numEnvs"], return_frame=True, return_tcp_x_down=True)
+            self.grasps_in_tcp_frame = frame == "piper_tcp"
             self.num_features = 0 if self.no_feature else self.features.shape[1]
         elif not self.no_feature:
             features = []

@@ -90,12 +90,13 @@ class D1PiperPickMulti(B1Z1PickMulti):
             raise ValueError('D1 ONNX policy requires a 0.02 s low-level period')
 
     def _configure_grasp_tool_frame(self):
-        # Candidates use Contact-GraspNet +Z approach; Piper TCP uses +Z too.
-        # The inherited Rx/Rz correction is specific to the Z1 tool frame.
-        # Called inside the parent constructor, before _init_margin: set after
-        # super().__init__, the 6D search kept the Z1 TCP, 120 deg off.
+        # Install the same convention for the actor and reach search before
+        # _init_margin. TCP banks already have +Y along the jaw opening.
         self.Rx_rot = torch.eye(3, device=self.device)
-        self.Rz_rot = torch.tensor(self.robot_spec.grasp_rotation_correction, device=self.device)
+        if getattr(self, 'grasps_in_tcp_frame', False):
+            self.Rz_rot = torch.eye(3, device=self.device)
+        else:
+            self.Rz_rot = torch.tensor(self.robot_spec.grasp_rotation_correction, device=self.device)
 
     def _setup_obs_and_action_info(self):
         if not self.use_roboinfo:

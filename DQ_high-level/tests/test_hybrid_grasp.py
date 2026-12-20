@@ -34,13 +34,14 @@ class HybridPolicy(HybridGraspMixin, Policy):
     pass
 
 
-def models(checkpoint=False, hybrid=SETTINGS):
+def models(checkpoint=False, hybrid=SETTINGS, tcp_x_down=False):
     args = (2172, 9, "cpu", 1024, 128, None, None, None)
     settings = dict(config.ESRA_DEFAULTS, enabled=True, layout=LAYOUT,
                     privilegedCritic=True, checkpointTokens=checkpoint)
     kwargs = dict(num_future_pose_obs=19, critic_time_index=-209, esra_index=-220, esra_width=11,
                   static_feature_size=1024, actor_history_frames=4, critic_history_frames=4, esra=settings)
-    pi = HybridPolicy(*args, **kwargs, hybrid_settings=hybrid, ee_limits=LIMITS, action_scaling="normalized")
+    pi = HybridPolicy(*args, **kwargs, hybrid_settings=hybrid, ee_limits=LIMITS,
+                      action_scaling="normalized", tcp_x_down=tcp_x_down)
     pi.attach_state_scaler(RolloutScaler(2172, pi.stacked_geometry_channels(), device="cpu"))
     return pi, Value(*args, **kwargs)
 
@@ -115,6 +116,30 @@ class PolicyTests(unittest.TestCase):
         self.pi, self.value = models()
         self.x = states()
         self.pi.mode = torch.tensor([0, 0, 7, 7, 31, 31, 3, 9])
+
+    @torch.no_grad()
+    def test_wide_preserves_x_down_jaw_order_in_selection_and_replay(self):
+        frame = self.x[:, -287:]
+        frame[:, 3:6] = frame[:, 79:97] = 0.
+        rpy = torch.tensor([[0., math.pi / 4, 0.]])
+        candidate = esra.rpy_to_matrix(rpy)
+        flipped = candidate * torch.tensor([-1., -1., 1.])
+        frame[:, 188:278] = rpy.repeat(1, 30)
+        frame[:, 61:67] = matrix_to_6d(flipped)
+        for fixed, expected in ((False, flipped), (True, candidate)):
+            pi, _ = models(hybrid=config.HYBRID_GRASP_WIDE, tcp_x_down=fixed)
+            pi.load_state_dict(self.pi.state_dict(), strict=True)
+            pi.deterministic = True
+            pi.correction.weight.zero_()
+            pi.correction.bias.zero_()
+            x = pi._esra_scaler(self.x)
+            rotations = pi._encode_hybrid(x)[5]
+            torch.testing.assert_close(rotations, expected.expand_as(rotations))
+            actions, logp, info = pi.act({"states": x})
+            torch.testing.assert_close(info["target_rotation"], expected.expand(len(x), 3, 3))
+            replay, lp, _ = pi.act({"states": x, "taken_actions": info["packed"]})
+            torch.testing.assert_close(replay, actions)
+            torch.testing.assert_close(lp, logp)
 
     def test_joint_likelihood_masks_and_shuffled_replay(self):
         pi = self.pi

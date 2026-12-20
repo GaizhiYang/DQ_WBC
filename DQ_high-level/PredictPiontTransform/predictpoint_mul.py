@@ -199,8 +199,9 @@ class PredictPoint:
         batch_shape = T.shape[:-2]  # [..., n]
         T = T.view(-1, 4, 4)  # [..., n, 4, 4] -> [N*n, 4, 4]
         xyz = T[:, :3, 3]  # [N*n, 3]
-        # R = T[:, :3, :3]  # [N*n, 3, 3]
-        R =  T[:, :3, :3] @ self.Rx_rot @ self.Rz_rot @ self.Rx_rot
+        R = T[:, :3, :3]
+        if not getattr(self, 'grasps_in_tcp_frame', False):
+            R = R @ self.Rx_rot @ self.Rz_rot @ self.Rx_rot
 
 
         if order == "xyz":

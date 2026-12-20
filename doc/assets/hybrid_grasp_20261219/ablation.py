@@ -16,8 +16,12 @@ HIGH = SCRIPT.parents[3] / "DQ_high-level"
 KEEP = {"no_pose": [6, 7, 8, 9], "no_pos": list(range(3, 10)),
         "no_rot": [0, 1, 2, 6, 7, 8, 9]}
 VARIANTS = (*KEEP, "nearest", "current", "no_lock", "aligned_t")
-V2_VARIANTS = {f"{key}_v2": key for key in VARIANTS}
-ANGLE_BASELINES = ("wide", "wide_v1", "wide_v2", "t")
+BANK_FILES = {
+    "_v2": "inputs_v2_45.npz", "_v3": "inputs_v3_45.npz",
+    "_v3_tcp": "inputs_v3_45_tcp.npz", "_v3_xdown": "inputs_v3_45_xdown.npz",
+}
+BANK_VARIANTS = {key + suffix: key for key in VARIANTS for suffix in BANK_FILES}
+ANGLE_BASELINES = ("wide", "wide_v1", *("wide" + suffix for suffix in BANK_FILES), "t")
 
 
 def install(variant):
@@ -121,7 +125,7 @@ def reduce_angles(source, work):
     print((work / "rotate90.csv").read_text())
 
 
-def summarize(root):
+def summarize(root, count=26):
     import csv, json, statistics
     from collections import Counter
     from datetime import datetime
@@ -132,7 +136,7 @@ def summarize(root):
     def rate(rows, key='success'):
         return 100 * sum(r[key] == 'True' for r in rows) / len(rows)
 
-    for run in sorted(root.glob('d1-piper-pick-shapes26-*/*_level02_shapes26_s*')):
+    for run in sorted(root.glob(f'd1-piper-pick-shapes{count}-*/*_level02_shapes{count}_s*')):
         for f in sorted(run.glob('eval/level02_agent_30000_seed2026_*/episodes.csv'), reverse=True):
             meta = json.loads(f.with_name('summary.json').read_text())
             if meta['checkpoint_step'] != 30000 or meta['environment']['task_level'] != 'Level02':
@@ -143,11 +147,11 @@ def summarize(root):
             with f.open() as stream:
                 rows = list(csv.DictReader(stream))
             counts = Counter(r['object'] for r in rows)
-            if len(counts) != 26 or set(counts.values()) != {100} or not set(hard) <= counts.keys():
+            if len(counts) != count or set(counts.values()) != {100} or not set(hard) <= counts.keys():
                 continue
             difficult = [r for r in rows if r['object'] in hard]
             other = [r for r in rows if r['object'] not in hard]
-            out = {'全部': rate(rows), '难6': rate(difficult), '其余20': rate(other),
+            out = {'全部': rate(rows), '难6': rate(difficult), f'其余{count-len(hard)}': rate(other),
                    '难6近距闭爪': rate(difficult, 'closure_found'), '难6抬起': rate(difficult, 'ever_lifted')}
             for obj in hard + sorted(set(counts) - set(hard)):
                 out[obj] = rate([r for r in rows if r['object'] == obj])
@@ -155,8 +159,9 @@ def summarize(root):
             break
 
     if not results:
-        raise SystemExit('没有找到完整的 30k 标准评估，请先完成训练并执行 bash DQ_high-level/level02.sh eval。')
-    dest = Path('level02_shapes26_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '.csv')
+        objects = 'shapes' if count == 45 else 'shapes26'
+        raise SystemExit(f'没有找到完整的 30k 标准评估，请先完成训练并执行 OBJECTS={objects} bash DQ_high-level/level02.sh eval。')
+    dest = Path(f'level02_shapes{count}_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '.csv')
     with dest.open('x', encoding='utf-8-sig', newline='') as stream:
         writer = csv.writer(stream)
         keys = list(next(iter(results.values()))[0])
@@ -167,21 +172,23 @@ def summarize(root):
             writer.writerow([name, *values, src])
             print(name, *values[:5])
     print(dest)
-    for key in keys[:3]:
-        diff = []
-        for seed in (44, 45, 46):
-            w, t = [results.get(f'{p}_current_time_level02_shapes26_s{seed}') for p in ('hybrid_wide', 'esra_aligned')]
-            if w and t:
-                diff.append(w[0][key] - t[0][key])
-        if len(diff) == 3:
-            print(f'{key} W 减 aligned_t，44/45/46 分别为 {[round(x, 2) for x in diff]}，'
-                  f'平均 {statistics.mean(diff):+.2f} ± {statistics.stdev(diff):.2f} 个百分点')
+    for bank in ('', *BANK_FILES):
+        for key in keys[:3]:
+            diff = []
+            for seed in (44, 45, 46):
+                w, t = [results.get(f'{p}{bank}_current_time_level02_shapes{count}_s{seed}')
+                        for p in ('hybrid_wide', 'esra_aligned')]
+                if w and t:
+                    diff.append(w[0][key] - t[0][key])
+            if len(diff) == 3:
+                print(f'{key} wide{bank} 减 aligned_t{bank}，44/45/46 分别为 {[round(x, 2) for x in diff]}，'
+                      f'平均 {statistics.mean(diff):+.2f} ± {statistics.stdev(diff):.2f} 个百分点')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("train", "eval", "angles", "summarize"))
-    parser.add_argument("variant", nargs="?", choices=(*VARIANTS, *V2_VARIANTS, *ANGLE_BASELINES))
+    parser.add_argument("variant", nargs="?", choices=(*VARIANTS, *BANK_VARIANTS, *ANGLE_BASELINES))
     parser.add_argument("--seed", type=int, default=44, help="training seed / run selector")
     parser.add_argument("--steps", type=int, default=30000)
     parser.add_argument("--eval-seed", type=int, default=2026)
@@ -190,21 +197,30 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--no-wandb", action="store_true")
     a = parser.parse_args()
+    objects = os.environ.get("OBJECTS") or "shapes26"
+    if objects == "shapes45":
+        objects = "shapes"
+    if objects not in ("shapes", "shapes26"):
+        parser.error("Use OBJECTS=shapes26 or OBJECTS=shapes (45 objects)")
+    count = 45 if objects == "shapes" else 26
     if a.action == "summarize":
-        return summarize(HIGH / "DQ_teacher")
+        return summarize(HIGH / "DQ_teacher", count)
     if not a.variant:
         parser.error("Choose a variant")
     if a.variant in ANGLE_BASELINES and a.action != "angles":
         parser.error(f"Use the regular shell launchers for training and evaluating {a.variant}")
     # The bank determines the run directory. The same ablation must be installed
-    # during training, evaluation and angle sweeps for either version.
-    variant = V2_VARIANTS.get(a.variant, a.variant)
-    prefix = {"aligned_t": "esra_aligned", "aligned_t_v2": "esra_aligned_v2",
-              "wide": "hybrid_wide", "wide_v1": "hybrid_wide_v1",
-              "wide_v2": "hybrid_wide_v2", "t": "esra"}.get(a.variant, f"hybrid_wide_{a.variant}")
-    name = f"{prefix}_current_time_level02_shapes26_s{a.seed}"
+    # during training, evaluation and angle sweeps for each version.
+    variant = BANK_VARIANTS.get(a.variant, a.variant)
+    if variant == "aligned_t":
+        prefix = a.variant.replace("aligned_t", "esra_aligned")
+    elif a.variant in ANGLE_BASELINES:
+        prefix = "esra" if a.variant == "t" else f"hybrid_{a.variant}"
+    else:
+        prefix = f"hybrid_wide_{a.variant}"
+    name = f"{prefix}_current_time_level02_shapes{count}_s{a.seed}"
     os.chdir(HIGH)
-    parent = os.environ.get("EXPERIMENT_DIR") or "DQ_teacher/d1-piper-pick-shapes26-ekf"
+    parent = os.environ.get("EXPERIMENT_DIR") or f"DQ_teacher/d1-piper-pick-shapes{count}-ekf"
     run = Path(parent) / name
     print(f"Variant = {a.variant}    run = {run}", flush=True)
     # Isaac Gym needs the environment's shared libraries before Python starts.
@@ -222,13 +238,15 @@ def main():
                  "--esra_privileged_critic --margin_reward --margin_potential current_time "
                  "--hybrid_grasp wide --esra_checkpoint_tokens --stop_after").split()
         flags.append(str(a.steps))
-        if a.variant in V2_VARIANTS:
-            flags.extend(["--shape_bank", "data/asset/d1_shapes/inputs_v2.npz"])
+        if a.variant in BANK_VARIANTS:
+            suffix = a.variant[len(variant):]
+            bank = "inputs_v2.npz" if suffix == "_v2" and count == 26 else BANK_FILES[suffix]
+            flags.extend(["--shape_bank", f"data/asset/d1_shapes/{bank}"])
         if variant == "aligned_t":
             flags[flags.index("wide")] = "off"
         if a.no_wandb:
             flags.append("--no-wandb")
-        env = dict(os.environ, OBJECTS="shapes26", SEED=str(a.seed), RUN_NAME=name,
+        env = dict(os.environ, OBJECTS=objects, EXPERIMENT_DIR=parent, SEED=str(a.seed), RUN_NAME=name,
                    TIMESTEPS="120000", PYTHON_BIN=sys.executable)
         cmd = subprocess.check_output(["bash", "train_teacher_d1_piper_ekf.sh", "--dry-run", *flags],
                                       env=env, text=True)

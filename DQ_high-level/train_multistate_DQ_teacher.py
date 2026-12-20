@@ -718,7 +718,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     models_ppo = {}
     gfm_kwargs = teacher_gfm_kwargs(env)
     policy_cls = HybridGraspPolicy if args.hybrid_grasp else Policy
-    policy_kwargs = dict(hybrid_settings=hybrid_settings, ee_limits=ee_limits) if args.hybrid_grasp else {}
+    policy_kwargs = dict(hybrid_settings=hybrid_settings, ee_limits=ee_limits,
+                         tcp_x_down=env._env.tcp_x_down) if args.hybrid_grasp else {}
     models_ppo["policy"] = policy_cls(
         env.observation_space, env.action_space, device, num_features, encode_dim,
         camera_6p_tensor, grasp_cv_tensor, cube_init_tensor, use_tanh=args.use_tanh,

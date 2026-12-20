@@ -128,6 +128,84 @@ def d1_hook():
 
 @unittest.skipIf(torch is None, "needs torch")
 class SearchMatchesActorTests(unittest.TestCase):
+    def test_tcp_x_down_flag_requires_native_bank_and_is_opt_in(self):
+        import tempfile
+        import numpy as np
+        from utils.grasp_candidates import load_shape_inputs
+
+        data = {"feature/item": np.zeros((1, 1024), dtype=np.float32),
+                "grasp/item": np.tile(np.eye(4, dtype=np.float32), (30, 1, 1))}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bank.npz"
+
+            def load(**metadata):
+                np.savez(path, **data, **{"metadata/" + k: v for k, v in metadata.items()})
+                return load_shape_inputs(path, ["item"], 1, return_frame=True, return_tcp_x_down=True)[2:]
+
+            self.assertEqual(load(), ("contact_graspnet", False))
+            self.assertEqual(load(grasp_frame="piper_tcp"), ("piper_tcp", False))
+            self.assertEqual(load(grasp_frame="piper_tcp", tcp_x_down=True), ("piper_tcp", True))
+            self.assertEqual(len(load_shape_inputs(path, ["item"], 1)), 2)
+            self.assertEqual(len(load_shape_inputs(path, ["item"], 1, return_frame=True)), 3)
+            with self.assertRaisesRegex(ValueError, "piper_tcp"):
+                load(tcp_x_down=True)
+            with self.assertRaisesRegex(ValueError, "boolean"):
+                load(grasp_frame="piper_tcp", tcp_x_down="False")
+
+    def test_pose_search_respects_tcp_x_down(self):
+        from test_margin import FakeD1Env
+
+        class XDownEnv(FakeD1Env):
+            tcp_x_down = True
+
+        settings = {"tokens": False, "reachGoal": "pose", "gripperSymmetric": True}
+        self.assertTrue(FakeD1Env(1, settings).margin_flip)
+        self.assertFalse(XDownEnv(1, settings).margin_flip)
+
+    def test_tcp_bank_preserves_v3_actor_and_search_targets(self):
+        import hashlib
+        import numpy as np
+        from PredictPiontTransform.predictpoint_mul import PredictPoint
+        from tools.piper_mesh import as_piper_tcp_bank
+        from utils.d1_piper_robot import load_d1_piper_spec
+        from utils.grasp_candidates import grasp_frame, load_shape_inputs
+        from utils.margin_task import InterceptionMarginMixin
+
+        legacy = ROOT / "data/asset/d1_shapes/inputs_v3_45.npz"
+        native = legacy.with_name("inputs_v3_45_tcp.npz")
+        with np.load(legacy) as old, np.load(native) as new:
+            expected = as_piper_tcp_bank(dict(old))
+            names = [key[6:] for key in old if key.startswith("grasp/")]
+            self.assertEqual(len(names), 45)
+            self.assertEqual(new["metadata/source_sha256"].item(), hashlib.sha256(legacy.read_bytes()).hexdigest())
+            for key, value in expected.items():
+                np.testing.assert_array_equal(new[key], value, err_msg=key)
+            with self.assertRaises(ValueError):
+                as_piper_tcp_bank(new)
+            with self.assertRaises(ValueError):
+                grasp_frame({"metadata/grasp_frame": "unknown"})
+
+        def load(path):
+            _, poses, frame = load_shape_inputs(path, names, len(names), return_frame=True)
+            probe = PredictPoint(None, None, None, object_grasps=poses)
+            probe.robot_spec = load_d1_piper_spec()
+            probe.grasps_in_tcp_frame = frame == "piper_tcp"
+            d1_hook()(probe)
+            correction = InterceptionMarginMixin.margin_grasp_correction.fget(probe)
+            return probe, poses[..., :3, :3] @ correction
+
+        raw, old_targets = load(legacy)
+        tcp, new_targets = load(native)
+        self.assertFalse(raw.grasps_in_tcp_frame)
+        self.assertTrue(tcp.grasps_in_tcp_frame)
+        torch.testing.assert_close(tcp.Rz_rot, torch.eye(3))
+        torch.testing.assert_close(old_targets, new_targets, atol=0, rtol=0)
+        torch.testing.assert_close(new_targets, tcp.T_grasp_in_obj[..., :3, :3], atol=0, rtol=0)
+        ids = torch.arange(len(names))
+        objects = torch.randn(len(names), 6, generator=torch.Generator().manual_seed(44))
+        for a, b in zip(raw.get_grasp_world(objects, ids), tcp.get_grasp_world(objects, ids)):
+            torch.testing.assert_close(a, b, atol=1e-6, rtol=0)
+
     def test_d1_search_rotation_equals_the_actor_candidate_at_h0(self):
         from PredictPiontTransform.predictpoint_mul import PredictPoint
         from modules.reachability import grasp_rotations_world, quat_to_matrix
