@@ -21,7 +21,9 @@ BANK_FILES = {
     "_v3_tcp": "inputs_v3_45_tcp.npz", "_v3_xdown": "inputs_v3_45_xdown.npz",
     "_v4": "inputs_v4_45.npz",
 }
-BANK_VARIANTS = {key + suffix: key for key in VARIANTS for suffix in BANK_FILES}
+# The reward changes the run name, not the installed ablation or its V4 bank.
+ABLATION_SUFFIXES = (*BANK_FILES, "_limit_v4")
+BANK_VARIANTS = {key + suffix: key for key in VARIANTS for suffix in ABLATION_SUFFIXES}
 ANGLE_BASELINES = ("wide", "wide_v1", *("wide" + suffix for suffix in BANK_FILES),
                    "wide_limit_v3_xdown", "wide_limit_v4", "wide_local_v4", "t")
 
@@ -174,7 +176,7 @@ def summarize(root, count=26):
             writer.writerow([name, *values, src])
             print(name, *values[:5])
     print(dest)
-    for bank in ('', *BANK_FILES):
+    for bank in ('', *ABLATION_SUFFIXES):
         for key in keys[:3]:
             diff = []
             for seed in (44, 45, 46):
@@ -242,6 +244,9 @@ def main():
         flags.append(str(a.steps))
         if a.variant in BANK_VARIANTS:
             suffix = a.variant[len(variant):]
+            if suffix == "_limit_v4":
+                flags.extend(["--arm_limit_penalty", "0.1", "--arm_limit_start_deg", "10"])
+                suffix = "_v4"
             bank = "inputs_v2.npz" if suffix == "_v2" and count == 26 else BANK_FILES[suffix]
             flags.extend(["--shape_bank", f"data/asset/d1_shapes/{bank}"])
         if variant == "aligned_t":

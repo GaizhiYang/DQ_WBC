@@ -107,6 +107,42 @@ class ShapeBankSwitchTests(unittest.TestCase):
                 self.assertEqual(small, full)
         self.assertEqual(vars(level02_flags("wide_v2", "shapes45")), vars(level02_flags("wide_v2", "shapes")))
 
+    def test_v4_limit_ablations_keep_the_penalty_and_load_the_same_variant(self):
+        env = dict(os.environ, OBJECTS="shapes", SEED="44")
+        methods = ("nearest", "no_pose", "no_pos", "no_rot", "current", "no_lock", "aligned_t", "no_margin")
+        with tempfile.TemporaryDirectory() as tmp:
+            high = Path(tmp) / ROOT.name
+            high.mkdir()
+            helper = Path("doc/assets/hybrid_grasp_20261219/ablation.py")
+            (Path(tmp) / helper.parent).mkdir(parents=True)
+            shutil.copy2(ROOT / "level02.sh", high)
+            shutil.copy2(ROOT.parent / helper, Path(tmp) / helper)
+            (high / "eval_level03_multi.sh").write_text('echo "$@"\n')
+            runs = []
+            for method in methods:
+                with self.subTest(method=method):
+                    key = method + "_limit_v4"
+                    old = level02_flags(method + "_v4", "shapes")
+                    args = level02_flags(key, "shapes")
+                    self.assertIsNone(old.arm_limit_penalty)
+                    self.assertEqual(args.shape_bank, V4)
+                    self.assertEqual(vars(args), dict(vars(old), arm_limit_penalty=.1, arm_limit_start_deg=10.,
+                                                     wandb_name=old.wandb_name.replace("_v4_", "_limit_v4_")))
+                    run = Path(args.experiment_dir) / args.wandb_name
+                    (high / run / "checkpoints").mkdir(parents=True)
+                    (high / run / "checkpoints/agent_30000.pt").touch()
+                    runs.append(run)
+                    if method != "no_margin":
+                        preview = subprocess.check_output(
+                            ["bash", str(high / "level02.sh"), "angles", key, "--dry-run"], env=env, text=True)
+                        self.assertEqual(preview.count(f"_launch {method} "), 4)
+                        self.assertIn(f"--run_dir {high / run}", preview)
+            out = subprocess.check_output(["bash", str(high / "level02.sh"), "eval", "--dry-run"],
+                                          cwd=tmp, env=env, text=True)
+            self.assertEqual(out.count("--run_dir "), len(runs))
+            for run in runs:
+                self.assertIn(f"--run_dir {run} --motion_level Level02 --checkpoint 30000", out)
+
     def test_level02_shapes45_eval_and_summary(self):
         # Isolate the real launcher from the user's checkpoints. A 26-object
         # partial evaluation must never suppress a full 45-object evaluation.
