@@ -1,0 +1,9 @@
+matched 899 baseline 712.0 mean cost 1.0629827597330366
+angle scenario 44 picks [ 23 385 491] gained/lost 29 31 mean cost 1.0576806662958844
+angle scenario success [710, 707, 705, 704, 705] mean 706.2
+angle object 44 picks [ 37 407 455] gained/lost 29 26 mean cost 1.0560621045606229
+angle object success [715, 710, 711, 710, 711] mean 711.4
+geometry scenario 44 picks [ 86 409 404] gained/lost 26 24 mean cost 1.0800664293659623
+geometry scenario success [714, 709, 715, 709, 713] mean 712.0
+geometry object 44 picks [ 72 416 411] gained/lost 31 28 mean cost 1.0877216918798664
+geometry object success [715, 715, 717, 715, 719] mean 716.2

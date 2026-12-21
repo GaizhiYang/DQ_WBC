@@ -203,7 +203,12 @@ if "$dry_run"; then
     exit 0
 fi
 python_lib_dir="$("$python_bin" -c 'import sys; print(sys.prefix + "/lib")')"
+torch_lib_dir="$("$python_bin" -c 'import sysconfig; print(sysconfig.get_path("purelib") + "/torch/lib")')"
 python_executable="$("$python_bin" -c 'import sys; print(sys.executable)')"
 export PATH="$(dirname -- "$python_executable"):$PATH"
+# The EKF calls solve_ex, which loads the CUDA linear algebra backend on demand.
+if [[ -f "$torch_lib_dir/libtorch_cuda_linalg.so" ]]; then
+    python_lib_dir="$python_lib_dir:$torch_lib_dir"
+fi
 export LD_LIBRARY_PATH="${python_lib_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 exec "${cmd[@]}"

@@ -124,7 +124,7 @@ def assemble(objects, rows, seed, friction):
     return bank, stats
 
 
-def tune(name, entry, r, seed, ids, ang, ins, pos, yaw):
+def tune(name, entry, r, seed, ids, ang, ins, pos, yaw, *, oblique=True):
     """Perturb the orientation around a pad contact, then redo the swept collision test."""
     rng = np.random.default_rng(seed)
     idx = rng.choice(ids, 4800)
@@ -142,7 +142,8 @@ def tune(name, entry, r, seed, ids, ang, ins, pos, yaw):
     cloud, _ = pm._surface(collision @ rot.T + root, 8400, rng)
     score = r['score'][idx] - 3 * abs(depth - r['pad_depth'][idx])
     m = pm._screen(position, R, depth, width, cloud, score, rot, root)
-    m['collision_free'] &= pm.oblique_mask(m['tilt_deg'])
+    if oblique:
+        m["collision_free"] &= pm.oblique_mask(m["tilt_deg"])
     return m
 
 

@@ -363,6 +363,49 @@ def validate_shape_bank(asset):
         raise ValueError(f"Shape bank {path} differs from the file used for this checkpoint")
 
 
+def apply_arm_limit_config(cfg, args, saved=None, *, is_eval=False):
+    """Resolve the D1 joint-limit reward independently of the policy architecture."""
+    penalty = getattr(args, "arm_limit_penalty", None)
+    start = getattr(args, "arm_limit_start_deg", None)
+    reward = cfg.get("reward", {})
+    scales = reward.get("scales", {})
+    if saved is not None:
+        # The launcher may pass a fresh base recipe when resuming a run.
+        metadata, _, source = saved
+        saved_scale = source.get("scales", {}).get("arm_limit")
+        saved_penalty = -saved_scale if saved_scale is not None else metadata.get("arm_limit_penalty")
+        saved_start = source.get("armLimitStartDeg", metadata.get("arm_limit_start_deg"))
+        if is_eval or args.resume:
+            if penalty is not None and penalty != (saved_penalty or 0.):
+                raise ValueError("--arm_limit_penalty conflicts with the saved reward")
+            if start is not None and start != (saved_start if saved_start is not None else 10.):
+                raise ValueError("--arm_limit_start_deg conflicts with the saved reward")
+            scales.pop("arm_limit", None)
+            reward.pop("armLimitStartDeg", None)
+        if penalty is None:
+            penalty = saved_penalty
+        if start is None:
+            start = saved_start
+    if penalty is None and start is None and "arm_limit" not in scales and "armLimitStartDeg" not in reward:
+        return
+    if cfg["env"].get("robotProfile") != "d1_piper_l":
+        raise ValueError("The arm limit reward requires --robot_profile d1_piper_l")
+    if start is None:
+        start = reward.get("armLimitStartDeg", 10.)
+    if isinstance(start, bool) or not isinstance(start, (int, float)) or not math.isfinite(start) or start <= 0:
+        raise ValueError("--arm_limit_start_deg / reward.armLimitStartDeg must be positive and finite")
+    if penalty is not None:
+        if not math.isfinite(penalty) or penalty < 0:
+            raise ValueError("--arm_limit_penalty must be nonnegative and finite")
+        reward.setdefault("scales", {})["arm_limit"] = -penalty
+    elif "arm_limit" in scales:
+        scale = scales["arm_limit"]
+        if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale > 0:
+            raise ValueError("reward.scales.arm_limit must be nonpositive and finite")
+    reward["armLimitStartDeg"] = start
+    cfg["reward"] = reward
+
+
 def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     """Apply entrypoint overrides without changing the planned reward horizon."""
     if args.timesteps <= 0:
@@ -371,6 +414,7 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
         raise ValueError("--stop_after must be positive")
     env_cfg = cfg["env"]
     apply_teacher_robot_config(cfg, args)
+    saved = None
     bank = getattr(args, "shape_bank", None)
     asset = env_cfg.get("asset", {})
     if bank is not None:
@@ -398,18 +442,26 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
                 env_cfg["compactTeacherObs"] = saved[1].get("compactTeacherObs", False)
                 # The policy architecture and local correction ranges belong to
                 # the checkpoint, even when the launcher passes the base recipe.
-                hybrid = saved[1].get("hybridGrasp", {})
+                hybrid = dict(saved[1].get("hybridGrasp", {}))
                 enabled = hybrid.get("enabled", saved[0].get("hybrid_grasp") or False)
                 requested = getattr(args, "hybrid_grasp", None)
                 if requested == "wide":
-                    if any(hybrid.get(k) != v for k, v in HYBRID_GRASP_WIDE.items()):
+                    if any(hybrid.get(k) != v for k, v in HYBRID_WIDE_PROFILE.items()):
                         raise ValueError("--hybrid_grasp wide conflicts with the saved grasp settings")
                     requested = True
                 if requested not in (None, enabled):
                     raise ValueError("--hybrid_grasp conflicts with the checkpoint's policy architecture")
+                for key, argument in HYBRID_LIMIT_ARGS.items():
+                    # Older checkpoints use the defaults for missing options.
+                    if key not in hybrid and saved[0].get(argument) is not None:
+                        hybrid[key] = saved[0][argument]
+                    requested = getattr(args, argument, None)
+                    if requested is not None and requested != hybrid.get(key, HYBRID_GRASP_DEFAULTS[key]):
+                        raise ValueError(f"--{argument} conflicts with the checkpoint's saved grasp settings")
                 env_cfg["hybridGrasp"] = dict(hybrid, enabled=enabled)
         if not isinstance(env_cfg.setdefault("compactTeacherObs", False), bool):
             raise ValueError("env.compactTeacherObs must be a boolean")
+    apply_arm_limit_config(cfg, args, saved, is_eval=is_eval)
     if getattr(args, "motion_level", None) is not None:
         env_cfg["D1_bench_task_level"] = args.motion_level
     if getattr(args, "level03_preset", None) is not None:
@@ -645,7 +697,7 @@ def apply_critic_history_config(cfg, args):
 
 
 def _saved_teacher_settings(checkpoint):
-    """Saved arguments and YAML environment settings, independent of the launcher's defaults."""
+    """Saved arguments, environment and rewards, independent of the launcher's defaults."""
     run_dir = Path(checkpoint).expanduser().resolve().parent.parent
     metadata_path = run_dir / "teacher_run.json"
     if not metadata_path.is_file():
@@ -653,14 +705,14 @@ def _saved_teacher_settings(checkpoint):
     with metadata_path.open() as stream:
         metadata = json.load(stream)
     arguments = metadata.get("arguments", {})
-    saved_env = {}
+    saved_cfg = {}
     for path in (run_dir / Path(metadata.get("config_file") or "DQ_teacher.yaml").name,
                  run_dir / "DQ_teacher.yaml"):
         if path.is_file():
             with path.open() as stream:
-                saved_env = (yaml.safe_load(stream) or {}).get("env", {})
+                saved_cfg = yaml.safe_load(stream) or {}
             break
-    return arguments, saved_env
+    return arguments, saved_cfg.get("env", {}), saved_cfg.get("reward", {})
 
 
 def saved_history_frames(checkpoint):
@@ -668,7 +720,7 @@ def saved_history_frames(checkpoint):
     saved = _saved_teacher_settings(checkpoint)
     if saved is None:
         return None
-    arguments, saved_env = saved
+    arguments, saved_env, _ = saved
     frames = []
     for name, key in (("actor_history_frames", "actorHistoryFrames"),
                       ("critic_history_frames", "criticHistoryFrames")):
@@ -1167,14 +1219,17 @@ HYBRID_GRASP_DEFAULTS = {
     "lockDistance": 0.20,       # m, TCP to object origin
     "closeDistance": 0.20,      # m, allow transition to the lift head
     "correctionStd": 0.5,       # initial Gaussian std for the first six dimensions
+    "swingLimitDeg": 0.,        # max change of the selected approach axis, zero disables it
 }
 
 # A wider workspace does not require six times the initial exploration noise.
-HYBRID_GRASP_WIDE = dict(enabled=True, positionLimit=.06, rotationLimitDeg=60.,
+HYBRID_WIDE_PROFILE = dict(enabled=True, positionLimit=.06, rotationLimitDeg=60.,
                          approachLimit=.08, lockDistance=.30, closeDistance=.20, correctionStd=.15)
+HYBRID_GRASP_WIDE = {**HYBRID_GRASP_DEFAULTS, **HYBRID_WIDE_PROFILE}
+HYBRID_LIMIT_ARGS = {"swingLimitDeg": "swing_limit_deg"}
 
 
-def validate_hybrid_grasp_config(env_cfg, enabled=None):
+def validate_hybrid_grasp_config(env_cfg, enabled=None, *, args=None):
     """Validate after resolving ESRA, the observation layout and action scaling."""
     supplied = env_cfg.get("hybridGrasp", {})
     if not isinstance(supplied, dict) or set(supplied) - set(HYBRID_GRASP_DEFAULTS):
@@ -1184,16 +1239,27 @@ def validate_hybrid_grasp_config(env_cfg, enabled=None):
     if "closeDistance" not in supplied:
         settings["closeDistance"] = settings["lockDistance"]
     if enabled == "wide":
-        settings.update(HYBRID_GRASP_WIDE)
+        settings.update(HYBRID_WIDE_PROFILE)
     elif enabled is not None:
         settings["enabled"] = enabled
     if type(settings["enabled"]) is not bool:
         raise ValueError("env.hybridGrasp.enabled must be a boolean")
+    for key, argument in HYBRID_LIMIT_ARGS.items():
+        requested = getattr(args, argument, None)
+        if requested is not None:
+            settings[key] = requested
+        value = settings[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"env.hybridGrasp.{key} must be nonnegative and finite")
+        if not settings["enabled"] and (requested is not None or value):
+            raise ValueError(f"--{argument} requires hybrid grasp")
     for name in ("positionLimit", "rotationLimitDeg", "approachLimit", "lockDistance",
                  "closeDistance", "correctionStd"):
         value = settings[name]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
             raise ValueError(f"env.hybridGrasp.{name} must be positive and finite")
+    if settings["swingLimitDeg"] > settings["rotationLimitDeg"]:
+        raise ValueError("env.hybridGrasp.swingLimitDeg must not exceed rotationLimitDeg")
     if settings["correctionStd"] > 1:
         raise ValueError("env.hybridGrasp.correctionStd must be at most 1")
     if settings["enabled"]:
@@ -1215,7 +1281,7 @@ def apply_hybrid_grasp_config(cfg, args):
     """Keep the original teacher unless enabled explicitly in YAML or on the CLI."""
     env_cfg = cfg["env"]
     enabled = getattr(args, "hybrid_grasp", None)
-    settings = validate_hybrid_grasp_config(env_cfg, enabled)
+    settings = validate_hybrid_grasp_config(env_cfg, enabled, args=args)
     if settings["enabled"] and getattr(args, "no_feature", False):
         raise ValueError("hybrid grasp requires object features; remove --no_feature")
     if "hybridGrasp" in env_cfg or enabled is not None:
@@ -1388,6 +1454,13 @@ def get_parser():
                              "wide selects 6 cm / 60 degrees with earlier grasp lock. Default follows YAML (off).")
     parser.add_argument("--no_hybrid_grasp", dest="hybrid_grasp", action="store_false")
     parser.set_defaults(hybrid_grasp=None)
+    parser.add_argument("--arm_limit_penalty", type=float, default=None,
+                        help="D1/Piper joint-limit penalty magnitude (nonnegative, disabled by default).")
+    parser.add_argument("--arm_limit_start_deg", type=float, default=None,
+                        help="D1/Piper joint clearance in degrees where the penalty starts (default 10).")
+    parser.add_argument("--swing_limit_deg", type=float, default=None,
+                        help="Hybrid maximum deviation from the selected grasp approach axis in degrees "
+                             "(0 disables the extra limit, twist stays free within the rotation range).")
     parser.add_argument("--esra_checkpoint_tokens", dest="esra_checkpoint_tokens", action="store_true",
                         help="Recompute ESRA's per-token networks in the backward pass (less GPU memory, "
                              "identical results); use it if the PPO update runs out of memory.")

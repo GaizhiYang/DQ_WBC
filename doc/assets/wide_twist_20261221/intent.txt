@@ -1,0 +1,10 @@
+old_target all 654 median mm / deg [26.56 21.03] within both tolerances 11
+old_target original 572 median mm / deg [28.46 22.3 ] within both tolerances 9
+identity all 654 median mm / deg [12.62 22.06] within both tolerances 76
+identity original 572 median mm / deg [14.02 23.96] within both tolerances 40
+single all 654 median mm / deg [12.78 10.98] within both tolerances 207
+single original 572 median mm / deg [15.32 11.69] within both tolerances 113
+state all 654 median mm / deg [13.15 11.53] within both tolerances 163
+state original 572 median mm / deg [15.63 13.12] within both tolerances 103
+object_holdout all 654 median mm / deg [16.08 12.92] within both tolerances 116
+object_holdout original 572 median mm / deg [17.98 15.05] within both tolerances 57

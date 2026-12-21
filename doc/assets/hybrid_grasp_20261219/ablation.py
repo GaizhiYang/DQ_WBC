@@ -19,9 +19,11 @@ VARIANTS = (*KEEP, "nearest", "current", "no_lock", "aligned_t")
 BANK_FILES = {
     "_v2": "inputs_v2_45.npz", "_v3": "inputs_v3_45.npz",
     "_v3_tcp": "inputs_v3_45_tcp.npz", "_v3_xdown": "inputs_v3_45_xdown.npz",
+    "_v4": "inputs_v4_45.npz",
 }
 BANK_VARIANTS = {key + suffix: key for key in VARIANTS for suffix in BANK_FILES}
-ANGLE_BASELINES = ("wide", "wide_v1", *("wide" + suffix for suffix in BANK_FILES), "t")
+ANGLE_BASELINES = ("wide", "wide_v1", *("wide" + suffix for suffix in BANK_FILES),
+                   "wide_limit_v3_xdown", "wide_limit_v4", "wide_local_v4", "t")
 
 
 def install(variant):

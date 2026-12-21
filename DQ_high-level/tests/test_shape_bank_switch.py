@@ -23,6 +23,7 @@ V2_45 = "data/asset/d1_shapes/inputs_v2_45.npz"
 V3_45 = "data/asset/d1_shapes/inputs_v3_45.npz"
 V3_TCP = "data/asset/d1_shapes/inputs_v3_45_tcp.npz"
 V3_XDOWN = "data/asset/d1_shapes/inputs_v3_45_xdown.npz"
+V4 = "data/asset/d1_shapes/inputs_v4_45.npz"
 
 
 def level02_flags(key, objects=""):
@@ -33,12 +34,12 @@ def level02_flags(key, objects=""):
 
 
 class ShapeBankSwitchTests(unittest.TestCase):
-    def test_level02_v3_uses_one_bank_for_both_object_sets(self):
+    def test_level02_v3_v4_use_one_bank_for_both_object_sets(self):
         for objects, count in (("shapes26", 26), ("shapes", 45)):
             for key in ("wide", "aligned_t", "nearest", "no_pose", "no_rot", "no_pos", "current",
                         "no_lock", "no_margin", "gfm_t", "gfm", "dqnet"):
                 v2 = vars(level02_flags(key + "_v2", objects))
-                for suffix, bank in (("_v3", V3_45), ("_v3_tcp", V3_TCP), ("_v3_xdown", V3_XDOWN)):
+                for suffix, bank in (("_v3", V3_45), ("_v3_tcp", V3_TCP), ("_v3_xdown", V3_XDOWN), ("_v4", V4)):
                     with self.subTest(objects=objects, key=key, suffix=suffix):
                         args = level02_flags(key + suffix, objects)
                         cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
@@ -147,7 +148,7 @@ class ShapeBankSwitchTests(unittest.TestCase):
             self.assertEqual(float(row["其余39"]), 100)
             self.assertTrue(set(names) <= row.keys())
 
-    def test_level02_v3_eval_finds_matching_runs(self):
+    def test_level02_v3_v4_eval_finds_matching_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             high = root / ROOT.name
@@ -159,9 +160,9 @@ class ShapeBankSwitchTests(unittest.TestCase):
             (high / "eval_level03_multi.sh").write_text('echo "$@"\n')
             env = dict(os.environ, SEED="44", OBJECTS="shapes")
             runs = []
-            for key in ("wide_v3", "aligned_t_v3", "no_rot_v3", "dqnet_v3"):
-                for extra in ("", "_tcp", "_xdown"):
-                    args = level02_flags(key + extra, "shapes")
+            for key in ("wide", "aligned_t", "no_rot", "dqnet"):
+                for suffix in ("_v3", "_v3_tcp", "_v3_xdown", "_v4"):
+                    args = level02_flags(key + suffix, "shapes")
                     run = Path(args.experiment_dir) / args.wandb_name
                     (high / run / "checkpoints").mkdir(parents=True)
                     (high / run / "checkpoints/agent_30000.pt").touch()
@@ -171,6 +172,17 @@ class ShapeBankSwitchTests(unittest.TestCase):
             for run in runs:
                 self.assertIn(f"--run_dir {run} --motion_level Level02 --checkpoint 30000", out)
             self.assertEqual(out.count("--run_dir "), len(runs))
+
+    def test_v4_angles_use_corresponding_run_and_ablation(self):
+        env = dict(os.environ, OBJECTS="shapes", SEED="44")
+        for method, variant in (("wide", "wide_v4"), ("nearest", "nearest"), ("aligned_t", "aligned_t")):
+            with self.subTest(method=method):
+                key = method + "_v4"
+                args = level02_flags(key, "shapes")
+                out = subprocess.check_output(
+                    ["bash", str(ROOT / "level02.sh"), "angles", key, "--dry-run"], cwd="/tmp", env=env, text=True)
+                self.assertIn(f"--run_dir {ROOT / args.experiment_dir / args.wandb_name}", out)
+                self.assertEqual(out.count(f"_launch {variant} "), 4)
 
     def test_restore_and_verify_saved_bank(self):
         with tempfile.TemporaryDirectory() as d:

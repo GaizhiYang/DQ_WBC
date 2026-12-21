@@ -184,6 +184,7 @@ pre{font:13px/1.6 var(--mono);background:#f0f6f8;padding:14px;border-radius:8px}
 <div class="block">
 <div class="row between"><h3>距带面高度 <small>mm</small></h3><select id="rest" aria-label="物体放置高度"><option value="reset">重置时 +5 mm</option><option value="nominal">标称静置</option></select></div>
 <div class="metrics"><div><small>物体原点</small><span id="zo"></span></div><div class="tcpOnly"><small>TCP</small><span id="zt"></span></div><div class="tcpOnly"><small>法兰</small><span id="zf"></span></div></div>
+<div id="origin" class="row between tcpOnly" hidden><b id="sourcePose"></b><small>仿真试抓 3/3</small></div>
 <div id="approach"><span>TCP +Z 偏离竖直向下</span><b id="tilt"></b></div>
 <div id="xAngle" class="tcpOnly"><span>TCP +X 相对水平面</span><b id="xElevation"></b></div>
 <div class="tcpOnly" id="xCheck"></div>
@@ -226,10 +227,10 @@ pre{font:13px/1.6 var(--mono);background:#f0f6f8;padding:14px;border-radius:8px}
 <dialog id="notes">
 <div class="row between"><h2>怎么看这组候选</h2><button onclick="this.closest('dialog').close()">关闭</button></div>
 <p><b>候选与夹爪。</b>长虚线「候」代表原始候选，短实线「夹」代表 Piper TCP。<span id="axesNote"></span>选「全部候选轴」可同时查看 30 组原始方向，未选中的短轴长 20 mm，点击即可选中。</p>
-<p id="tiltNote" hidden><b>斜抓角度。</b>0° 表示竖直向下，90° 表示水平。看夹指位置时可勾选「显示碰撞网格」。薯片筒、蓝色茶叶盒和塑料橙子的外观比碰撞体大。这里显示建库时用的 URDF 碰撞网格，未做仿真器的凸分解。</p>
+<p id="tiltNote" hidden><b>接近角度。</b>0° 表示竖直向下，90° 表示水平。看夹指位置时可勾选「显示碰撞网格」。薯片筒、蓝色茶叶盒和塑料橙子的外观比碰撞体大。这里显示建库时用的 URDF 碰撞网格，未做仿真器的凸分解。</p>
 <p><b>TCP +X 相对水平面。</b>物体按训练姿态摆放后，看红色 +X 轴与水平面的夹角。正值向上，负值向下，水平为 0°。绕世界 Z 轴改变偏航不影响该角度。<span id="xNote"></span></p>
 <p><b>物体坐标系。</b>深色圆点是训练中物体根节点的原点，抓取库中的位姿都以它为参考。坐标轴使用 Level02 的初始朝向，随物体一起绕世界 Z 轴偏航。URDF 的网格偏移只作用于外形。选「只看物体」可以隐藏夹爪和候选。沿坐标轴观察时，⊙ 表示正方向朝向你，⊗ 表示背向你。</p>
-<p><b>先看方向，再看夹持。</b>青色箭头向下，紫色箭头向上，颜色取决于接近轴沿世界竖直方向的分量。切到「夹爪线框」查看 30 个开合方向，切到「单个位姿」可单独检查橙色夹爪。用 ← → 按训练下标切换，↑ ↓ 切换物体。</p>
+<p><b>先看方向，再看夹持。</b><span id="colorNote">青色箭头向下，紫色箭头向上，颜色取决于接近轴沿世界竖直方向的分量。</span>切到「夹爪线框」查看 30 个开合方向，切到「单个位姿」可单独检查橙色夹爪。用 ← → 按训练下标切换，↑ ↓ 切换物体。</p>
 <p><b>候选从哪里来？</b>按训练配置中的物体名读取候选库的 <code>grasp/&lt;name&gt;</code>。下标 00–29 保留文件顺序。ESRA 将这组候选随物体位姿变换到当前及 0.30、0.60、0.90 秒。这里显示静态候选，不含策略选择或实际运动轨迹。</p>
 <p><b>如何定位夹爪？</b><span id="poseNote"></span>按训练 MJCF 放置夹爪网格，法兰中心位于 TCP 沿 −Z 方向 100 mm 处。格点、接近箭头和线框用作示意。训练时参考夹宽不参与策略输入。</p>
 <p><b>带面参考系。</b>原点设在物体原点向带面的竖直投影处，轴平行世界轴。电钻侧卧，默认偏航偏移为 0°。重置时物体比配置标称高度高 5 mm。红点表示 TCP 或法兰中心低于带面。页面只检查这两个点的高度。</p>
@@ -247,7 +248,15 @@ const $ = id => document.getElementById(id)
 const data = JSON.parse($('data').textContent), objects = data.objects
 let thumbs = JSON.parse($('thumbs').textContent)
 const pad = k => String(k).padStart(2,'0')
-const sub = o => o.width ? '几何生成' : 'Contact-GraspNet'
+const mixed = !!data.v4Mixed
+const sub = o => mixed ? 'V4 Mixed' : o.width ? '几何生成' : 'Contact-GraspNet'
+const sourceName = {2:'V2', 3:'V3', 4:'网格新采'}
+const original = (o,c) => sourceName[o.sourceBank[c]]+' · 原编号 '+pad(o.sourceIndex[c])
+const mixCounts = banks => [2,3,4].map(b=>[b,banks.filter(v=>v===b).length])
+    .filter(([,n])=>n).map(([b,n])=>sourceName[b]+' × '+n).join('　')
+const countTop = o => o.isTop.filter(Boolean).length
+const purple = (o,c) => mixed ? !o.isTop[c] : o.az[c]>0
+const approachClass = (o,c) => purple(o,c)?'up':'down'
 const countUp = o => o.az.filter(z=>z>0).length
 const bankName = data.path.split('/').pop()
 const nativeTCP = data.graspFrame==='piper_tcp'
@@ -264,26 +273,37 @@ const oblique = !!data.tiltBounds
 const tilt = z => T.MathUtils.radToDeg(Math.acos(T.MathUtils.clamp(-z,-1,1)))
 const signedAngle = x => (x>0?'+':'')+x.toFixed(1)+'°'
 const angleSpan = o => tilt(Math.min(...o.az)).toFixed(1)+'° – '+tilt(Math.max(...o.az)).toFixed(1)+'°'
-$('collisionRow').hidden=$('tiltNote').hidden=!oblique
+$('collisionRow').hidden=$('tiltNote').hidden=!(oblique || mixed)
 const total = objects.reduce((n,o)=>n+o.az.length,0)
 const upward = objects.reduce((n,o)=>n+countUp(o),0)
 $('xCheck').textContent='正值向上，负值向下'
 if(data.tcpXDown){
     $('xCheck').textContent='已核验全部 '+total+' 条，TCP +X 均不朝上'
-    $('xNote').textContent='本库已核验所有候选的 +X 方向。调整方向后未逐条重做物理筛选，参考夹宽沿用原库。'
+    $('xNote').textContent=mixed
+        ?'全部候选的 +X 均不朝上。每条均通过原位和两次扰动下的仿真试抓。参考夹宽取原位保持阶段的平均开度。原编号从 0 开始，对应 V2、V3 或新采样集合。'
+        :'本库已核验所有候选的 +X 方向。调整方向后未逐条重做物理筛选，参考夹宽沿用原库。'
 }
 $('bankSummary').textContent=bankName+'　·　'+objects.length+' 件物体 × 30 个候选 / '+total.toLocaleString('zh-CN')+' 条'
 $('bankName').textContent=bankName
 $('atlasTitle').textContent=objects.length+' 件物体的抓取接近方向'
 $('atlasDown').textContent='向下 '+(total-upward)
 $('atlasUp').textContent='向上 '+upward
-if(oblique){
+if(mixed){
+    const top=objects.reduce((n,o)=>n+countTop(o),0)
+    $('origin').hidden=false
+    $('bankSummary').textContent+='　·　俯抓 '+top+' / 斜抓 '+(total-top)
+    $('atlasTitle').textContent='V4 混合抓姿　/　'+objects.length+' 件物体'
+    $('atlasDown').textContent='俯抓 ≤ 30°　'+top
+    $('atlasUp').textContent='斜抓 > 30°　'+(total-top)
+    $('colorNote').textContent='青色表示俯抓，TCP +Z 与竖直向下的夹角不超过 30°。紫色表示斜抓，夹角超过 30°。'
+}else if(oblique){
     $('atlasTitle').textContent='V3 斜抓候选　/　'+objects.length+' 件物体'
     $('atlasDown').textContent='接近方向　·　角度从竖直向下量起'
     $('atlasUp').hidden=true
 }
 const sources=[...new Set(objects.map(sub))].map(s=>[s,s+' · '+objects.filter(o=>sub(o)===s).length+' 件'])
 $('atlasSources').textContent=sources.map(([,label])=>label).join('　/　')
+if(mixed)$('atlasSources').textContent=mixCounts(objects.flatMap(o=>o.sourceBank))+'　·　均通过原位和两次扰动试抓'
 if(data.tcpXDown)$('atlasSources').textContent+='　·　全部 '+total+' 条 TCP +X 均不朝上'
 if(sources.length>1)for(const [s,label] of sources)$('kind').add(new Option(label,s))
 const distance = x => (x*1000).toFixed(2)
@@ -479,8 +499,9 @@ function displayInfo(){
         $(el).classList.toggle('lowVal', h[j]<0)
     }
     const a=obj.az[k]
-    $('tilt').className= a>0?'up':'down'
-    $('tilt').textContent=tilt(a).toFixed(1)+'°'
+    $('tilt').className=approachClass(obj,k)
+    $('tilt').textContent=(mixed?(obj.isTop[k]?'俯抓 ':'斜抓 '):'')+tilt(a).toFixed(1)+'°'
+    if(mixed)$('sourcePose').textContent=original(obj,k)
     const x=obj.tcpXElevationDeg[k]
     $('xElevation').className=x>0?'up':'down'
     $('xElevation').textContent=signedAngle(x)
@@ -493,17 +514,24 @@ function displayInfo(){
     $('kBadge').textContent=mode==='object'?'物体系':'TCP  /  '+pad(k)
     $('y').textContent=$('yaw').value+'°'
     $('w').textContent=(+$('width').value).toFixed(2)+' mm'
-    const widthSource=data.tcpXDown?'沿用原库仿真开度':data.holdWidth?'仿真保持阶段平均开度':'建库接触间距'
+    const widthSource=mixed?'原位仿真保持阶段平均开度':data.tcpXDown?'沿用原库仿真开度':data.holdWidth?'仿真保持阶段平均开度':'建库接触间距'
     $('spanText').textContent=(obj.width?'参考夹宽 '+distance(obj.width[k])+' mm（'+widthSource+'）。':'库中无接触间距，默认全开 100 mm。')+'开度仅作展示。'
 }
 function updatePicker(){
-    $('grid').innerHTML=obj.az.map((a,c)=>`<button data-c="${c}" class="${a>0?'up':'down'} ${k===c?'selected':''} ${low(obj,c)?'low':''} ${repeat(obj,c)?'dup':''}" title="候选 ${pad(c)} · TCP 高 ${distance(heights(obj,c)[0])} mm · 法兰高 ${distance(heights(obj,c)[1])} mm${repeat(obj,c)?' · 重复 '+pad(obj.first[c]):''}">${pad(c)}</button>`).join('')
+    $('grid').innerHTML=obj.az.map((a,c)=>`<button data-c="${c}" class="${approachClass(obj,c)} ${k===c?'selected':''} ${low(obj,c)?'low':''} ${repeat(obj,c)?'dup':''}" title="候选 ${pad(c)} · TCP 高 ${distance(heights(obj,c)[0])} mm · 法兰高 ${distance(heights(obj,c)[1])} mm${repeat(obj,c)?' · 重复 '+pad(obj.first[c]):''}">${pad(c)}</button>`).join('')
     const n=obj.az.filter((_,c)=>low(obj,c)).length, d=obj.az.length-new Set(obj.first).size
     $('key').textContent=(n?'红点标出 TCP 或法兰低于带面的 '+n+' 条。':'')+(d?'下划线标出 '+d+' 条重复位姿。':'')
     $('key').style.marginTop=(d||n)?'7px':'0'
     $('dn').textContent='向下 '+(30-countUp(obj))
     $('up').textContent='向上 '+countUp(obj)
-    if(oblique){
+    if(mixed){
+        $('dn').textContent='俯抓 '+countTop(obj)
+        $('up').textContent='斜抓 '+(obj.az.length-countTop(obj))
+        for(const b of $('grid').children){
+            const c=b.dataset.c
+            b.title+=' · '+original(obj,c)+' · 夹宽 '+distance(obj.width[c])+' mm · 偏离竖直向下 '+tilt(obj.az[c]).toFixed(1)+'°'
+        }
+    }else if(oblique){
         $('dn').textContent='斜抓 '+angleSpan(obj)
         $('up').hidden=true
         for(const b of $('grid').children)b.title+=' · 偏离竖直向下 '+tilt(obj.az[b.dataset.c]).toFixed(1)+'°'
@@ -569,7 +597,7 @@ function arrow(group,color,length,radius,front=false){
     }
 }
 function marker(o,c,type,small=false){
-    const g=new T.Group(), color=o.az[c]>0?up:down
+    const g=new T.Group(), color=purple(o,c)?up:down
     if(type==='frames'){
         for(const [i,tint] of axisColors.entries()){
             const dir=V().setComponent(i,1)
@@ -803,7 +831,7 @@ async function select(i,c=0){
     obj=objects[i]
     $('title').textContent=obj.label
     $('eng').textContent=obj.name
-    $('source').textContent=sub(obj)+'　·　dict_idx '+obj.idx+'　·　'+new Set(obj.first).size+' 个不同位姿'
+    $('source').textContent=sub(obj)+'　·　'+(mixed?mixCounts(obj.sourceBank):'dict_idx '+obj.idx+'　·　'+new Set(obj.first).size+' 个不同位姿')
     document.querySelectorAll('.item').forEach(el=>el.classList.toggle('selected',+el.dataset.i===ix))
     if(model){release(model);model=null}
     if(renderer){
@@ -829,11 +857,16 @@ async function select(i,c=0){
     document.body.dataset.loaded=obj.name
 }
 
+function tally(o){
+    if(mixed)return '<b class="down">俯 '+countTop(o)+'</b><b class="up">斜 '+(o.az.length-countTop(o))+'</b>'
+    if(oblique)return '<b class="down">'+angleSpan(o)+'</b>'
+    return '<b class="down">↓'+(o.az.length-countUp(o))+'</b><b class="up">↑'+countUp(o)+'</b>'
+}
 function showAtlas(){
     stop()
     $('cards').innerHTML=objects.map((o,i)=>`<button class="card" data-i="${i}">
     ${thumbs[i]?`<img src="${thumbs[i]}" alt="">`:''}
-    <div class="row between"><b>${pad(i+1)}　${o.label}</b><span class="tally">${oblique?'<b class="down">'+angleSpan(o)+'</b>':'<b class="down">↓'+(30-countUp(o))+'</b><b class="up">↑'+countUp(o)+'</b>'}</span></div>
+    <div class="row between"><b>${pad(i+1)}　${o.label}</b><span class="tally">${tally(o)}</span></div>
     <code>${o.name}</code></button>`).join('')
     $('detail').hidden=true
     $('atlas').hidden=false
@@ -919,11 +952,11 @@ function compare(){
         ctx.fillRect(0,0,sheet.width,sheet.height)
         ctx.fillStyle='#142f41'
         ctx.font='bold 38px sans-serif'
-        ctx.fillText(obj.label+'  /  '+obj.name+'     ·     30 个候选抓取位姿'+(oblique?'     ·     +Z 从竖直向下量起':'')+'     ·     +X 相对水平面，正上负下'+($('collision').checked?'     ·     碰撞网格':''),22,54,2116)
+        ctx.fillText(obj.label+'  /  '+obj.name+'     ·     30 个候选抓取位姿'+(oblique||mixed?'     ·     +Z 从竖直向下量起':'')+'     ·     +X 相对水平面，正上负下'+($('collision').checked?'     ·     碰撞网格':''),22,54,2116)
         ctx.fillStyle='#52697c'
         ctx.font='24px sans-serif'
         ctx.fillText('D1 / Piper-L     ·     Level02     ·     '+sub(obj)+'     ·     '+$('rest').selectedOptions[0].text+'     ·     偏航偏移 '+$('yaw').value+'°     ·     '+
-            (obj.width?'按库中参考夹宽示意':'按 100 mm 全开示意')+'     ·     橙色箭头沿 TCP +Z，短线沿夹合轴 Y',22,107)
+            (mixed?'夹宽取原位仿真保持阶段均值':obj.width?'按库中参考夹宽示意':'按 100 mm 全开示意')+'     ·     橙色箭头沿 TCP +Z，短线沿夹合轴 Y',22,107)
         for(let c=0;c<30;c++){
             setPose(c)
             renderer.render(scene,cam)
@@ -935,9 +968,10 @@ function compare(){
             ctx.font='bold 24px monospace'
             ctx.fillText(pad(c),x+14,y+260)
             ctx.font='18px sans-serif'
-            ctx.fillStyle=obj.az[c]>0?'#7642be':'#047783'
-            const approach=oblique?tilt(obj.az[c]).toFixed(1)+'°':obj.az[c]>0?'向上':'向下'
-            ctx.fillText('+Z '+approach+'   +X '+signedAngle(obj.tcpXElevationDeg[c])+'   TCP 高 '+distance(heights(obj,c)[0])+' mm',x+58,y+259,282)
+            if(mixed)ctx.fillText(original(obj,c)+'   夹宽 '+distance(obj.width[c])+' mm',x+58,y+244,282)
+            ctx.fillStyle=purple(obj,c)?'#7642be':'#047783'
+            const approach=(oblique||mixed)?tilt(obj.az[c]).toFixed(1)+'°':obj.az[c]>0?'向上':'向下'
+            ctx.fillText('+Z '+approach+'   +X '+signedAngle(obj.tcpXElevationDeg[c])+'   TCP 高 '+distance(heights(obj,c)[0])+' mm',x+58,y+(mixed?268:259),282)
         }
     }finally{
         capture=false
@@ -1037,6 +1071,9 @@ function showMatrix(isObject){
         const transform=isObject?{frame:'belt',T_belt_object:rows}:{k,frame:$('frame').value,[raw?'T_frame_grasp':'T_frame_tcp']:rows}
         const dataOut={name:obj.name,...transform,units:'m',
             yaw_offset_deg:+$('yaw').value,lift_m:lift(),source:data.path,sha256:data.sha}
+        if(mixed && !isObject)Object.assign(dataOut,{
+            source_bank:obj.sourceBank[k],source_index:obj.sourceIndex[k],
+            top_grasp:obj.isTop[k],sim_hold_width_m:obj.width[k]})
         save('data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(dataOut,null,2)),obj.name+'_'+(isObject?'frame':(raw?'grasp_':'')+pad(k))+'.json')
     }
     $('numbers').showModal()

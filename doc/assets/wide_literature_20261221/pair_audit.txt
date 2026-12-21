@@ -1,0 +1,26 @@
+scene count 899 baseline 712.0 1.0629827 10.541713
+number of successful offsets, 0/1/2/3 [146  29  83 641]
+costs for matched triples that all succeed (0,-15,+15) [1.0452168  1.2283082  0.85237235]
+informative scenes in training folds [95, 95, 88, 80, 90]
+scenario_outcome win 705.0 paired diff pp -0.779 object bootstrap range [-1.78   0.223] cost 1.0414
+scenario_pair win 711.0 paired diff pp -0.111 object bootstrap range [-1.556  1.225] cost 1.09181
+object_outcome win 711.0 paired diff pp -0.111 object bootstrap range [-1.444  1.001] cost 1.0723
+object_pair win 718.0 paired diff pp 0.667 object bootstrap range [-0.334  1.778] cost 1.09028
+geometry_scenario win 712.0 paired diff pp -0.0 object bootstrap range [-1.289  1.268] cost 1.08368
+geometry_object win 716.2 paired diff pp 0.467 object bootstrap range [-0.891  1.867] cost 1.08697
+angle_scenario win 706.1999999999999 paired diff pp -0.645 object bootstrap range [-2.136  0.8  ] cost 1.05378
+linear utility win, mean cost, mean near steps, picks [0,-15,15] [[703.      0.96    9.652  79.    181.    639.   ]
+ [704.      0.951   9.553  69.    160.    670.   ]
+ [703.      0.96    9.661  63.    187.    649.   ]
+ [705.      0.975   9.782  71.    194.    634.   ]
+ [699.      0.959   9.644  73.    170.    656.   ]] [702.8     0.961   9.658  71.    178.4   649.6  ]
+contrastive ties win, mean cost, mean near steps, picks [0,-15,15] [[703.      0.894   9.122  24.      8.    867.   ]
+ [702.      0.892   9.1    26.     11.    862.   ]
+ [701.      0.888   9.063  20.     14.    865.   ]
+ [703.      0.896   9.136  26.      9.    864.   ]
+ [704.      0.896   9.14   22.     14.    863.   ]] [702.6     0.893   9.112  23.6    11.2   864.2  ]
+cost only win, mean cost, mean near steps, picks [0,-15,15] [[700.      0.877   8.914  33.     90.    776.   ]
+ [700.      0.882   8.973  44.     97.    758.   ]
+ [698.      0.876   8.903  38.    110.    751.   ]
+ [698.      0.876   8.928  43.    116.    740.   ]
+ [700.      0.879   8.961  48.    110.    741.   ]] [699.2     0.878   8.936  41.2   104.6   753.2  ]

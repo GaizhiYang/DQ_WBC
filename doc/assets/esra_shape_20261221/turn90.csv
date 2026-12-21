@@ -1,0 +1,12 @@
+object,fit45,fit_turn90,n
+blue_tea_box,False,False,11
+blue_tea_box,False,True,1
+blue_tea_box,True,False,400
+blue_tea_box,True,True,164
+lipton_tea,False,False,359
+lipton_tea,True,False,190
+lipton_tea,True,True,1
+sugar_box,False,False,318
+sugar_box,False,True,14
+sugar_box,True,False,243
+sugar_box,True,True,1

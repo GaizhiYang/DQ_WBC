@@ -110,6 +110,33 @@ class ConfigTests(unittest.TestCase):
                 config.configure_teacher_experiment(cfg, args)
 
 
+class GeometryTests(unittest.TestCase):
+    def test_log_measured_arm_risk_by_phase_and_grasp_direction_by_event(self):
+        # Two objects, three environments. One lock, one close and one POST sample.
+        root = torch.zeros(3, 13)
+        root[:, 6] = 1.
+        q = torch.zeros(3, 8)
+        q[0, 0], q[2, 5], q[:, 6:] = -.98, .98, 1.
+        env = SimpleNamespace(obj_list=["a", "b"], _robot_root_states=root, _dof_pos=q,
+                              arm_ids=torch.arange(6), dof_limits_lower=-torch.ones(8),
+                              dof_limits_upper=torch.ones(8), ee_orn=torch.tensor([[1., 0., 0., 0.]] * 3))
+        metrics = {}
+        policy = SimpleNamespace(post_mode=31, mode=torch.tensor([1, 31, 31]))
+        agent = SimpleNamespace(policy=policy, esra_env=env, _geometry_stats=None,
+                                track_data=metrics.__setitem__)
+        info = dict(mode=torch.tensor([0, 1, 31]), candidate_rotation=torch.eye(3).repeat(3, 1, 1),
+                    target_rotation=torch.diag(torch.tensor([1., -1., -1.])).repeat(3, 1, 1))
+        HybridPPO._observe_geometry(agent, info)
+        HybridPPO._track_geometry(agent)
+        for label, value in (("arm near/all", 2/3), ("arm near pre/all", 1/2), ("arm near post/all", 1.),
+                             ("J1 near/a", .5), ("J6 near/a", .5), ("arm near/b", 0.),
+                             ("candidate top at lock/a", 0.), ("target top at lock/a", 1.),
+                             ("top at close/b", 1.)):
+            self.assertEqual(metrics["Grasp geometry/" + label], value)
+        self.assertNotIn("Grasp geometry/top at close/a", metrics)
+        self.assertFalse(agent._geometry_stats.any())
+
+
 class PolicyTests(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(441)

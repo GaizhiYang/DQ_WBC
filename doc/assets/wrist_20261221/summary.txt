@@ -1,0 +1,32 @@
+base pre steps 35828 exact/hasmargin/iknear 0.96 0.942 0.057 deg5 ms share 0.17 near by fallback 0.708
+base post steps 14135 exact/hasmargin/iknear 0.536 0.425 0.574 deg5 ms share 0.83 near by fallback 0.838
+tilt at close [('nominal', 891, 38.2, 39), ('goal', 891, 37.0, 328), ('cmd', 891, 19.4, 668), ('tcp', 891, 19.0, 659)]
+base n,success,close,near1 lo hi,succ_clear,hard,phys 900 712 891 557 557 235 10 0
+cap pre steps 35868 exact/hasmargin/iknear 0.959 0.941 0.058 deg5 ms share 0.716 near by fallback 0.933
+cap post steps 14131 exact/hasmargin/iknear 0.53 0.422 0.578 deg5 ms share 0.284 near by fallback 0.787
+tilt at close [('nominal', 891, 38.2, 38), ('goal', 891, 36.9, 333), ('cmd', 891, 19.3, 667), ('tcp', 891, 18.9, 661)]
+cap n,success,close,near1 lo hi,succ_clear,hard,phys 900 705 891 8 8 705 11 0
+hold pre steps 35687 exact/hasmargin/iknear 0.962 0.944 0.054 deg5 ms share 0.193 near by fallback 0.703
+hold post steps 14194 exact/hasmargin/iknear 0.599 0.501 0.499 deg5 ms share 0.807 near by fallback 0.839
+tilt at close [('nominal', 891, 38.2, 39), ('goal', 891, 37.0, 328), ('cmd', 891, 19.4, 668), ('tcp', 891, 19.0, 659)]
+hold n,success,close,near1 lo hi,succ_clear,hard,phys 900 712 891 477 477 311 9 0
+tilt pre steps 36354 exact/hasmargin/iknear 0.952 0.932 0.068 deg5 ms share 0.207 near by fallback 0.719
+tilt post steps 13960 exact/hasmargin/iknear 0.558 0.445 0.556 deg5 ms share 0.793 near by fallback 0.826
+tilt at close [('nominal', 889, 38.2, 34), ('goal', 889, 35.8, 338), ('cmd', 889, 28.0, 495), ('tcp', 889, 27.8, 503)]
+tilt n,success,close,near1 lo hi,succ_clear,hard,phys 900 675 889 525 525 241 11 0
+postcap pre steps 35804 exact/hasmargin/iknear 0.96 0.942 0.057 deg5 ms share 0.911 near by fallback 0.707
+postcap post steps 14238 exact/hasmargin/iknear 0.527 0.419 0.58 deg5 ms share 0.089 near by fallback 0.729
+tilt at close [('nominal', 891, 38.2, 39), ('goal', 891, 37.0, 328), ('cmd', 891, 19.4, 668), ('tcp', 891, 19.0, 659)]
+postcap n,success,close,near1 lo hi,succ_clear,hard,phys 900 713 891 74 74 690 11 0
+caplocal pre steps 36690 exact/hasmargin/iknear 0.93 0.902 0.095 deg5 ms share 0.753 near by fallback 0.866
+caplocal post steps 13722 exact/hasmargin/iknear 0.476 0.37 0.63 deg5 ms share 0.247 near by fallback 0.863
+tilt at close [('nominal', 877, 38.1, 44), ('goal', 877, 35.3, 304), ('cmd', 877, 26.5, 556), ('tcp', 877, 26.3, 557)]
+caplocal n,success,close,near1 lo hi,succ_clear,hard,phys 900 637 877 10 10 637 10 0
+capnorot pre steps 38669 exact/hasmargin/iknear 0.871 0.83 0.174 deg5 ms share 0.605 near by fallback 0.952
+capnorot post steps 12680 exact/hasmargin/iknear 0.461 0.351 0.656 deg5 ms share 0.395 near by fallback 0.903
+tilt at close [('nominal', 814, 38.3, 51), ('goal', 814, 38.3, 51), ('cmd', 814, 37.1, 43), ('tcp', 814, 37.1, 110)]
+capnorot n,success,close,near1 lo hi,succ_clear,hard,phys 900 447 814 40 40 446 25 0
+capmean pre steps 36560 exact/hasmargin/iknear 0.942 0.917 0.086 deg5 ms share 0.767 near by fallback 0.825
+capmean post steps 14003 exact/hasmargin/iknear 0.521 0.412 0.589 deg5 ms share 0.233 near by fallback 0.904
+tilt at close [('nominal', 882, 38.1, 50), ('goal', 882, 34.4, 355), ('cmd', 882, 20.0, 633), ('tcp', 882, 20.7, 609)]
+capmean n,success,close,near1 lo hi,succ_clear,hard,phys 900 634 882 7 7 634 21 0

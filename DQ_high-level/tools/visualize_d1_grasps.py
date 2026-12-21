@@ -7,6 +7,7 @@ Add --shape-bank data/asset/d1_shapes/inputs_v2.npz for the 26 training objects.
 Use --shape-bank data/asset/d1_shapes/inputs_v2_45.npz for the extended bank.
 Use --shape-bank data/asset/d1_shapes/inputs_v3_45.npz for all 45 oblique sets.
 Use --shape-bank data/asset/d1_shapes/inputs_v3_45_tcp.npz for native Piper TCP poses.
+Use --shape-bank data/asset/d1_shapes/inputs_v4_45.npz for the mixed, re-screened set.
 Pass --browser-python /path/to/python (with playwright and Chrome) to embed
 rendered thumbnails and produce the PNGs. No network is used by the viewer.
 """
@@ -66,6 +67,9 @@ def load_data(shape_bank=None):
     with np.load(bank, allow_pickle=False) as saved:
         frame = grasp_frame(saved)
         tcp_x_down = bool(saved.get('metadata/tcp_x_down', False))
+        mixed = str(saved.get('metadata/version', '')) == 'v4_mixed'
+        if mixed and (frame != 'piper_tcp' or not tcp_x_down):
+            raise ValueError("V4 Mixed requires native Piper TCP poses and metadata/tcp_x_down")
         names = {key[6:] for key in saved.files if key.startswith('grasp/')}
         if names != set(env['asset']['asset_multi']):
             env = load_cfg(TRAIN_SPEC)['env']
@@ -123,7 +127,22 @@ def load_data(shape_bank=None):
             widths = data.get('width/' + name)
             raw = poses[i].numpy()
             np.testing.assert_array_equal(raw, data['grasp/' + name])
-            if tilt_bounds and ('screen/tilt_deg/' + name in data.files or not tcp_x_down):
+            if mixed:
+                source = data['source/bank/' + name]
+                index = data['source/index/' + name]
+                passed = data['screen/success/' + name]
+                if (source.shape != (len(raw),) or index.shape != source.shape
+                        or source.dtype.kind not in 'iu' or index.dtype.kind not in 'iu'
+                        or not np.isin(source, [2, 3, 4]).all() or (index < 0).any()):
+                    raise ValueError(f"{name}: invalid V4 source or original index")
+                if (passed.shape != (len(raw), 3) or not (passed == 1).all()
+                        or widths is None or widths.shape != source.shape
+                        or not np.isfinite(widths).all() or (widths <= 0).any()):
+                    raise ValueError(f"{name}: V4 requires three successful trials and a measured aperture per pose")
+                # Comparing cosines avoids float32 angle error near a vertical approach.
+                angles = data['screen/tilt_deg/' + name].astype(np.float64)
+                np.testing.assert_allclose(-placed[i, :, 2, 2], np.cos(np.deg2rad(angles)), atol=1.e-6)
+            elif tilt_bounds and ('screen/tilt_deg/' + name in data.files or not tcp_x_down):
                 tilt = np.degrees(np.arccos(np.clip(-placed[i, :, 2, 2], -1, 1)))
                 np.testing.assert_allclose(tilt, data['screen/tilt_deg/' + name], atol=1.e-4)
             _, first, inverse = np.unique(raw, axis=0, return_index=True, return_inverse=True)
@@ -133,8 +152,11 @@ def load_data(shape_bank=None):
                              first=first[inverse].reshape(-1).tolist(),
                              local=tcp[i].reshape(-1, 16).tolist(), az=placed[i, :, 2, 2].tolist(),
                              z=placed[i, :, 2, 3].tolist(), tcpXElevationDeg=x_elevation[i].tolist()))
+            if mixed:
+                rows[-1].update(sourceBank=source.tolist(), sourceIndex=index.tolist(),
+                                isTop=(-placed[i, :, 2, 2] >= np.cos(np.deg2rad(30))).tolist())
             mesh = object_mesh(root / urdf)
-            if tilt_bounds:
+            if tilt_bounds or mixed:
                 # The screen uses the URDF collision triangles. Their extent can
                 # differ from the textured visual even before convex decomposition.
                 _, triangles = _mesh(name, entry)
@@ -145,7 +167,8 @@ def load_data(shape_bank=None):
           'Flanges below belt at reset:', (placed[..., 2, 3] < .1 * placed[..., 2, 2]).sum())
     return dict(objects=rows, meshes=meshes, holdWidth=hold_width, hand=pack(gripper_meshes(root / asset['assetFileRobot'])),
                 sha=hashlib.sha256(bank.read_bytes()).hexdigest(), path=str(bank_path), graspFrame=frame,
-                tcpXDown=tcp_x_down, tiltBounds=tilt_bounds, lift=RESET_LIFT, yaw=env['level02Conveyor']['objectYawLimitDeg'],
+                tcpXDown=tcp_x_down, v4Mixed=mixed, tiltBounds=tilt_bounds, lift=RESET_LIFT,
+                yaw=env['level02Conveyor']['objectYawLimitDeg'],
                 belt=env['level02Conveyor']['width'], correction=correction.tolist())
 
 
@@ -154,10 +177,11 @@ def export_csv(data, path):
     with path.open('w', encoding='utf-8-sig', newline='') as stream:
         writer = csv.writer(stream)
         width_name = 'sim_hold_width_m' if data['holdWidth'] else 'contact_span_m'
+        extra = ['source_bank', 'source_index', 'top_grasp'] if data['v4Mixed'] else []
         writer.writerow(['object', 'label', 'dict_idx', 'k', 'first_identical_k', 'source',
                          width_name, 'reset_tcp_z_m', 'reset_flange_z_m', 'approach_z'] +
                         [f'{frame}_{r}{c}' for frame in ('object_T_grasp', 'object_T_tcp')
-                         for r in range(4) for c in range(4)] + ['tilt_from_down_deg', 'tcp_x_elevation_deg'])
+                         for r in range(4) for c in range(4)] + ['tilt_from_down_deg', 'tcp_x_elevation_deg'] + extra)
         for obj in data['objects']:
             for k, local in enumerate(obj['local']):
                 raw = np.array(local).reshape(4, 4) @ np.transpose(data['correction'])
@@ -166,7 +190,8 @@ def export_csv(data, path):
                                  'geometry' if obj['width'] else 'Contact-GraspNet',
                                  obj['width'][k] if obj['width'] else '', z, z - .1 * az, az,
                                  *raw.ravel(), *local, np.degrees(np.arccos(np.clip(-az, -1, 1))),
-                                 obj['tcpXElevationDeg'][k]])
+                                 obj['tcpXElevationDeg'][k]] +
+                                ([obj['sourceBank'][k], obj['sourceIndex'][k], obj['isTop'][k]] if extra else []))
 
 
 def document(three, data, thumbnails):

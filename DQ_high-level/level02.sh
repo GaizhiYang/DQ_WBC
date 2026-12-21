@@ -12,13 +12,16 @@ export SEED=${SEED:-44} TIMESTEPS=120000 NUM_ENVS=${NUM_ENVS:-8192}
 base=DQ_teacher/d1-piper-pick-shapes$count
 suffix=level02_shapes${count}_s$SEED
 export EXPERIMENT_DIR=$base-ekf
-group=${1:?Usage: bash level02.sh wide|wide_v1|aligned_t|nearest|no_pose|no_rot|no_pos|current|no_lock|no_margin|gfm_t|gfm|dqnet|eval|angles. Append _v2, _v3, _v3_tcp or _v3_xdown to select a bank.}
+group=${1:?Usage: bash level02.sh wide|wide_v1|wide_limit_v4|wide_limit_v3_xdown|wide_local_v4|aligned_t|nearest|no_pose|no_rot|no_pos|current|no_lock|no_margin|gfm_t|gfm|dqnet|eval|angles. Append _v2, _v3, _v3_tcp, _v3_xdown or _v4 to select a bank.}
 shift
-versions=(v2 v3 v3_tcp v3_xdown)
+versions=(v2 v3 v3_tcp v3_xdown v4)
 ablations=(aligned_t nearest no_pose no_rot no_pos current no_lock)
 for key in "${ablations[@]}"; do ablations+=("${versions[@]/#/${key}_}"); done
 declare -A names=(
     [wide]=hybrid_wide_current_time [wide_v1]=hybrid_wide_v1_current_time
+    [wide_limit_v4]=hybrid_wide_limit_v4_current_time
+    [wide_limit_v3_xdown]=hybrid_wide_limit_v3_xdown_current_time
+    [wide_local_v4]=hybrid_wide_local_v4_current_time
     [t]=esra_current_time [itg]=esra_itg_pos
     [gfm_t]=gfm_current_time [gfm]=gfm_ekf [dqnet]=dqnet [no_margin]=hybrid_wide_no_margin
 )
@@ -54,13 +57,13 @@ for path in Path(sys.argv[1]).glob("eval/level02_agent_30000_seed2026_*/episodes
 sys.exit(1)
 PY
     }
-    eval_keys=(wide wide_v1 "${versions[@]/#/wide_}" t itg "${ablations[@]}")
+    eval_keys=(wide wide_v1 "${versions[@]/#/wide_}" wide_limit_v4 wide_limit_v3_xdown wide_local_v4 t itg "${ablations[@]}")
     for key in gfm_t gfm dqnet no_margin; do eval_keys+=("$key" "${versions[@]/#/${key}_}"); done
     for key in "${eval_keys[@]}"; do
         parent=$base-ekf
-        if [[ ${key%%_v[23]*} == dqnet ]]; then parent=$base-dqnet; fi
+        if [[ ${key%%_v[0-9]*} == dqnet ]]; then parent=$base-dqnet; fi
         prefix=${names[$key]:-hybrid_wide_${key}_current_time}
-        if [[ ${key%%_v[23]*} == aligned_t ]]; then prefix=esra_aligned${key#aligned_t}_current_time; fi
+        if [[ ${key%%_v[0-9]*} == aligned_t ]]; then prefix=esra_aligned${key#aligned_t}_current_time; fi
         run=$parent/${prefix}_$suffix
         [[ -f "$run/checkpoints/agent_30000.pt" ]] || continue
         if has_standard_result "$run"; then
@@ -87,6 +90,7 @@ args=(--motion_level Level02 --stop_after 30000)
 forecast=(--future_pose_horizons 0.30 0.60 0.90)
 reach=(--reach_model new:mlp --reach_online --reach_goal position --esra_privileged_critic)
 case "$group" in
+    *_v4) bank=inputs_v4_45.npz ;;
     *_v3_xdown) bank=inputs_v3_45_xdown.npz ;;
     *_v3_tcp) bank=inputs_v3_45_tcp.npz ;;
     *_v3) bank=inputs_v3_45.npz ;;
@@ -96,8 +100,12 @@ esac
 method=$group
 if [[ -n $bank ]]; then
     args+=(--shape_bank "data/asset/d1_shapes/$bank")
-    method=${group%%_v[23]*}
+    method=${group%%_v[0-9]*}
 fi
+case "$group" in
+    wide_limit_v4|wide_limit_v3_xdown) method=wide; args+=(--arm_limit_penalty 0.1 --arm_limit_start_deg 10) ;;
+    wide_local_v4) method=wide; args+=(--swing_limit_deg 15) ;;
+esac
 case "$method" in
     wide|wide_v1|no_margin)
         reward=--margin_reward

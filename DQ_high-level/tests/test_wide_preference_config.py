@@ -1,0 +1,170 @@
+"""CPU checks of independent D1 arm rewards, Wide swing limits and saved runs."""
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+from utils import config
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = ROOT / "data/cfg/DQ_teacher_d1_piper_shapes.yaml"
+VARIANTS = {
+    "wide_v4": (None, None, None),
+    "wide_v3_xdown": (None, None, None),
+    "wide_limit_v4": (.1, 10., None),
+    "wide_limit_v3_xdown": (.1, 10., None),
+    "wide_local_v4": (None, None, 15.),
+}
+
+
+def recipe():
+    cfg = config.load_cfg(SPEC)
+    cfg["env"]["actionScaling"] = "normalized"
+    cfg["env"]["esra"]["enabled"] = True
+    return cfg
+
+
+def flags(key):
+    out = subprocess.check_output(["bash", str(ROOT / "level02.sh"), key, "--dry-run"],
+                                  cwd="/tmp", env=dict(os.environ, OBJECTS="shapes", SEED="44"), text=True)
+    line = next(line for line in out.splitlines() if "train_multistate_DQ_teacher.py" in line)
+    return config.get_params(shlex.split(line.split("train_multistate_DQ_teacher.py", 1)[1]))
+
+
+class WideLimitConfigTests(unittest.TestCase):
+    def test_reward_is_optional_and_independent_of_hybrid_grasp(self):
+        cfg = recipe()
+        cfg["env"]["esra"]["enabled"] = False
+        self.assertEqual(config.configure_teacher_experiment(cfg, config.get_params([]))["reward"],
+                         recipe()["reward"])
+        args = config.get_params(["--arm_limit_penalty", ".1"])
+        config.configure_teacher_experiment(cfg, args)
+        self.assertFalse(config.apply_hybrid_grasp_config(cfg, args)["enabled"])
+        self.assertEqual(cfg["reward"]["scales"]["arm_limit"], -.1)
+        self.assertEqual(cfg["reward"]["armLimitStartDeg"], 10.)
+        config.configure_teacher_experiment(cfg, config.get_params(["--arm_limit_penalty", "0"]))
+        self.assertEqual(cfg["reward"]["scales"]["arm_limit"], 0.)
+        cfg = config.configure_teacher_experiment(recipe(), config.get_params(["--arm_limit_start_deg", "8"]))
+        self.assertEqual(cfg["reward"]["armLimitStartDeg"], 8.)
+        self.assertNotIn("arm_limit", cfg["reward"]["scales"])
+
+    def test_reward_validation(self):
+        for key, invalid in (("--arm_limit_penalty", ["-1", "inf", "nan"]),
+                             ("--arm_limit_start_deg", ["0", "-1", "inf", "nan"])):
+            for value in invalid:
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                    config.configure_teacher_experiment(recipe(), config.get_params([key, value]))
+        with self.assertRaisesRegex(ValueError, "d1_piper_l"):
+            config.configure_teacher_experiment(recipe(), config.get_params(
+                ["--robot_profile", "b1z1", "--arm_limit_penalty", ".1"]))
+        for invalid in (True, .1, float("inf"), float("nan")):
+            cfg = recipe()
+            cfg["reward"]["scales"]["arm_limit"] = invalid
+            with self.assertRaisesRegex(ValueError, "arm_limit"):
+                config.configure_teacher_experiment(cfg, config.get_params([]))
+
+    def test_saved_reward_restores_on_resume_and_eval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            checkpoint = ["--checkpoint", str(run / "checkpoints/agent_30000.pt")]
+            (run / "teacher_run.json").write_text(json.dumps({"config_file": SPEC.name}))
+            args = config.get_params(["--arm_limit_penalty", ".2", "--arm_limit_start_deg", "12"])
+            trained = config.configure_teacher_experiment(recipe(), args)
+            config.copy_cfg(SPEC, run, cfg=trained)
+            for is_eval in (False, True):
+                argv = checkpoint + ([] if is_eval else ["--resume"])
+                cfg = config.configure_teacher_experiment(recipe(), config.get_params(argv), is_eval=is_eval)
+                self.assertEqual(cfg["reward"], trained["reward"])
+                for key in ("--arm_limit_penalty", "--arm_limit_start_deg"):
+                    with self.assertRaisesRegex(ValueError, key):
+                        config.configure_teacher_experiment(recipe(), config.get_params(argv + [key, "1"]),
+                                                            is_eval=is_eval)
+            # A new run initialized from a checkpoint may explicitly change its reward.
+            cfg = config.configure_teacher_experiment(recipe(), config.get_params(
+                checkpoint + ["--arm_limit_penalty", ".3"]))
+            self.assertEqual(cfg["reward"]["scales"]["arm_limit"], -.3)
+            self.assertEqual(cfg["reward"]["armLimitStartDeg"], 12.)
+            # An old checkpoint must remain unpenalized with a newer launcher recipe.
+            config.copy_cfg(SPEC, run, cfg=recipe())
+            cfg = config.configure_teacher_experiment(trained, config.get_params(checkpoint), is_eval=True)
+            self.assertEqual(cfg["reward"], recipe()["reward"])
+
+    def test_swing_limit_is_relative_to_the_resolved_rotation_range(self):
+        for mode, maximum in (("on", 10.), ("wide", 60.)):
+            with self.subTest(mode=mode):
+                def resolve(limit):
+                    args = config.get_params(["--hybrid_grasp", mode, "--swing_limit_deg", str(limit)])
+                    return config.apply_hybrid_grasp_config(recipe(), args)["swingLimitDeg"]
+                self.assertEqual(resolve(0), 0.)
+                self.assertEqual(resolve(maximum), maximum)
+                with self.assertRaisesRegex(ValueError, "rotationLimitDeg"):
+                    resolve(maximum + .1)
+                for bad in (-1., float("inf"), float("nan")):
+                    with self.assertRaisesRegex(ValueError, "swingLimitDeg"):
+                        resolve(bad)
+        with self.assertRaisesRegex(ValueError, "requires hybrid"):
+            config.apply_hybrid_grasp_config(recipe(), config.get_params(["--swing_limit_deg", "15"]))
+
+    def test_checkpoint_restores_swing_and_rejects_conflicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "teacher_run.json").write_text(json.dumps({"config_file": "recipe.yaml"}))
+            checkpoint = ["--checkpoint", str(run / "checkpoints/agent_30000.pt")]
+            for legacy in (True, False):
+                saved = dict(config.HYBRID_GRASP_WIDE, swingLimitDeg=15.)
+                if legacy:
+                    del saved["swingLimitDeg"]
+                (run / "recipe.yaml").write_text(yaml.safe_dump(
+                    {"env": {"compactTeacherObs": True, "hybridGrasp": saved}}))
+                for is_eval in (False, True):
+                    for profile in ([], ["--hybrid_grasp", "wide"]):
+                        args = config.get_params(checkpoint + profile)
+                        cfg = config.configure_teacher_experiment(recipe(), args, is_eval=is_eval)
+                        self.assertEqual(config.apply_hybrid_grasp_config(cfg, args),
+                                         dict(config.HYBRID_GRASP_DEFAULTS, **saved))
+                    args = config.get_params(checkpoint + ["--swing_limit_deg", "1"])
+                    with self.assertRaisesRegex(ValueError, "--swing_limit_deg"):
+                        config.configure_teacher_experiment(recipe(), args, is_eval=is_eval)
+
+    def test_training_and_eval_use_distinct_runs_with_matched_banks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            high = Path(tmp) / ROOT.name
+            high.mkdir()
+            shutil.copy2(ROOT / "level02.sh", high)
+            (high / "eval_level03_multi.sh").write_text('echo "$@"\n')
+            runs = []
+            for variant, values in VARIANTS.items():
+                args = flags(variant)
+                self.assertEqual((args.arm_limit_penalty, args.arm_limit_start_deg, args.swing_limit_deg), values)
+                bank = "inputs_v4_45.npz" if variant.endswith("_v4") else "inputs_v3_45_xdown.npz"
+                self.assertEqual(args.shape_bank, "data/asset/d1_shapes/" + bank)
+                self.assertEqual(args.wandb_name, f"hybrid_{variant}_current_time_level02_shapes45_s44")
+                cfg = config.configure_teacher_experiment(recipe(), args)
+                self.assertEqual(config.apply_hybrid_grasp_config(cfg, args),
+                                 dict(config.HYBRID_GRASP_WIDE, swingLimitDeg=values[2] or 0.))
+                self.assertEqual(cfg["reward"]["scales"].get("arm_limit"), -.1 if values[0] else None)
+                self.assertEqual(cfg["reward"].get("armLimitStartDeg"), values[1])
+                if variant.startswith("wide_limit_"):
+                    expected = vars(flags(variant.replace("_limit_", "_")))
+                    expected.update(wandb_name=args.wandb_name, arm_limit_penalty=.1, arm_limit_start_deg=10.)
+                    self.assertEqual(vars(args), expected)
+                run = Path(args.experiment_dir) / args.wandb_name
+                (high / run / "checkpoints").mkdir(parents=True)
+                (high / run / "checkpoints/agent_30000.pt").touch()
+                runs.append(run)
+            out = subprocess.check_output(["bash", str(high / "level02.sh"), "eval", "--dry-run"],
+                                          cwd=tmp, env=dict(os.environ, OBJECTS="shapes", SEED="44"), text=True)
+            self.assertEqual(out.count("--run_dir "), len(VARIANTS))
+            for run in runs:
+                self.assertIn(f"--run_dir {run} --motion_level Level02 --checkpoint 30000", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

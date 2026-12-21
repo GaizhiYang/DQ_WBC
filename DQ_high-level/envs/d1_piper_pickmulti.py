@@ -3,6 +3,7 @@
 The high-level task/rewards are shared with B1Z1PickMulti. Robot state, the
 locomotion actor contract, and arm/gripper control are explicitly name-mapped.
 """
+import math
 import torch
 import torch.nn.functional as F
 from pathlib import Path
@@ -66,6 +67,11 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self._source_body_properties = read_urdf_body_properties(ASSET_PATH)
         cfg = kwargs['cfg']
         settings = cfg['env']
+        self.arm_limit_start_rad = math.radians(cfg['reward'].get('armLimitStartDeg', 10.))
+        if not math.isfinite(self.arm_limit_start_rad) or self.arm_limit_start_rad <= 0:
+            raise ValueError('reward.armLimitStartDeg must be finite and positive')
+        if not cfg['reward']['scales'].get('arm_limit', 0.) <= 0.:
+            raise ValueError('reward.scales.arm_limit must be non-positive')
         self.arm_orientation_representation = settings.get('armOrientationRepresentation', 'rpy')
         if self.arm_orientation_representation not in ('rpy', 'rotation6d'):
             raise ValueError('armOrientationRepresentation must be rpy or rotation6d')
@@ -594,6 +600,16 @@ class D1PiperPickMulti(B1Z1PickMulti):
         direction = self._cube_root_states[:, :3] - self.ee_pos
         reward = F.cosine_similarity(forward, direction, dim=-1)
         return reward, reward
+
+    def _reward_arm_limit(self):
+        """Penalize measured J1-J6 proximity on every teacher step, including lift and hold."""
+        q = self._dof_pos[:, self.arm_ids]
+        gap = torch.minimum(q - self.dof_limits_lower[self.arm_ids],
+                            self.dof_limits_upper[self.arm_ids] - q)
+        # compute_reward applies the negative weight once. Sum so simultaneous
+        # near-limit joints add up, and saturate at the physical stop.
+        depth = (1. - gap / self.arm_limit_start_rad).clamp_(0., 1.)
+        return depth.square().sum(-1), (gap < self.arm_limit_start_rad).any(-1).float()
 
     def _reward_acc_penalty(self):
         penalty = (self._dof_vel[:, self.arm_ids] - self._last_dof_vel[:, self.arm_ids]).norm(dim=-1) / self.dt

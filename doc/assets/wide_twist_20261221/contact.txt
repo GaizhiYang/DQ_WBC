@@ -1,0 +1,10 @@
+0 POST observable 891 median steps 10.0 median s 1.5199999660253525 last target jump 15.33 saturated 889 oblique target/top TCP 344 of these success 289
+first attempt reached success with a representable pose 572
+ force proxy, success/failure 704 92 within pose limits, success/failure 572 60
+-15 POST observable 891 median steps 10.0 median s 1.5199999660253525 last target jump 15.02 saturated 883 oblique target/top TCP 355 of these success 286
+first attempt reached success with a representable pose 586
+ force proxy, success/failure 697 86 within pose limits, success/failure 586 41
+15 POST observable 892 median steps 10.0 median s 1.5199999660253525 last target jump 15.69 saturated 885 oblique target/top TCP 297 of these success 243
+first attempt reached success with a representable pose 528
+ force proxy, success/failure 695 103 within pose limits, success/failure 529 51
+usable labels/scenes 1686 654 span >10 deg 436 usable after baseline failure 27

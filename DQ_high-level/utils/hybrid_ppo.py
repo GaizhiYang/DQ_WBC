@@ -1,7 +1,11 @@
 """PPO storage adapter for the conditional D1 grasp policy."""
+import math
+
 import torch
 
-from modules.hybrid_grasp import FREE, PACKED_WIDTH
+from modules.hybrid_grasp import FREE, PACKED_WIDTH, bounded_vector, limit_local_swing
+from utils.d1_piper_ik import quat_to_matrix
+from utils.d1_piper_orientation import integrate_rotation_vector
 from utils.esra_ppo import ESRAPPO, ESRAStateScaler
 
 
@@ -29,11 +33,65 @@ class HybridPPO(ESRAPPO):
             raise ValueError("Hybrid PPO requires packed memory, RolloutScaler, no ESRA auxiliary "
                              "supervision, no entropy bonus and no random warmup")
         self._pending = None
+        self._geometry_stats = None
 
     def act(self, states, timestep, timesteps):
         actions, log_prob, outputs = super().act(states, timestep, timesteps)
         self._pending = outputs["packed"].detach()
+        # Keep the same diagnostics for the unpenalized Wide baseline.
+        if self.training and not self.policy.deterministic and hasattr(self.esra_env, "arm_ids"):
+            self._observe_geometry(outputs)
         return actions, log_prob, outputs
+
+    @torch.no_grad()
+    def _observe_geometry(self, info):
+        """Sample before the action. POST has no chosen grasp, so exclude its placeholder."""
+        raw = self.esra_env
+        up = quat_to_matrix(raw._robot_root_states[:, 3:7])[:, 2, :]
+        cutoff = -math.cos(math.radians(30.))
+        candidate = (up * info["candidate_rotation"][:, :, 2]).sum(1) <= cutoff
+        target = (up * info["target_rotation"][:, :, 2]).sum(1) <= cutoff
+        actual = quat_to_matrix(raw.ee_orn)[:, 2, 2] <= cutoff
+        pre = info["mode"] != self.policy.post_mode
+        close = pre & (self.policy.mode == self.policy.post_mode)
+        lock = (info["mode"] == FREE) & (self.policy.mode != FREE) & ~close
+        q = raw._dof_pos[:, raw.arm_ids]
+        gap = torch.minimum(q - raw.dof_limits_lower[raw.arm_ids],
+                            raw.dof_limits_upper[raw.arm_ids] - q)
+        near = gap < math.radians(5.)
+        any_near = near.any(1)
+        counts = torch.stack((pre, pre & ~candidate, pre & ~candidate & target,
+                              pre & candidate & ~target, close, close & actual,
+                              lock, lock & candidate, lock & target,
+                              pre & any_near, ~pre & any_near, torch.ones_like(pre),
+                              *near.unbind(1)), dim=1).float()
+        if self._geometry_stats is None:
+            self._geometry_stats = torch.zeros_like(counts)
+        self._geometry_stats.add_(counts)
+
+    def _track_geometry(self):
+        if self._geometry_stats is None:
+            return
+        # The shape loader cycles object IDs across environments, including a partial last row.
+        names = self.esra_env.obj_list
+        data = self._geometry_stats
+        padded = torch.nn.functional.pad(data, (0, 0, 0, -len(data) % len(names)))
+        per_object = padded.reshape(-1, len(names), data.size(1)).sum(0)
+        rows = torch.cat((per_object.sum(0, keepdim=True), per_object)).cpu().tolist()
+        data.zero_()
+        for obj, values in zip(["all", *names], rows):
+            (pre, side, to_top, to_side, close, top, lock, candidate_top, target_top,
+             near_pre, near_post, total, *joints) = values
+            for label, n, d in (("oblique to top", to_top, side), ("top to oblique", to_side, pre - side),
+                                ("candidate top at lock", candidate_top, lock),
+                                ("target top at lock", target_top, lock), ("top at close", top, close),
+                                ("arm near", near_pre + near_post, total),
+                                ("arm near pre", near_pre, pre), ("arm near post", near_post, total - pre)):
+                if d:
+                    self.track_data(f"Grasp geometry/{label}/{obj}", n / d)
+            if total:
+                for j, n in enumerate(joints, 1):
+                    self.track_data(f"Grasp geometry/J{j} near/{obj}", n / total)
 
     def record_transition(self, states, actions, rewards, next_states, terminated, truncated, infos,
                           timestep, timesteps):
@@ -72,10 +130,21 @@ class HybridPPO(ESRAPPO):
             "pre close std": policy.pre_log_std.clamp(-20., 0.).exp().mean(),
             "correction std": policy.pre_log_std[:6].clamp(-20., 0.).exp().mean(),
         }
+        if settings.get("swingLimitDeg"):
+            # Report the rotation actually decoded, not the wider pre-projection sample.
+            delta = bounded_vector(sample[:, 3:6], math.radians(settings["rotationLimitDeg"]))
+            identity = delta.new_tensor([0., 0., 0., 1.]).expand(len(delta), 4)
+            raw = integrate_rotation_vector(identity, delta)
+            clipped = limit_local_swing(raw, settings["swingLimitDeg"])
+            metrics["rotation deg"] = pre_mean(2 * clipped[:, 3].clamp(-1, 1).acos().rad2deg())
+            metrics["approach deviation deg"] = pre_mean(2 * clipped[:, :2].norm(dim=1).clamp_max(1).asin().rad2deg())
+            metrics["swing limited fraction"] = pre_mean(
+                (raw[:, :2].norm(dim=1) > math.sin(math.radians(settings["swingLimitDeg"]) / 2)).float())
         for name, value in zip(metrics, torch.stack(tuple(metrics.values())).cpu().tolist()):
             self.track_data("Hybrid grasp / " + name, value)
 
     def _update(self, timestep, timesteps):
         self._track_grasps()
+        self._track_geometry()
         super()._update(timestep, timesteps)
         self._state_preprocessor.observe_rollout(self.memory.get_tensor_by_name("states"))

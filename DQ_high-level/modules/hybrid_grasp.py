@@ -42,12 +42,32 @@ def _toward(error, limit):
     return error / error.abs().amax(dim=-1, keepdim=True).clamp_min(limit)
 
 
+def limit_local_swing(q, degrees):
+    """Limit the change in the candidate's +Z, preserving twist around that axis.
+
+    For a unit local xyzw quaternion, ||xy|| = sin(swing / 2) and normalized
+    zw encodes the twist. No preferred world direction or object label is used.
+    """
+    half = math.radians(degrees) * .5
+    xy, zw = q[:, :2], q[:, 2:]
+    sin_half = xy.norm(dim=1, keepdim=True)
+    cos_half = zw.norm(dim=1, keepdim=True)
+    twist = torch.where(cos_half > 1.e-7, zw / cos_half.clamp_min(1.e-7),
+                        q.new_tensor([0., 1.]))
+    bounded = torch.cat((xy * (math.sin(half) / sin_half.clamp_min(1.e-7)),
+                         twist * math.cos(half)), dim=1)
+    return torch.where(sin_half > math.sin(half), bounded, q)
+
+
 def decode_grasp(sample, position, rotation, command_p, command_r, post, settings, ee_limits):
     """Both the candidate and previous TCP command are in the arm base frame."""
     delta_p = bounded_vector(sample[:, :3], settings["positionLimit"])
     delta_r = bounded_vector(sample[:, 3:6], math.radians(settings["rotationLimitDeg"]))
     identity = sample.new_tensor([0., 0., 0., 1.]).expand(len(sample), 4)
-    target_r = rotation @ quat_to_matrix(integrate_rotation_vector(identity, delta_r))
+    residual = integrate_rotation_vector(identity, delta_r)
+    if settings.get("swingLimitDeg", 0.) > 0.:
+        residual = limit_local_swing(residual, settings["swingLimitDeg"])
+    target_r = rotation @ quat_to_matrix(residual)
     center = position + (rotation @ delta_p.unsqueeze(-1)).squeeze(-1)
     retreat = settings["approachLimit"] * sample[:, 6:7].sigmoid()
     waypoint = center - retreat * target_r[:, :, 2]
@@ -216,6 +236,8 @@ class HybridGraspMixin:
             info = dict(packed=saved, mode=mode, choice=choice, probabilities=probs,
                         center=center, target_rotation=target_r, waypoint=waypoint,
                         horizon=self.esra_selector.horizons[horizon], controls=controls)
+            if "taken_actions" not in inputs:
+                info["candidate_rotation"] = r[row, horizon, grasp]
             if self.deterministic:
                 info["mean_actions"] = controls
         info.update(log_d=log_d, log_c=log_c, mean=mean)

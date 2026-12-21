@@ -53,7 +53,7 @@ def production_methods():
     tree = ast.parse(path.read_text())
     cls = next(node for node in tree.body
                if isinstance(node, ast.ClassDef) and node.name == 'D1PiperPickMulti')
-    names = {'control_ik', '_arm_gravity_compensation', 'get_all_pos_targets',
+    names = {'control_ik', '_arm_gravity_compensation', 'get_all_pos_targets', '_reward_arm_limit',
              '_configure_robot_dof_properties'}
     methods = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in names]
     if {node.name for node in methods} != names:
@@ -226,6 +226,41 @@ class D1ArmTargetTests(unittest.TestCase):
         # Deliberately stale world goals must be replaced by the current body-frame goal.
         return METHODS['get_all_pos_targets'](env, torch.full((env.num_envs, 3), -999.),
                                               torch.zeros(env.num_envs, 4))
+
+    def test_arm_limit_uses_measured_six_joints_both_stops_and_sums(self):
+        env = self.environment(7)
+        env.arm_limit_start_rad = math.radians(10.)
+        spec = load_d1_piper_spec()
+        ids = env.arm_ids  # Deliberately interleaved with non-arm DOFs.
+        lo, hi = torch.tensor(spec.lower[16:22]), torch.tensor(spec.upper[16:22])
+        env.dof_limits_lower[ids], env.dof_limits_upper[ids] = lo, hi
+        env._dof_pos.fill_(10.)  # Legs, wheels and gripper at their stops.
+        env._dof_pos[:, ids] = (lo + hi) / 2
+        env._arm_position_target[:] = hi
+        for i in range(6):
+            env._dof_pos[i + 1, ids[i]] = (lo[i] + math.radians(5.) if i % 2
+                                            else hi[i] - math.radians(5.))
+        cost, active = METHODS['_reward_arm_limit'](env)
+        torch.testing.assert_close(-.1 * cost, torch.tensor([0.] + [-.025] * 6))
+        torch.testing.assert_close(active, torch.tensor([0.] + [1.] * 6))
+        env._dof_pos[0, ids] = lo
+        env._dof_pos[1, ids] = hi + .001
+        env._dof_pos[2, ids] = lo + math.radians(10.)
+        cost, _ = METHODS['_reward_arm_limit'](env)
+        torch.testing.assert_close(cost[:3], torch.tensor([6., 6., 0.]))
+
+    def test_arm_limit_reward_allows_ik_targets_at_the_physical_stops(self):
+        env = self.environment(2)
+        env.arm_limit_start_rad = math.radians(10.)
+        env.cfg['env']['hybridGrasp'] = {'enabled': True}
+        env.cfg['reward'] = {'scales': {'arm_limit': -.1}}
+        env._arm_position_target[0] = env.dof_limits_lower[env.arm_ids]
+        env._arm_position_target[1] = env.dof_limits_upper[env.arm_ids]
+        solutions = env._arm_position_target.clone()
+        env._piper_ik.solve = lambda *args: solutions.clone()
+        target = self.call_target(env)
+        torch.testing.assert_close(target[:, env.arm_ids], solutions, rtol=0, atol=0)
+        torch.testing.assert_close(target[:, env.finger_ids], env.gripper_dof_pos)
 
     def test_quaternion_goal_overrides_legacy_rpy_without_euler_roundtrip(self):
         env = self.environment()

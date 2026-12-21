@@ -1,0 +1,47 @@
+full pre steps 35868 exact/hasmargin/iknear 0.959 0.941 0.058 deg5 ms share 0.716 near by fallback 0.933
+full post steps 14131 exact/hasmargin/iknear 0.53 0.422 0.578 deg5 ms share 0.284 near by fallback 0.787
+tilt at close [('nominal', 891, 38.2, 38), ('goal', 891, 36.9, 333), ('cmd', 891, 19.3, 667), ('tcp', 891, 18.9, 661)]
+full n,success,close,near1 lo hi,succ_clear,hard,phys 900 705 891 8 8 705 11 0
+local pre steps 36287 exact/hasmargin/iknear 0.934 0.91 0.089 deg5 ms share 0.762 near by fallback 0.924
+local post steps 14001 exact/hasmargin/iknear 0.483 0.374 0.626 deg5 ms share 0.238 near by fallback 0.912
+tilt at close [('nominal', 886, 38.2, 39), ('goal', 886, 35.8, 318), ('cmd', 886, 25.6, 577), ('tcp', 886, 25.6, 572)]
+local n,success,close,near1 lo hi,succ_clear,hard,phys 900 661 886 8 8 661 10 0
+no_rot pre steps 37225 exact/hasmargin/iknear 0.91 0.878 0.121 deg5 ms share 0.593 near by fallback 0.923
+no_rot post steps 13229 exact/hasmargin/iknear 0.468 0.36 0.643 deg5 ms share 0.407 near by fallback 0.853
+tilt at close [('nominal', 864, 38.2, 42), ('goal', 864, 38.2, 51), ('cmd', 864, 33.8, 222), ('tcp', 864, 33.2, 283)]
+no_rot n,success,close,near1 lo hi,succ_clear,hard,phys 900 549 864 17 17 549 17 0
+no_pos pre steps 37485 exact/hasmargin/iknear 0.942 0.92 0.077 deg5 ms share 0.817 near by fallback 0.902
+no_pos post steps 12824 exact/hasmargin/iknear 0.468 0.363 0.637 deg5 ms share 0.183 near by fallback 0.73
+tilt at close [('nominal', 887, 38.6, 24), ('goal', 887, 37.6, 311), ('cmd', 887, 19.5, 660), ('tcp', 887, 19.4, 663)]
+no_pos n,success,close,near1 lo hi,succ_clear,hard,phys 900 507 887 9 9 507 17 0
+no_pose pre steps 38767 exact/hasmargin/iknear 0.89 0.858 0.14 deg5 ms share 0.685 near by fallback 0.94
+no_pose post steps 12391 exact/hasmargin/iknear 0.427 0.325 0.676 deg5 ms share 0.315 near by fallback 0.886
+tilt at close [('nominal', 840, 38.7, 36), ('goal', 840, 38.6, 46), ('cmd', 840, 33.9, 209), ('tcp', 840, 33.0, 277)]
+no_pose n,success,close,near1 lo hi,succ_clear,hard,phys 900 414 840 17 17 414 23 0
+locks 899 with close 891 before close s 1.52 to end 29.0 more than 24 787
+{'method': 'full', 'grab': 705, 'near': 8, 'good': 705, 'paired': 899, 'both': 705, 'gains': 0, 'losses': 0, 'neither': 194}
+local sample unequal 1
+local candidate unequal 1
+local rotation unequal 1
+local distance unequal 1
+local states unequal 1
+{'method': 'local', 'grab': 661, 'near': 8, 'good': 661, 'paired': 898, 'both': 637, 'gains': 24, 'losses': 68, 'neither': 169}
+no_rot sample unequal 3
+no_rot candidate unequal 3
+no_rot rotation unequal 3
+no_rot command unequal 1
+no_rot cmd_r unequal 1
+no_rot distance unequal 3
+no_rot states unequal 3
+no_rot controls unequal 1
+{'method': 'no_rot', 'grab': 549, 'near': 17, 'good': 549, 'paired': 896, 'both': 531, 'gains': 18, 'losses': 172, 'neither': 175}
+{'method': 'no_pos', 'grab': 507, 'near': 9, 'good': 507, 'paired': 899, 'both': 489, 'gains': 18, 'losses': 216, 'neither': 176}
+no_pose sample unequal 3
+no_pose candidate unequal 3
+no_pose rotation unequal 3
+no_pose command unequal 1
+no_pose cmd_r unequal 1
+no_pose distance unequal 3
+no_pose states unequal 3
+no_pose controls unequal 1
+{'method': 'no_pose', 'grab': 414, 'near': 17, 'good': 414, 'paired': 896, 'both': 397, 'gains': 17, 'losses': 306, 'neither': 176}
