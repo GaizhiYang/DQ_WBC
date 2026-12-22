@@ -54,7 +54,7 @@ def production_methods():
     cls = next(node for node in tree.body
                if isinstance(node, ast.ClassDef) and node.name == 'D1PiperPickMulti')
     names = {'control_ik', '_arm_gravity_compensation', 'get_all_pos_targets', '_reward_arm_limit',
-             '_configure_robot_dof_properties'}
+             '_configure_robot_dof_properties', 'grasp_feedback_state'}
     methods = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in names]
     if {node.name for node in methods} != names:
         raise AssertionError('D1 production control methods changed; update the CPU harness')
@@ -226,6 +226,20 @@ class D1ArmTargetTests(unittest.TestCase):
         # Deliberately stale world goals must be replaced by the current body-frame goal.
         return METHODS['get_all_pos_targets'](env, torch.full((env.num_envs, 3), -999.),
                                               torch.zeros(env.num_envs, 4))
+
+    def test_feedback_measures_each_side_of_j5_only(self):
+        env = self.environment(5)
+        env.arm_limit_start_rad = math.radians(10.)
+        j = env.arm_ids[4]
+        env.dof_limits_lower[j], env.dof_limits_upper[j] = -1., 1.
+        env._dof_pos.fill_(10.)  # Other joints at their limits must have no effect.
+        env._dof_pos[:, j] = torch.tensor([-1.1, -1. + math.radians(5), 0., 1. - math.radians(2.5), 1.1])
+        env._robot_root_states[:, 3:7] = torch.randn(5, 4)
+        env.ee_orn = torch.randn(5, 4)
+        base, tcp, proximity = METHODS['grasp_feedback_state'](env)
+        torch.testing.assert_close(base, env._robot_root_states[:, 3:7])
+        torch.testing.assert_close(tcp, env.ee_orn)
+        torch.testing.assert_close(proximity, torch.tensor([[1., 0.], [.5, 0.], [0., 0.], [0., .75], [0., 1.]]))
 
     def test_arm_limit_uses_measured_six_joints_both_stops_and_sums(self):
         env = self.environment(7)

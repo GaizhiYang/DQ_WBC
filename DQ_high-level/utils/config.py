@@ -451,7 +451,9 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
                     requested = True
                 if requested not in (None, enabled):
                     raise ValueError("--hybrid_grasp conflicts with the checkpoint's policy architecture")
-                for key, argument in HYBRID_LIMIT_ARGS.items():
+                if hybrid.get("executionFeedback") is False:
+                    hybrid["executionFeedback"] = "off"  # PyYAML reads unquoted off as False.
+                for key, argument in HYBRID_OPTION_ARGS.items():
                     # Older checkpoints use the defaults for missing options.
                     if key not in hybrid and saved[0].get(argument) is not None:
                         hybrid[key] = saved[0][argument]
@@ -1220,13 +1222,15 @@ HYBRID_GRASP_DEFAULTS = {
     "closeDistance": 0.20,      # m, allow transition to the lift head
     "correctionStd": 0.5,       # initial Gaussian std for the first six dimensions
     "swingLimitDeg": 0.,        # max change of the selected approach axis, zero disables it
+    "executionFeedback": "off", # pre-close correction head only
 }
 
 # A wider workspace does not require six times the initial exploration noise.
 HYBRID_WIDE_PROFILE = dict(enabled=True, positionLimit=.06, rotationLimitDeg=60.,
                          approachLimit=.08, lockDistance=.30, closeDistance=.20, correctionStd=.15)
 HYBRID_GRASP_WIDE = {**HYBRID_GRASP_DEFAULTS, **HYBRID_WIDE_PROFILE}
-HYBRID_LIMIT_ARGS = {"swingLimitDeg": "swing_limit_deg"}
+EXECUTION_FEEDBACK_MODES = ("off", "rotation", "j5", "both")
+HYBRID_OPTION_ARGS = {"swingLimitDeg": "swing_limit_deg", "executionFeedback": "execution_feedback"}
 
 
 def validate_hybrid_grasp_config(env_cfg, enabled=None, *, args=None):
@@ -1244,15 +1248,21 @@ def validate_hybrid_grasp_config(env_cfg, enabled=None, *, args=None):
         settings["enabled"] = enabled
     if type(settings["enabled"]) is not bool:
         raise ValueError("env.hybridGrasp.enabled must be a boolean")
-    for key, argument in HYBRID_LIMIT_ARGS.items():
+    for key, argument in HYBRID_OPTION_ARGS.items():
         requested = getattr(args, argument, None)
         if requested is not None:
             settings[key] = requested
-        value = settings[key]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-            raise ValueError(f"env.hybridGrasp.{key} must be nonnegative and finite")
-        if not settings["enabled"] and (requested is not None or value):
-            raise ValueError(f"--{argument} requires hybrid grasp")
+    if settings["executionFeedback"] is False:
+        settings["executionFeedback"] = "off"  # PyYAML reads unquoted off as False.
+    if settings["executionFeedback"] not in EXECUTION_FEEDBACK_MODES:
+        raise ValueError(f"env.hybridGrasp.executionFeedback must be one of {EXECUTION_FEEDBACK_MODES}")
+    if settings["executionFeedback"] != "off" and not settings["enabled"]:
+        raise ValueError("--execution_feedback requires hybrid grasp")
+    swing = settings["swingLimitDeg"]
+    if isinstance(swing, bool) or not isinstance(swing, (int, float)) or not math.isfinite(swing) or swing < 0:
+        raise ValueError("env.hybridGrasp.swingLimitDeg must be nonnegative and finite")
+    if not settings["enabled"] and (getattr(args, "swing_limit_deg", None) is not None or swing):
+        raise ValueError("--swing_limit_deg requires hybrid grasp")
     for name in ("positionLimit", "rotationLimitDeg", "approachLimit", "lockDistance",
                  "closeDistance", "correctionStd"):
         value = settings[name]
@@ -1454,6 +1464,9 @@ def get_parser():
                              "wide selects 6 cm / 60 degrees with earlier grasp lock. Default follows YAML (off).")
     parser.add_argument("--no_hybrid_grasp", dest="hybrid_grasp", action="store_false")
     parser.set_defaults(hybrid_grasp=None)
+    parser.add_argument("--execution_feedback", choices=EXECUTION_FEEDBACK_MODES, default=None,
+                        help="Hybrid correction inputs: previous rotation error (rotation), "
+                             "lower/upper J5 limit proximity (j5), both, or off (default follows YAML).")
     parser.add_argument("--arm_limit_penalty", type=float, default=None,
                         help="D1/Piper joint-limit penalty magnitude (nonnegative, disabled by default).")
     parser.add_argument("--arm_limit_start_deg", type=float, default=None,

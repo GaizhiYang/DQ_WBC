@@ -24,6 +24,8 @@ V3_45 = "data/asset/d1_shapes/inputs_v3_45.npz"
 V3_TCP = "data/asset/d1_shapes/inputs_v3_45_tcp.npz"
 V3_XDOWN = "data/asset/d1_shapes/inputs_v3_45_xdown.npz"
 V4 = "data/asset/d1_shapes/inputs_v4_45.npz"
+FEEDBACK = {"wide_feedback_limit_v4": "both", "wide_rotfb_limit_v4": "rotation",
+            "wide_j5fb_limit_v4": "j5"}
 
 
 def level02_flags(key, objects=""):
@@ -106,6 +108,21 @@ class ShapeBankSwitchTests(unittest.TestCase):
                     full.pop(field)
                 self.assertEqual(small, full)
         self.assertEqual(vars(level02_flags("wide_v2", "shapes45")), vars(level02_flags("wide_v2", "shapes")))
+
+    def test_v4_execution_feedback_only_changes_the_feature_switch_and_run_name(self):
+        base = level02_flags("wide_limit_v4", "shapes")
+        self.assertEqual(base.shape_bank, V4)
+        self.assertEqual(base.arm_limit_penalty, .1)
+        self.assertEqual(base.margin_potential, "current_time")
+        self.assertIn(base.execution_feedback, (None, "off"))
+        for key, mode in FEEDBACK.items():
+            with self.subTest(key=key):
+                args = level02_flags(key, "shapes")
+                self.assertEqual(vars(args), dict(vars(base), execution_feedback=mode,
+                                                 wandb_name=f"hybrid_{key}_current_time_level02_shapes45_s44"))
+                self.assertEqual(vars(level02_flags(key)), vars(args))
+                cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
+                self.assertEqual(len(cfg["env"]["asset"]["asset_multi"]), 45)
 
     def test_v4_limit_ablations_keep_the_penalty_and_load_the_same_variant(self):
         env = dict(os.environ, OBJECTS="shapes", SEED="44")
@@ -196,13 +213,14 @@ class ShapeBankSwitchTests(unittest.TestCase):
             (high / "eval_level03_multi.sh").write_text('echo "$@"\n')
             env = dict(os.environ, SEED="44", OBJECTS="shapes")
             runs = []
-            for key in ("wide", "aligned_t", "no_rot", "dqnet"):
-                for suffix in ("_v3", "_v3_tcp", "_v3_xdown", "_v4"):
-                    args = level02_flags(key + suffix, "shapes")
-                    run = Path(args.experiment_dir) / args.wandb_name
-                    (high / run / "checkpoints").mkdir(parents=True)
-                    (high / run / "checkpoints/agent_30000.pt").touch()
-                    runs.append(run)
+            groups = [key + suffix for key in ("wide", "aligned_t", "no_rot", "dqnet")
+                      for suffix in ("_v3", "_v3_tcp", "_v3_xdown", "_v4")]
+            for key in [*groups, "wide_limit_v4", *FEEDBACK]:
+                args = level02_flags(key, "shapes")
+                run = Path(args.experiment_dir) / args.wandb_name
+                (high / run / "checkpoints").mkdir(parents=True)
+                (high / run / "checkpoints/agent_30000.pt").touch()
+                runs.append(run)
             out = subprocess.check_output(["bash", str(high / "level02.sh"), "eval", "--dry-run"],
                                           cwd=tmp, env=env, text=True)
             for run in runs:

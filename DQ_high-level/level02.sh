@@ -1,8 +1,20 @@
 #!/usr/bin/env bash
-# Level02. Default: 26 objects. OBJECTS=shapes selects all 45 for training and eval.
+# Level02. OBJECTS=shapes selects all 45 for training and eval.
+# Feedback runs default to 45 objects. Other groups retain the 26-object default.
 set -euo pipefail
 cd "$(dirname "$0")"
 helper=../doc/assets/hybrid_grasp_20261219/ablation.py
+group=${1:?Usage: bash level02.sh wide|wide_v1|wide_limit_v4|wide_feedback_limit_v4|wide_rotfb_limit_v4|wide_j5fb_limit_v4|wide_limit_v3_xdown|wide_local_v4|aligned_t|nearest|no_pose|no_rot|no_pos|current|no_lock|no_margin|gfm_t|gfm|dqnet|eval|angles. Append _v2, _v3, _v3_tcp, _v3_xdown or _v4 to select a bank. Use _limit_v4 for V4 ablations with the arm penalty.}
+shift
+declare -A feedback_modes=(
+    [wide_feedback_limit_v4]=both [wide_rotfb_limit_v4]=rotation [wide_j5fb_limit_v4]=j5
+)
+feedback=${feedback_modes[$group]:-}
+recipe=$group
+if [[ -n $feedback ]]; then
+    recipe=wide_limit_v4
+    OBJECTS=${OBJECTS:-shapes}
+fi
 case "${OBJECTS:-shapes26}" in
     shapes26) export OBJECTS=shapes26; count=26; bank_v2=inputs_v2.npz ;;
     shapes|shapes45) export OBJECTS=shapes; count=45; bank_v2=inputs_v2_45.npz ;;
@@ -12,8 +24,6 @@ export SEED=${SEED:-44} TIMESTEPS=120000 NUM_ENVS=${NUM_ENVS:-8192}
 base=DQ_teacher/d1-piper-pick-shapes$count
 suffix=level02_shapes${count}_s$SEED
 export EXPERIMENT_DIR=$base-ekf
-group=${1:?Usage: bash level02.sh wide|wide_v1|wide_limit_v4|wide_limit_v3_xdown|wide_local_v4|aligned_t|nearest|no_pose|no_rot|no_pos|current|no_lock|no_margin|gfm_t|gfm|dqnet|eval|angles. Append _v2, _v3, _v3_tcp, _v3_xdown or _v4 to select a bank. Use _limit_v4 for V4 ablations with the arm penalty.}
-shift
 versions=(v2 v3 v3_tcp v3_xdown v4)
 ablations=(aligned_t nearest no_pose no_rot no_pos current no_lock)
 for key in "${ablations[@]}"; do ablations+=("${versions[@]/#/${key}_}" "${key}_limit_v4"); done
@@ -26,6 +36,7 @@ declare -A names=(
     [t]=esra_current_time [itg]=esra_itg_pos
     [gfm_t]=gfm_current_time [gfm]=gfm_ekf [dqnet]=dqnet [no_margin]=hybrid_wide_no_margin
 )
+for key in "${!feedback_modes[@]}"; do names[$key]=hybrid_${key}_current_time; done
 for version in "${versions[@]}"; do
     names[wide_$version]=hybrid_wide_${version}_current_time
     names[gfm_t_$version]=gfm_${version}_current_time
@@ -58,7 +69,7 @@ for path in Path(sys.argv[1]).glob("eval/level02_agent_30000_seed2026_*/episodes
 sys.exit(1)
 PY
     }
-    eval_keys=(wide wide_v1 "${versions[@]/#/wide_}" wide_limit_v4 no_margin_limit_v4 wide_limit_v3_xdown wide_local_v4 t itg "${ablations[@]}")
+    eval_keys=(wide wide_v1 "${versions[@]/#/wide_}" wide_limit_v4 "${!feedback_modes[@]}" no_margin_limit_v4 wide_limit_v3_xdown wide_local_v4 t itg "${ablations[@]}")
     for key in gfm_t gfm dqnet no_margin; do eval_keys+=("$key" "${versions[@]/#/${key}_}"); done
     for key in "${eval_keys[@]}"; do
         parent=$base-ekf
@@ -90,7 +101,7 @@ launcher=train_teacher_d1_piper_ekf.sh
 args=(--motion_level Level02 --stop_after 30000)
 forecast=(--future_pose_horizons 0.30 0.60 0.90)
 reach=(--reach_model new:mlp --reach_online --reach_goal position --esra_privileged_critic)
-case "$group" in
+case "$recipe" in
     *_v4) bank=inputs_v4_45.npz ;;
     *_v3_xdown) bank=inputs_v3_45_xdown.npz ;;
     *_v3_tcp) bank=inputs_v3_45_tcp.npz ;;
@@ -98,14 +109,14 @@ case "$group" in
     *_v2) bank=$bank_v2 ;;
     *) bank= ;;
 esac
-method=$group
+method=$recipe
 if [[ -n $bank ]]; then
     args+=(--shape_bank "data/asset/d1_shapes/$bank")
-    method=${group%%_v[0-9]*}
+    method=${recipe%%_v[0-9]*}
 fi
-case "$group" in
+case "$recipe" in
     wide_limit_v4|wide_limit_v3_xdown|no_margin_limit_v4)
-        method=${group%_limit_*}
+        method=${recipe%_limit_*}
         args+=(--arm_limit_penalty 0.1 --arm_limit_start_deg 10) ;;
     wide_local_v4) method=wide; args+=(--swing_limit_deg 15) ;;
 esac
@@ -120,6 +131,9 @@ case "$method" in
     dqnet) launcher=train_teacher_d1_piper_baseline.sh; export EXPERIMENT_DIR=$base-dqnet ;;
     *) echo "Unknown training group: $group" >&2; exit 2 ;;
 esac
+if [[ -n $feedback ]]; then
+    args+=(--execution_feedback "$feedback")
+fi
 export RUN_NAME=${names[$group]}_$suffix
 if [[ -d "$EXPERIMENT_DIR/$RUN_NAME" && " $* " != *" --dry-run "* ]]; then
     echo "已存在 $EXPERIMENT_DIR/$RUN_NAME，跳过训练。" >&2

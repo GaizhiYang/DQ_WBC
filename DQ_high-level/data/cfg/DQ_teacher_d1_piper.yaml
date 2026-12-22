@@ -219,6 +219,7 @@ env:
   # on uses these values. wide uses the Level02 preset in utils/config.py.
   hybridGrasp:
     enabled: false
+    executionFeedback: "off" # pre-close inputs: off (original), rotation, j5, both
     positionLimit: 0.01       # m, local translation norm
     rotationLimitDeg: 10.0   # deg, local rotation angle
     approachLimit: 0.08      # m, maximum approach standoff

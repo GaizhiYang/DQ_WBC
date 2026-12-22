@@ -1,4 +1,4 @@
-"""CPU checks of independent D1 arm rewards, Wide swing limits and saved runs."""
+"""CPU checks of D1 arm rewards, Wide execution feedback, swing limits and saved runs."""
 import json
 import os
 from pathlib import Path
@@ -39,6 +39,60 @@ def flags(key):
 
 
 class WideLimitConfigTests(unittest.TestCase):
+    def test_execution_feedback_modes_and_yaml_override(self):
+        cfg = recipe()
+        args = config.get_params(["--hybrid_grasp", "wide"])
+        self.assertIsNone(args.execution_feedback)
+        self.assertEqual(config.apply_hybrid_grasp_config(cfg, args)["executionFeedback"], "off")
+        for mode in ("rotation", "j5", "both", "off"):
+            with self.subTest(mode=mode):
+                args = config.get_params(["--hybrid_grasp", "wide", "--execution_feedback", mode])
+                expected = dict(config.HYBRID_GRASP_WIDE, executionFeedback=mode)
+                self.assertEqual(config.apply_hybrid_grasp_config(cfg, args), expected)
+                self.assertEqual(config.apply_hybrid_grasp_config(cfg, config.get_params([])), expected)
+        cfg["env"]["hybridGrasp"]["executionFeedback"] = yaml.safe_load("off")
+        self.assertEqual(config.apply_hybrid_grasp_config(cfg, config.get_params([]))["executionFeedback"], "off")
+        cfg["env"]["hybridGrasp"]["executionFeedback"] = "bad"
+        with self.assertRaisesRegex(ValueError, "executionFeedback"):
+            config.apply_hybrid_grasp_config(cfg, config.get_params([]))
+
+    def test_execution_feedback_needs_hybrid_d1(self):
+        args = config.get_params(["--execution_feedback", "both"])
+        with self.assertRaisesRegex(ValueError, "--execution_feedback requires hybrid"):
+            config.apply_hybrid_grasp_config(recipe(), args)
+        cfg = recipe()
+        cfg["env"]["robotProfile"] = "b1z1"
+        args.hybrid_grasp = "wide"
+        with self.assertRaisesRegex(ValueError, "d1_piper_l"):
+            config.apply_hybrid_grasp_config(cfg, args)
+
+    def test_execution_feedback_restores_checkpoint_and_legacy_width(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            ckpt = ["--checkpoint", str(run / "checkpoints/agent_25000.pt")]
+            for mode in (None, "rotation", "j5", "both"):
+                saved = dict(config.HYBRID_GRASP_WIDE)
+                if mode is None:
+                    del saved["executionFeedback"]  # archived Wide without a feedback setting
+                else:
+                    saved["executionFeedback"] = mode
+                (run / "teacher_run.json").write_text(json.dumps({"config_file": "saved.yaml"}))
+                (run / "saved.yaml").write_text(yaml.safe_dump(
+                    {"env": {"compactTeacherObs": True, "hybridGrasp": saved}}))
+                for is_eval in (False, True):
+                    with self.subTest(mode=mode, is_eval=is_eval):
+                        argv = ckpt + ([] if is_eval else ["--resume", "--hybrid_grasp", "wide"])
+                        cfg = recipe()
+                        cfg["env"]["hybridGrasp"] = dict(config.HYBRID_GRASP_WIDE, executionFeedback="both")
+                        args = config.get_params(argv)
+                        config.configure_teacher_experiment(cfg, args, is_eval=is_eval)
+                        settings = config.apply_hybrid_grasp_config(cfg, args)
+                        self.assertEqual(settings["executionFeedback"], mode or "off")
+                        conflict = "off" if mode else "both"
+                        args = config.get_params(argv + ["--execution_feedback", conflict])
+                        with self.assertRaisesRegex(ValueError, "--execution_feedback conflicts"):
+                            config.configure_teacher_experiment(recipe(), args, is_eval=is_eval)
+
     def test_reward_is_optional_and_independent_of_hybrid_grasp(self):
         cfg = recipe()
         cfg["env"]["esra"]["enabled"] = False

@@ -601,6 +601,14 @@ class D1PiperPickMulti(B1Z1PickMulti):
         reward = F.cosine_similarity(forward, direction, dim=-1)
         return reward, reward
 
+    def grasp_feedback_state(self):
+        """World-frame xyzw rotations and measured J5 lower/upper proximity, in that order."""
+        j5 = self.arm_ids[4:5]
+        q = self._dof_pos.index_select(1, j5)
+        margins = torch.cat((q - self.dof_limits_lower[j5], self.dof_limits_upper[j5] - q), dim=1)
+        proximity = (1. - margins / self.arm_limit_start_rad).clamp(0., 1.)
+        return self._robot_root_states[:, 3:7], self.ee_orn, proximity
+
     def _reward_arm_limit(self):
         """Penalize measured J1-J6 proximity on every teacher step, including lift and hold."""
         q = self._dof_pos[:, self.arm_ids]

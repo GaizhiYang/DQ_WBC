@@ -32,7 +32,7 @@ import utils.wrapper as wrapper
 import time
 from legged_gym.envs.manip_loco.b1z1_config import B1Z1RoughCfg
 from modules.predictattention import PredictAttentionSelector, teacher_gfm_kwargs
-from modules.hybrid_grasp import HybridGraspMixin, PACKED_WIDTH
+from modules.hybrid_grasp import HybridGraspMixin
 from utils.tsil_checkpoint import (TemporalCheckpointMetadata, read_temporal_checkpoint,
                                    restore_temporal_arguments)
 # Re-exported: rollout scripts import get_predict_point from this entry point.
@@ -643,6 +643,7 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     cprint(f"Teacher EE-goal increment limits per step: {ee_limits}", "yellow")
     hybrid_settings = apply_hybrid_grasp_config(cfg, args)
     args.hybrid_grasp = hybrid_settings["enabled"]
+    args.execution_feedback = hybrid_settings["executionFeedback"]
     if not is_eval:
         # The run writer intentionally keeps an existing YAML and metadata.
         # Mixing two architectures under the same name would make it unloadable.
@@ -660,7 +661,7 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
                         or saved_asset.get("shapeBankSha256") != asset.get("shapeBankSha256")):
                     raise ValueError("RUN_NAME already uses a different shape bank. Use a new run name.")
                 if args.hybrid_grasp and validate_hybrid_grasp_config(saved_cfg["env"]) != hybrid_settings:
-                    raise ValueError("RUN_NAME already has different hybrid grasp limits. Use a new run name.")
+                    raise ValueError("RUN_NAME already has different hybrid grasp settings. Use a new run name.")
     if args.hybrid_grasp:
         cprint(f"Teacher hybrid grasp: {hybrid_settings}", "yellow")
     cfg['env']["near_goal_stop"] = args.near_goal_stop
@@ -720,6 +721,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     policy_cls = HybridGraspPolicy if args.hybrid_grasp else Policy
     policy_kwargs = dict(hybrid_settings=hybrid_settings, ee_limits=ee_limits,
                          tcp_x_down=env._env.tcp_x_down) if args.hybrid_grasp else {}
+    if args.execution_feedback != "off":
+        policy_kwargs["feedback_source"] = env._env.grasp_feedback_state
     models_ppo["policy"] = policy_cls(
         env.observation_space, env.action_space, device, num_features, encode_dim,
         camera_6p_tensor, grasp_cv_tensor, cube_init_tensor, use_tanh=args.use_tanh,
@@ -784,13 +787,13 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         # cfg_ppo["experiment"]["wandb_kwargs"]["resume"] = True
         
     agent_class, agent_kwargs = PPO, {}
-    # Only the training memory stores [mode, choice, raw sample]. Both models,
+    # Only the training memory stores [mode, choice, raw sample, optional feedback]. Both models,
     # the environment and the evaluation agent keep the original 9-D interface.
     memory_action_space = env.action_space
     if args.hybrid_grasp and not is_eval:
         from utils.hybrid_ppo import HybridPPO
         agent_class, agent_kwargs = HybridPPO, {"esra_env": env._env}
-        memory_action_space = PACKED_WIDTH
+        memory_action_space = models_ppo["policy"].packed_width
     elif cfg["env"]["tsil"]["enabled"]:
         from utils.tsil_ppo import TSILPPO
         agent_class, agent_kwargs = TSILPPO, {"tsil_env": env._env}

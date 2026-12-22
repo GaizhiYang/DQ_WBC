@@ -29,7 +29,7 @@ class HybridPPO(ESRAPPO):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if (self.esra_supervision or self._entropy_loss_scale or self._random_timesteps
-                or self.action_space != PACKED_WIDTH or not isinstance(self._state_preprocessor, RolloutScaler)):
+                or self.action_space != self.policy.packed_width or not isinstance(self._state_preprocessor, RolloutScaler)):
             raise ValueError("Hybrid PPO requires packed memory, RolloutScaler, no ESRA auxiliary "
                              "supervision, no entropy bonus and no random warmup")
         self._pending = None
@@ -110,9 +110,9 @@ class HybridPPO(ESRAPPO):
 
     @torch.no_grad()
     def _track_grasps(self):
-        rows = self.memory.get_tensor_by_name("actions").reshape(-1, PACKED_WIDTH)
-        mode, choice, sample = rows[:, 0].long(), rows[:, 1].long(), rows[:, 2:]
         policy = self.policy
+        rows = self.memory.get_tensor_by_name("actions").reshape(-1, policy.packed_width)
+        mode, choice, sample = rows[:, 0].long(), rows[:, 1].long(), rows[:, 2:PACKED_WIDTH]
         settings = policy.hybrid_settings
         pre = mode != policy.post_mode
         count = pre.sum().clamp_min(1)
@@ -130,6 +130,16 @@ class HybridPPO(ESRAPPO):
             "pre close std": policy.pre_log_std.clamp(-20., 0.).exp().mean(),
             "correction std": policy.pre_log_std[:6].clamp(-20., 0.).exp().mean(),
         }
+        if policy.packed_width > PACKED_WIDTH:
+            feedback = rows[:, PACKED_WIDTH:]
+            # The last columns are observations, never additional Gaussian actions.
+            effect = torch.nn.functional.linear(feedback, policy.correction.weight[:6, -feedback.size(1):])
+            metrics.update({
+                "feedback rotation error deg": pre_mean(feedback[:, :3].norm(dim=1).rad2deg()),
+                "feedback J5 lower": pre_mean(feedback[:, 3]),
+                "feedback J5 upper": pre_mean(feedback[:, 4]),
+                "feedback pose mean shift": pre_mean(effect.norm(dim=1)),
+            })
         if settings.get("swingLimitDeg"):
             # Report the rotation actually decoded, not the wider pre-projection sample.
             delta = bounded_vector(sample[:, 3:6], math.radians(settings["rotationLimitDeg"]))

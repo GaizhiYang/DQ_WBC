@@ -137,6 +137,107 @@ class GeometryTests(unittest.TestCase):
         self.assertFalse(agent._geometry_stats.any())
 
 
+class ExecutionFeedbackTests(unittest.TestCase):
+    def setUp(self):
+        torch.manual_seed(441)
+        self.x = states(3)
+        frame = self.x[:, -287:]
+        frame[:, :6] = frame[:, 79:97] = frame[:, 188:278] = 0.
+        frame[:, 6:9] = torch.tensor([.6, 0., 0.])
+        frame[:, 61:67] = matrix_to_6d(torch.eye(3)[None])
+        self.base = torch.tensor([[0., 0., 0., 1.]]).repeat(3, 1)
+        self.tcp = self.base.clone()
+        self.j5 = torch.tensor([[.2, 0.], [0., .3], [0., 0.]])
+
+    def policy(self, mode):
+        pi, _ = models(hybrid=dict(config.HYBRID_GRASP_WIDE, executionFeedback=mode), tcp_x_down=True)
+        pi.feedback_source = lambda: (self.base, self.tcp, self.j5)
+        pi.deterministic = True
+        return pi
+
+    @torch.no_grad()
+    def test_same_initial_controls_no_new_random_draws_and_legacy_shape(self):
+        torch.manual_seed(89)
+        legacy, _ = models(hybrid={k: v for k, v in config.HYBRID_GRASP_WIDE.items()
+                                    if k != "executionFeedback"}, tcp_x_down=True)
+        rng = torch.random.get_rng_state()
+        legacy.deterministic = True
+        torch.manual_seed(89)
+        pi = self.policy("both")
+        self.assertTrue(torch.equal(rng, torch.random.get_rng_state()))
+        self.policy("off").load_state_dict(legacy.state_dict(), strict=True)
+        self.assertEqual((legacy.packed_width, pi.packed_width), (12, 17))
+        torch.testing.assert_close(pi.correction.weight[:, :128], legacy.correction.weight)
+        self.assertEqual(pi.correction.weight[:, 128:].count_nonzero(), 0)
+        for _ in range(2):
+            a, p, out = legacy.act({"states": self.x})
+            b, q, other = pi.act({"states": self.x})
+            torch.testing.assert_close(a, b)
+            torch.testing.assert_close(p, q)
+            torch.testing.assert_close(out["packed"], other["packed"][:, :12])
+
+    @torch.no_grad()
+    def test_full_target_in_current_arm_frame_and_resets(self):
+        pi = self.policy("both")
+        pi.correction.weight.zero_()
+        pi.correction.bias.zero_()
+        pi.correction.bias[5] = math.atanh(.5)  # Local +30 deg, larger than the per-step limit.
+        self.base[:, 2:] = torch.tensor([math.sin(math.pi / 12), math.cos(math.pi / 12)])
+        first = pi.act({"states": self.x})[2]
+        self.assertEqual(first["feedback"][:, :3].count_nonzero(), 0)
+        torch.testing.assert_close(first["feedback"][:, 3:], self.j5)
+        # Previous world target +60 deg about Z. TCP has reached +15 deg.
+        # After the base rolls +90 deg, the remaining +45 deg is along local Y.
+        self.tcp[:, 2:] = torch.tensor([math.sin(math.pi / 24), math.cos(math.pi / 24)])
+        self.base[:] = torch.tensor([2**-.5, 0., 0., 2**-.5])
+        pi.clear(torch.tensor([True, False, False]))
+        second = pi.act({"states": self.x})[2]["feedback"]
+        torch.testing.assert_close(second[:, :3], torch.tensor([[0., 0., 0.], [0., math.pi/4, 0.],
+                                                               [0., math.pi/4, 0.]]))
+        torch.testing.assert_close(second[:, 3:], self.j5)
+        # Close near the object, then reopen using the POST head.
+        self.x[:, -287 + 6:-287 + 9] = 0.
+        pi.correction.bias[7] = -1.
+        pi.net[-1].weight.zero_()
+        pi.net[-1].bias[6] = 1.
+        pi.act({"states": self.x})
+        self.assertTrue((pi.mode == pi.post_mode).all())
+        post = pi.act({"states": self.x})[2]["feedback"]
+        self.assertEqual(post.count_nonzero(), 0)
+        self.assertTrue((pi.mode == 0).all())
+        reopened = pi.act({"states": self.x})[2]["feedback"]
+        self.assertEqual(reopened[:, :3].count_nonzero(), 0)
+        torch.testing.assert_close(reopened[:, 3:], self.j5)
+        pi.clear()
+        self.assertIsNone(pi._target_world)
+        self.assertIsNone(pi._target_valid)
+
+    @torch.no_grad()
+    def test_masks_and_shuffled_replay_need_no_live_measurements(self):
+        for mode in ("rotation", "j5", "both"):
+            with self.subTest(mode=mode):
+                pi = self.policy(mode)
+                pi.correction.weight[:, 128:].normal_(std=.1)
+                pi.correction.bias[3] = .5
+                pi.act({"states": self.x})
+                pi.deterministic = False
+                a, lp, out = pi.act({"states": self.x})
+                f = out["feedback"]
+                self.assertEqual(bool(f[:, :3].any()), mode != "j5")
+                torch.testing.assert_close(f[:, 3:], self.j5 if mode != "rotation" else torch.zeros_like(self.j5))
+                pi.clear()
+                pi.feedback_source = None
+                order = torch.tensor([2, 0, 1])
+                saved = out["packed"][order]
+                b, lp2, replay = pi.act({"states": self.x[order], "taken_actions": saved})
+                torch.testing.assert_close(b, a[order])
+                torch.testing.assert_close(lp2, lp[order])
+                torch.testing.assert_close(replay["mean"], out["mean"][order])
+                self.assertIsNone(pi._target_world)
+                with self.assertRaisesRegex(ValueError, "17 columns"):
+                    pi.act({"states": self.x, "taken_actions": saved[:, :12]})
+
+
 class PolicyTests(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(441)
@@ -282,7 +383,18 @@ class PolicyTests(unittest.TestCase):
             self.assertGreater(actual[key].abs().max(), 0)
 
     def test_real_ppo_buffer_and_update(self):
-        pi = self.pi
+        self.assertEqual(self.pi.packed_width, PACKED_WIDTH)
+        self.check_ppo_update(self.pi, self.value)
+
+    def test_feedback_ppo_buffer_and_update(self):
+        pi, value = models(hybrid=dict(config.HYBRID_GRASP_WIDE, executionFeedback="both"))
+        pi.mode = self.pi.mode.clone()
+        q = torch.tensor([[0., 0., 0., 1.]]).repeat(8, 1)
+        pi.feedback_source = lambda: (q, q, torch.rand(8, 2))
+        self.check_ppo_update(pi, value)
+        self.assertTrue((pi.correction.weight[:6, -5:].abs().amax(dim=0) > 0).all())
+
+    def check_ppo_update(self, pi, value):
         pi.esra_selector.checkpoint_tokens = True
         cfg = dict(rollouts=4, learning_epochs=2, mini_batches=2, learning_rate=1e-3, grad_norm_clip=1.,
                    clip_predicted_values=True, value_clip=.2, entropy_loss_scale=0.,
@@ -291,8 +403,8 @@ class PolicyTests(unittest.TestCase):
                    value_preprocessor=RunningStandardScaler, value_preprocessor_kwargs=dict(size=1, device="cpu"),
                    experiment=dict(write_interval=0, checkpoint_interval=0))
         env = SimpleNamespace(cfg={"env": {"esra": dict(config.ESRA_DEFAULTS, enabled=True)}})
-        agent = HybridPPO(models={"policy": pi, "value": self.value}, memory=RandomMemory(4, 8, device="cpu"),
-                          observation_space=2172, action_space=PACKED_WIDTH, device="cpu", cfg=cfg, esra_env=env)
+        agent = HybridPPO(models={"policy": pi, "value": value}, memory=RandomMemory(4, 8, device="cpu"),
+                          observation_space=2172, action_space=pi.packed_width, device="cpu", cfg=cfg, esra_env=env)
         agent.init()
         scale = agent._state_preprocessor
         for step in range(4):
@@ -310,7 +422,7 @@ class PolicyTests(unittest.TestCase):
         with torch.no_grad():
             x = scale(getter("states").reshape(-1, 2172)[order], train=True)
             self.assertEqual(float(scale.current_count), 1.)
-            saved = getter("actions").reshape(-1, 12)[order]
+            saved = getter("actions").reshape(-1, pi.packed_width)[order]
             _, lp, _ = pi.act({"states": x, "taken_actions": saved})
             torch.testing.assert_close(lp, getter("log_prob").reshape(-1, 1)[order])
         heads = [pi.esra_selector.score_out.weight, pi.correction.weight, pi.net[-1].weight]
@@ -322,6 +434,8 @@ class PolicyTests(unittest.TestCase):
         for param in pi.parameters():
             self.assertTrue(torch.isfinite(param).all())
         self.assertIn("Hybrid grasp / locked fraction", agent.tracking_data)
+        self.assertEqual("Hybrid grasp / feedback pose mean shift" in agent.tracking_data,
+                         pi.execution_feedback != "off")
         # A singleton vectorized environment must not produce NaN variance.
         scale.observe_rollout(torch.zeros(4, 1, 2172))
         self.assertTrue(torch.isfinite(scale.running_variance).all())
