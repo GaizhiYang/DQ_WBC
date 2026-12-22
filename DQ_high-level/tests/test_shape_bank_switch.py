@@ -141,16 +141,17 @@ class ShapeBankSwitchTests(unittest.TestCase):
                     cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
                     self.assertEqual(len(cfg["env"]["asset"]["asset_multi"]), 45 if objects == "shapes" else 26)
 
-    def test_wheel_groups_require_explicit_penalty(self):
+    def test_wheel_groups_enable_reduced_penalty(self):
         for key, original in WHEEL.items():
             with self.subTest(key=key):
                 base = level02_flags(original)
                 args = level02_flags(key)
                 self.assertIsNone(base.wheel_table_penalty)
-                self.assertEqual(vars(args), dict(vars(base), wandb_name=base.wandb_name.replace(original, key)))
+                self.assertEqual(vars(args), dict(vars(base), wheel_table_penalty=.02,
+                                                 wandb_name=base.wandb_name.replace(original, key)))
                 self.assertEqual(vars(args), vars(level02_flags(key, "shapes")))
                 cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
-                self.assertNotIn("wheel_table", cfg["reward"]["scales"])
+                self.assertEqual(cfg["reward"]["scales"]["wheel_table"], -.02)
                 self.assertEqual(cfg["reward"]["scales"]["arm_limit"], -.1)
                 changed = level02_flags(key, "shapes", "--wheel_table_penalty", ".35")
                 cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / changed.cfg_file), changed)

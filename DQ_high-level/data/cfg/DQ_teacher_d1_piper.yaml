@@ -105,8 +105,8 @@ env:
   cameraVisibilityReset: false
   liftedSuccessThreshold: 0.2
   liftedInitThreshold: 0.05
-  # Piper anchor is 0.2 m ahead of base; keep the D1 front chassis clear of the table.
-  baseObjectDisThreshold: 0.35
+  # Horizontal arm-mount to object distance (m) at peak base_approaching reward.
+  baseObjectDisThreshold: 0.55
   holdSteps: 10
   lastCommands: false
   # High-level only: omit wheel angles, finger coordinates and pitch. Store

@@ -56,7 +56,7 @@ Loss weights: --esra_aux_weight, --esra_sel_weight, --esra_tau_weight,
 If the PPO update runs out of GPU memory, add --esra_checkpoint_tokens.
 
 Level02 wheel contact (off by default).
-  --wheel_table_penalty 0.2   deduct 0.2 once per control step with wheel-to-side-table contact
+  --wheel_table_penalty 0.02  deduct 0.02 once per control step with wheel-to-side-table contact
 
 Hybrid grasp (off by default, env.hybridGrasp in the D1 YAML).
   --hybrid_grasp wide  6 cm / 60 deg, lock at 30 cm
