@@ -136,9 +136,7 @@ esac
 if [[ $group == wide_single_* ]]; then
     args+=(--hybrid_action_head single)
 fi
-if [[ $group == *_wheel_limit_v4 ]]; then
-    args+=(--wheel_table_penalty 0.2)
-fi
+# Keep legacy *_wheel_limit_v4 run names. Wheel penalties require an explicit flag.
 if [[ -n $feedback ]]; then
     args+=(--execution_feedback "$feedback")
 fi
