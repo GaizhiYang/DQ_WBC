@@ -135,6 +135,14 @@ class GeometryTests(unittest.TestCase):
             self.assertEqual(metrics["Grasp geometry/" + label], value)
         self.assertNotIn("Grasp geometry/top at close/a", metrics)
         self.assertFalse(agent._geometry_stats.any())
+        # The same phases in single-head mode retain the actual grasp ID.
+        dual_metrics = metrics.copy()
+        metrics.clear()
+        policy.mode = torch.tensor([1, -1, -7])
+        info["mode"] = torch.tensor([0, 1, -7])
+        HybridPPO._observe_geometry(agent, info)
+        HybridPPO._track_geometry(agent)
+        self.assertEqual(metrics, dual_metrics)
 
 
 class ExecutionFeedbackTests(unittest.TestCase):
@@ -236,6 +244,105 @@ class ExecutionFeedbackTests(unittest.TestCase):
                 self.assertIsNone(pi._target_world)
                 with self.assertRaisesRegex(ValueError, "17 columns"):
                     pi.act({"states": self.x, "taken_actions": saved[:, :12]})
+
+
+class SingleHeadTests(unittest.TestCase):
+    @torch.no_grad()
+    def test_same_initial_policy_but_no_lift_parameters(self):
+        torch.manual_seed(44)
+        dual, old_value = models(hybrid=config.HYBRID_GRASP_WIDE)
+        torch.manual_seed(44)
+        single, value = models(hybrid=dict(config.HYBRID_GRASP_WIDE, actionHead="single"))
+        torch.testing.assert_close(value.state_dict(), old_value.state_dict())
+        self.assertEqual(set(dual.state_dict()) - set(single.state_dict()),
+                         {"net.6.weight", "net.6.bias", "log_std_parameter"})
+        with self.assertRaises(RuntimeError):
+            single.load_state_dict(dual.state_dict(), strict=True)
+        single.deterministic = dual.deterministic = True
+        x = single._esra_scaler(states())
+        a, lp, _ = single.act({"states": x})
+        original, lp0, _ = dual.act({"states": x})
+        torch.testing.assert_close(a, original)
+        torch.testing.assert_close(lp, lp0)
+
+    @torch.no_grad()
+    def test_close_keeps_candidate_standoff_and_feedback_until_reopen(self):
+        pi, _ = models(hybrid=dict(config.HYBRID_GRASP_WIDE, actionHead="single",
+                                   executionFeedback="both"), tcp_x_down=True)
+        pi.deterministic = True
+        pi.mode = torch.tensor([7, 30, 0])
+        x = states(3)
+        f = x[:, -287:]
+        f[:, :9] = f[:, 79:97] = f[:, 98:278] = 0.
+        f[:, 61:67] = matrix_to_6d(torch.eye(3)[None])
+        q = torch.tensor([[0., 0., 0., 1.]]).repeat(3, 1)
+        j5 = torch.tensor([[0., .5]]).repeat(3, 1)
+        pi.feedback_source = lambda: (q, q, j5)
+        pi.correction.weight.zero_()
+        pi.correction.bias.zero_()
+        pi.correction.bias[5] = math.atanh(.5)
+        pi.correction.bias[7] = -1.
+        inputs = {"states": pi._esra_scaler(x)}
+        _, _, first = pi.act(inputs)
+        locked = -(first["choice"] % 30 + 1)
+        torch.testing.assert_close(pi.mode, locked)
+        self.assertEqual(locked[:2].tolist(), [-7, -30])
+        _, _, out = pi.act(inputs)
+        torch.testing.assert_close(out["choice"] % 30, -locked - 1)
+        # Current and future choices still use the actual grasp, with forecast validity.
+        self.assertEqual(out["probabilities"][0].nonzero().flatten().tolist(), [6, 36, 66, 96])
+        self.assertEqual(out["probabilities"][1, 29], 1.)
+        torch.testing.assert_close(out["feedback"][:, 2], torch.full((3,), math.pi/6))
+        torch.testing.assert_close(out["feedback"][:, 3:], j5)
+        torch.testing.assert_close(out["waypoint"][:, 2], torch.full((3,), -.04))
+        pi.clear(torch.tensor([False, True, False]))
+        self.assertEqual(pi.mode[:2].tolist(), [-7, 0])
+        pi.correction.bias[7] = 1.
+        _, _, reopen = pi.act(inputs)
+        self.assertEqual(reopen["feedback"][1, :3].count_nonzero(), 0)
+        self.assertEqual(pi.mode[[0, 2]].tolist(), [0, 0])
+        _, _, free = pi.act(inputs)
+        self.assertEqual(free["feedback"][[0, 2], :3].count_nonzero(), 0)
+        self.assertEqual(free["probabilities"][0].count_nonzero(), 120)
+
+    @torch.no_grad()
+    def test_locked_grasp_follows_moving_object_without_freezing_at_closure(self):
+        pi, _ = models(hybrid=dict(config.HYBRID_GRASP_WIDE, actionHead="single"), tcp_x_down=True)
+        pi.deterministic = True
+        pi.correction.weight.zero_()
+        pi.correction.bias.zero_()
+        pi.correction.bias[2] = math.atanh(.5)  # +3 cm relative to the moving candidate
+        pi.correction.bias[6] = -10.
+        pi.correction.bias[7] = -1.
+        x = torch.zeros(1, 2172)
+        f = x[:, -287:]
+        f[:, 9:15] = f[:, 61:67] = matrix_to_6d(torch.eye(3)[None])
+        for z in (0., .08, .21):
+            f[:, 2] = f[:, 8] = f[:, 60] = z
+            f[:, 100:188:3] = z
+            u, _, out = pi.act({"states": pi._esra_scaler(x)})
+            self.assertAlmostEqual(out["center"][0, 2].item(), z + .03, places=5)
+            self.assertAlmostEqual(u[0, 2].item(), 1., places=5)
+            self.assertLess(pi.mode.item(), 0)
+
+    def test_closed_rows_use_all_ten_gaussian_slots_when_replayed(self):
+        pi, _ = models(checkpoint=True, hybrid=dict(config.HYBRID_GRASP_WIDE, actionHead="single"))
+        pi.mode = -torch.arange(1, 9)
+        x = pi._esra_scaler(states())
+        with torch.no_grad():
+            a, lp, out = pi.act({"states": x})
+        order = torch.randperm(8)
+        saved = out["packed"][order]
+        pi.clear()
+        replay, logp, info = pi.act({"states": x[order], "taken_actions": saved})
+        torch.testing.assert_close(replay, a[order])
+        torch.testing.assert_close(logp, lp[order])
+        self.assertIsNone(pi.mode)
+        expected = torch.distributions.Normal(info["mean"], pi.pre_log_std.exp())
+        torch.testing.assert_close(info["log_c"], expected.log_prob(saved[:, 2:]).sum(1))
+        (-logp.mean()).backward()
+        self.assertTrue((pi.correction.weight.grad.abs().sum(1) > 0).all())
+        self.assertTrue((pi.pre_log_std.grad.abs() > 0).all())
 
 
 class PolicyTests(unittest.TestCase):
@@ -394,6 +501,14 @@ class PolicyTests(unittest.TestCase):
         self.check_ppo_update(pi, value)
         self.assertTrue((pi.correction.weight[:6, -5:].abs().amax(dim=0) > 0).all())
 
+    def test_single_head_ppo_buffer_and_update(self):
+        pi, value = models(hybrid=dict(config.HYBRID_GRASP_WIDE, actionHead="single",
+                                       executionFeedback="both"))
+        pi.mode = torch.tensor([0, 0, 7, 7, -7, -30, 3, 9])
+        q = torch.tensor([[0., 0., 0., 1.]]).repeat(8, 1)
+        pi.feedback_source = lambda: (q, q, torch.rand(8, 2))
+        self.check_ppo_update(pi, value)
+
     def check_ppo_update(self, pi, value):
         pi.esra_selector.checkpoint_tokens = True
         cfg = dict(rollouts=4, learning_epochs=2, mini_batches=2, learning_rate=1e-3, grad_norm_clip=1.,
@@ -425,7 +540,8 @@ class PolicyTests(unittest.TestCase):
             saved = getter("actions").reshape(-1, pi.packed_width)[order]
             _, lp, _ = pi.act({"states": x, "taken_actions": saved})
             torch.testing.assert_close(lp, getter("log_prob").reshape(-1, 1)[order])
-        heads = [pi.esra_selector.score_out.weight, pi.correction.weight, pi.net[-1].weight]
+        heads = [pi.esra_selector.score_out.weight, pi.correction.weight,
+                 pi.pre_log_std if pi.single_head else pi.net[-1].weight]
         before = [p.detach().clone() for p in heads]
         agent.post_interaction(3, 4)
         for p, old in zip(heads, before):
@@ -434,6 +550,7 @@ class PolicyTests(unittest.TestCase):
         for param in pi.parameters():
             self.assertTrue(torch.isfinite(param).all())
         self.assertIn("Hybrid grasp / locked fraction", agent.tracking_data)
+        self.assertEqual("Hybrid grasp / post close translation mm" in agent.tracking_data, pi.single_head)
         self.assertEqual("Hybrid grasp / feedback pose mean shift" in agent.tracking_data,
                          pi.execution_feedback != "off")
         # A singleton vectorized environment must not produce NaN variance.

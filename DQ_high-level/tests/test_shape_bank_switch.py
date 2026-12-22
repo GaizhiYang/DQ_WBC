@@ -26,10 +26,14 @@ V3_XDOWN = "data/asset/d1_shapes/inputs_v3_45_xdown.npz"
 V4 = "data/asset/d1_shapes/inputs_v4_45.npz"
 FEEDBACK = {"wide_feedback_limit_v4": "both", "wide_rotfb_limit_v4": "rotation",
             "wide_j5fb_limit_v4": "j5"}
+SINGLE = {"wide_single_feedback_limit_v4": "wide_feedback_limit_v4",
+          "wide_single_limit_v4": "wide_limit_v4"}
+WHEEL = {"wide_single_feedback_wheel_limit_v4": "wide_single_feedback_limit_v4",
+         "wide_single_wheel_limit_v4": "wide_single_limit_v4"}
 
 
-def level02_flags(key, objects=""):
-    text = subprocess.check_output(["bash", str(ROOT / "level02.sh"), key, "--dry-run"],
+def level02_flags(key, objects="", *extra):
+    text = subprocess.check_output(["bash", str(ROOT / "level02.sh"), key, "--dry-run", *extra],
                                    cwd="/tmp", env=dict(os.environ, OBJECTS=objects, SEED="44"), text=True)
     line = next(line for line in text.splitlines() if "train_multistate_DQ_teacher.py" in line)
     return config.get_params(shlex.split(line.split("train_multistate_DQ_teacher.py", 1)[1]))
@@ -124,6 +128,33 @@ class ShapeBankSwitchTests(unittest.TestCase):
                 cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
                 self.assertEqual(len(cfg["env"]["asset"]["asset_multi"]), 45)
 
+    def test_v4_single_head_only_changes_architecture_and_run_name(self):
+        for key, original in SINGLE.items():
+            for objects in ("shapes", "shapes26"):
+                with self.subTest(key=key, objects=objects):
+                    base = level02_flags(original, objects)
+                    args = level02_flags(key, objects)
+                    self.assertEqual(vars(args), dict(vars(base), hybrid_action_head="single",
+                                                     wandb_name=base.wandb_name.replace(original, key)))
+                    if objects == "shapes":
+                        self.assertEqual(vars(level02_flags(key)), vars(args))
+                    cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
+                    self.assertEqual(len(cfg["env"]["asset"]["asset_multi"]), 45 if objects == "shapes" else 26)
+
+    def test_wheel_groups_only_change_reward_and_run_name(self):
+        for key, original in WHEEL.items():
+            with self.subTest(key=key):
+                base = level02_flags(original)
+                args = level02_flags(key)
+                self.assertIsNone(base.wheel_table_penalty)
+                self.assertEqual(vars(args), dict(vars(base), wheel_table_penalty=.2,
+                                                 wandb_name=base.wandb_name.replace(original, key)))
+                self.assertEqual(vars(args), vars(level02_flags(key, "shapes")))
+                cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
+                self.assertEqual(cfg["reward"]["scales"]["wheel_table"], -.2)
+                changed = level02_flags(key, "shapes", "--wheel_table_penalty", ".35")
+                self.assertEqual(changed.wheel_table_penalty, .35)
+
     def test_v4_limit_ablations_keep_the_penalty_and_load_the_same_variant(self):
         env = dict(os.environ, OBJECTS="shapes", SEED="44")
         methods = ("nearest", "no_pose", "no_pos", "no_rot", "current", "no_lock", "aligned_t", "no_margin")
@@ -215,7 +246,7 @@ class ShapeBankSwitchTests(unittest.TestCase):
             runs = []
             groups = [key + suffix for key in ("wide", "aligned_t", "no_rot", "dqnet")
                       for suffix in ("_v3", "_v3_tcp", "_v3_xdown", "_v4")]
-            for key in [*groups, "wide_limit_v4", *FEEDBACK]:
+            for key in [*groups, "wide_limit_v4", *FEEDBACK, *SINGLE, *WHEEL]:
                 args = level02_flags(key, "shapes")
                 run = Path(args.experiment_dir) / args.wandb_name
                 (high / run / "checkpoints").mkdir(parents=True)

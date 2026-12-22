@@ -155,3 +155,36 @@ def conveyor_chassis_contact(
     # over walls before testing force, then over the separate chassis boxes.
     nearest = gaps.amax(1).amin(1).view(n, boxes)
     return _touching(nearest, forces, pair_rest_offset).any(1)
+
+
+@torch.jit.script
+def conveyor_wheel_contact(
+    positions: torch.Tensor, orientations: torch.Tensor, cylinders: torch.Tensor,
+    wall_centers: torch.Tensor, wall_half_extents: torch.Tensor,
+    wheel_forces: torch.Tensor, wall_forces: torch.Tensor,
+) -> torch.Tensor:
+    """Infer wheel/side-table contact from geometry and opposing net reactions.
+
+    Gym reports body resultants, including ground support and traction. Check
+    each wheel against both fixed tables, along the nearest separating face.
+    """
+    n, wheels = positions.size(0), positions.size(1)
+    # quaternion_box_axes stores the world directions of the local axes as rows.
+    axes = quaternion_box_axes(orientations.reshape(-1, 4)).view(n, wheels, 3, 3)
+    local = cylinders[:, :6].reshape(wheels, 2, 3)
+    world = torch.matmul(local, axes)
+    centers = positions + world[:, :, 0]
+    axis = world[:, :, 1].abs()
+    extent = cylinders[:, 6:7] * (1. - axis.square()).clamp_min(0.).sqrt() + cylinders[:, 7:8] * axis
+    # [environment, wheel, table, world axis]. A tangential miss at a
+    # table end must not be counted just because the X coordinates line up.
+    delta = centers[:, :, None, :] - wall_centers[:, None, :, :]
+    gaps = delta.abs() - wall_half_extents - extent[:, :, None, :]
+    gap, face = gaps.max(dim=-1, keepdim=True)
+    sign = delta.gather(-1, face).sign()
+    wheel = wheel_forces[:, :, None, :].expand_as(delta).gather(-1, face)
+    wall = wall_forces[:, None, :, :].expand_as(delta).gather(-1, face)
+    # 3 mm allows for the tessellated wheel and solver separation. Multiple
+    # wheels can push on one table, so their individual forces need not match.
+    pairs = (gap <= .003) & (wheel * sign > 1.) & (wall * sign < -1.)
+    return pairs.reshape(n, -1).any(1)

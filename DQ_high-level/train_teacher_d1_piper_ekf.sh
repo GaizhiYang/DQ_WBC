@@ -55,10 +55,15 @@ Loss weights: --esra_aux_weight, --esra_sel_weight, --esra_tau_weight,
 --esra_pos_weight, --esra_cons_weight (0 removes a term); --esra_gate_mae.
 If the PPO update runs out of GPU memory, add --esra_checkpoint_tokens.
 
+Level02 wheel contact (off by default).
+  --wheel_table_penalty 0.2   deduct 0.2 once per control step with wheel-to-side-table contact
+
 Hybrid grasp (off by default, env.hybridGrasp in the D1 YAML).
-  --hybrid_grasp wide  6 cm / 60 deg, lock at 30 cm, transition to lift within 20 cm
+  --hybrid_grasp wide  6 cm / 60 deg, lock at 30 cm
   --hybrid_grasp on    sample a grasp and horizon, then adjust the selected pose
   --hybrid_grasp off   keep the original actor and PPO
+  --hybrid_action_head dual    switch to a separate control head on closing within 20 cm (Wide default)
+  --hybrid_action_head single  keep one action head throughout the episode
 Use with --esra, without --esra_supervision or --esra_privileged_actor.
 Example for the Level02 shape bank with the current-time reward:
   OBJECTS=shapes26 SEED=44 RUN_NAME=hybrid_wide_current_time_level02_shapes26_s44 \

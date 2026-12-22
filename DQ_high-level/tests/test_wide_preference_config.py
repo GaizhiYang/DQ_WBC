@@ -39,6 +39,48 @@ def flags(key):
 
 
 class WideLimitConfigTests(unittest.TestCase):
+    def test_action_head_defaults_yaml_and_cli(self):
+        cfg = recipe()
+        args = config.get_params(["--hybrid_grasp", "wide"])
+        self.assertIsNone(args.hybrid_action_head)
+        self.assertEqual(config.apply_hybrid_grasp_config(cfg, args)["actionHead"], "dual")
+        cfg["env"]["hybridGrasp"]["actionHead"] = "single"
+        self.assertEqual(config.apply_hybrid_grasp_config(cfg, args)["actionHead"], "single")
+        dual = config.get_params(["--hybrid_action_head", "dual"])
+        self.assertEqual(config.apply_hybrid_grasp_config(cfg, dual)["actionHead"], "dual")
+        cfg["env"]["hybridGrasp"]["actionHead"] = "bad"
+        with self.assertRaisesRegex(ValueError, "actionHead"):
+            config.apply_hybrid_grasp_config(cfg, args)
+        with self.assertRaisesRegex(ValueError, "--hybrid_action_head single requires hybrid"):
+            config.apply_hybrid_grasp_config(recipe(), config.get_params(["--hybrid_action_head", "single"]))
+
+    def test_action_head_restored_from_checkpoint_or_defaults_to_dual(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            ckpt = ["--checkpoint", str(run / "checkpoints/agent_25000.pt")]
+            for head in (None, "dual", "single"):
+                saved = dict(config.HYBRID_GRASP_WIDE, executionFeedback="both")
+                if head is None:
+                    del saved["actionHead"]
+                else:
+                    saved["actionHead"] = head
+                (run / "teacher_run.json").write_text(json.dumps({"config_file": "saved.yaml"}))
+                (run / "saved.yaml").write_text(yaml.safe_dump(
+                    {"env": {"compactTeacherObs": True, "hybridGrasp": saved}}))
+                for is_eval in (False, True):
+                    with self.subTest(head=head, is_eval=is_eval):
+                        argv = ckpt + ([] if is_eval else ["--resume", "--hybrid_grasp", "wide"])
+                        cfg = recipe()
+                        conflict = "dual" if head == "single" else "single"
+                        cfg["env"]["hybridGrasp"] = dict(config.HYBRID_GRASP_WIDE, actionHead=conflict)
+                        args = config.get_params(argv)
+                        config.configure_teacher_experiment(cfg, args, is_eval=is_eval)
+                        settings = config.apply_hybrid_grasp_config(cfg, args)
+                        self.assertEqual(settings, dict(saved, actionHead=head or "dual"))
+                        args = config.get_params(argv + ["--hybrid_action_head", conflict])
+                        with self.assertRaisesRegex(ValueError, "--hybrid_action_head conflicts"):
+                            config.configure_teacher_experiment(recipe(), args, is_eval=is_eval)
+
     def test_execution_feedback_modes_and_yaml_override(self):
         cfg = recipe()
         args = config.get_params(["--hybrid_grasp", "wide"])
@@ -109,8 +151,60 @@ class WideLimitConfigTests(unittest.TestCase):
         self.assertEqual(cfg["reward"]["armLimitStartDeg"], 8.)
         self.assertNotIn("arm_limit", cfg["reward"]["scales"])
 
+    def test_wheel_table_reward_uses_level02_and_cli_precedence(self):
+        level = ["--motion_level", "Level02"]
+        cfg = config.configure_teacher_experiment(recipe(), config.get_params(level))
+        self.assertNotIn("wheel_table", cfg["reward"]["scales"])
+        cfg["reward"]["scales"]["wheel_table"] = -.3
+        config.configure_teacher_experiment(cfg, config.get_params([]))
+        self.assertEqual(cfg["reward"]["scales"]["wheel_table"], -.3)
+        for magnitude in (.15, 0.):
+            args = config.get_params(["--wheel_table_penalty", str(magnitude)])
+            config.configure_teacher_experiment(cfg, args)
+            self.assertEqual(cfg["reward"]["scales"]["wheel_table"], -magnitude)
+        for extra in (["--motion_level", "Level03"], [*level, "--robot_profile", "b1z1"]):
+            args = config.get_params(extra + ["--wheel_table_penalty", ".2"])
+            with self.assertRaisesRegex(ValueError, "d1_piper_l.*Level02"):
+                config.configure_teacher_experiment(recipe(), args)
+        for invalid in (True, .1, float("-inf"), float("nan")):
+            cfg = recipe()
+            cfg["reward"]["scales"]["wheel_table"] = invalid
+            with self.assertRaisesRegex(ValueError, "reward.scales.wheel_table"):
+                config.configure_teacher_experiment(cfg, config.get_params(level))
+
+    def test_wheel_table_checkpoint_and_legacy_restoration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            ckpt = ["--checkpoint", str(run / "checkpoints/agent_25000.pt")]
+            (run / "teacher_run.json").write_text(json.dumps({"config_file": "saved.yaml"}))
+            for enabled in (False, True):
+                saved = {"env": {"D1_bench_task_level": "Level02", "compactTeacherObs": True}}
+                if enabled:
+                    saved["reward"] = {"scales": {"wheel_table": -.2}}
+                (run / "saved.yaml").write_text(yaml.safe_dump(saved))
+                for is_eval in (False, True):
+                    with self.subTest(enabled=enabled, is_eval=is_eval):
+                        argv = ckpt + ([] if is_eval else ["--resume"])
+                        cfg = recipe()
+                        cfg["reward"]["scales"]["wheel_table"] = -.8
+                        config.configure_teacher_experiment(cfg, config.get_params(argv), is_eval=is_eval)
+                        self.assertEqual(cfg["reward"]["scales"].get("wheel_table"), -.2 if enabled else None)
+                        if enabled:
+                            self.assertEqual(cfg["env"]["D1_bench_task_level"], "Level02")
+                        override = config.get_params(argv + ["--wheel_table_penalty", ".3"])
+                        with self.assertRaisesRegex(ValueError, "--wheel_table_penalty conflicts"):
+                            config.configure_teacher_experiment(recipe(), override, is_eval=is_eval)
+                cross_level = config.get_params(ckpt + ["--motion_level", "Level03"])
+                cfg = config.configure_teacher_experiment(recipe(), cross_level, is_eval=True)
+                self.assertNotIn("wheel_table", cfg["reward"]["scales"])
+                self.assertEqual(cfg["env"]["D1_bench_task_level"], "Level03")
+                fresh = config.get_params(ckpt + ["--motion_level", "Level02", "--wheel_table_penalty", ".3"])
+                cfg = config.configure_teacher_experiment(recipe(), fresh)
+                self.assertEqual(cfg["reward"]["scales"]["wheel_table"], -.3)
+
     def test_reward_validation(self):
         for key, invalid in (("--arm_limit_penalty", ["-1", "inf", "nan"]),
+                             ("--wheel_table_penalty", ["-1", "inf", "nan"]),
                              ("--arm_limit_start_deg", ["0", "-1", "inf", "nan"])):
             for value in invalid:
                 with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):

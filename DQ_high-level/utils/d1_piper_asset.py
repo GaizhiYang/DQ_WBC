@@ -40,6 +40,23 @@ def _rotation(rpy):
                        (-sp, cp*sr, cp*cr)))
 
 
+def read_wheel_cylinders(urdf_path, link_names):
+    """Rows in link order: local center, unit cylinder axis, radius, half length."""
+    root = ET.parse(urdf_path).getroot()
+    rows = []
+    for name in link_names:
+        collisions = root.findall(f"link[@name='{name}']/collision")
+        if len(collisions) != 1 or collisions[0].find("geometry/cylinder") is None:
+            raise ValueError(f"Expected a single wheel cylinder on {name}")
+        cylinder = collisions[0].find("geometry/cylinder")
+        origin = collisions[0].find("origin")
+        pose = {} if origin is None else origin.attrib
+        center = _numbers(pose.get("xyz", "0 0 0"))
+        axis = _rotation(_numbers(pose.get("rpy", "0 0 0")))[:, 2]
+        rows.append([*center, *axis, float(cylinder.get("radius")), float(cylinder.get("length")) / 2])
+    return np.asarray(rows)
+
+
 def _quaternion(matrix):
     """Rotation matrix to a normalized MJCF quaternion (w, x, y, z)."""
     trace = np.trace(matrix)

@@ -406,6 +406,43 @@ def apply_arm_limit_config(cfg, args, saved=None, *, is_eval=False):
     cfg["reward"] = reward
 
 
+def apply_wheel_table_config(cfg, args, saved=None, *, is_eval=False):
+    """Restore a saved Level02 wheel penalty without enabling it for legacy runs."""
+    env = cfg["env"]
+    penalty = getattr(args, "wheel_table_penalty", None)
+    scales = cfg.get("reward", {}).get("scales", {})
+    if saved is not None:
+        metadata, saved_env, reward = saved
+        saved_scale = reward.get("scales", {}).get("wheel_table")
+        saved_penalty = -saved_scale if saved_scale is not None else metadata.get("wheel_table_penalty")
+        if is_eval or args.resume:
+            if penalty is not None and penalty != (saved_penalty or 0.):
+                raise ValueError("--wheel_table_penalty conflicts with the saved reward")
+            scales.pop("wheel_table", None)
+            # An explicit cross-level evaluation has no conveyor side tables.
+            if is_eval and penalty is None and getattr(args, "motion_level", None) == "Level03":
+                return
+            if saved_penalty and getattr(args, "motion_level", None) is None:
+                # A fresh base recipe can default to Level03 even for a Level02 run.
+                level = saved_env.get("D1_bench_task_level") or metadata.get("motion_level")
+                if level:
+                    env["D1_bench_task_level"] = level
+        if penalty is None:
+            penalty = saved_penalty
+    if penalty is None and "wheel_table" not in scales:
+        return
+    if penalty is not None:
+        if not math.isfinite(penalty) or penalty < 0:
+            raise ValueError("--wheel_table_penalty must be nonnegative and finite")
+        scales = cfg.setdefault("reward", {}).setdefault("scales", {})
+        scales["wheel_table"] = -penalty
+    scale = scales["wheel_table"]
+    if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale > 0:
+        raise ValueError("reward.scales.wheel_table must be nonpositive and finite")
+    if scale and (env.get("robotProfile") != "d1_piper_l" or env.get("D1_bench_task_level") != "Level02"):
+        raise ValueError("--wheel_table_penalty requires --robot_profile d1_piper_l and --motion_level Level02")
+
+
 def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     """Apply entrypoint overrides without changing the planned reward horizon."""
     if args.timesteps <= 0:
@@ -466,6 +503,7 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     apply_arm_limit_config(cfg, args, saved, is_eval=is_eval)
     if getattr(args, "motion_level", None) is not None:
         env_cfg["D1_bench_task_level"] = args.motion_level
+    apply_wheel_table_config(cfg, args, saved, is_eval=is_eval)
     if getattr(args, "level03_preset", None) is not None:
         apply_level03_preset(env_cfg, args.level03_preset)
     env_cfg["level03Motion"] = level03_motion_config(env_cfg)
@@ -1219,10 +1257,11 @@ HYBRID_GRASP_DEFAULTS = {
     "rotationLimitDeg": 10.0,   # norm of the local rotation vector, degrees
     "approachLimit": 0.08,      # m, maximum standoff along the approach axis
     "lockDistance": 0.20,       # m, TCP to object origin
-    "closeDistance": 0.20,      # m, allow transition to the lift head
+    "closeDistance": 0.20,      # m, distance threshold for a near-object close command
     "correctionStd": 0.5,       # initial Gaussian std for the first six dimensions
     "swingLimitDeg": 0.,        # max change of the selected approach axis, zero disables it
-    "executionFeedback": "off", # pre-close correction head only
+    "executionFeedback": "off", # extra measurements for the correction head
+    "actionHead": "dual",       # original correction + direct control, or one shared head
 }
 
 # A wider workspace does not require six times the initial exploration noise.
@@ -1230,7 +1269,9 @@ HYBRID_WIDE_PROFILE = dict(enabled=True, positionLimit=.06, rotationLimitDeg=60.
                          approachLimit=.08, lockDistance=.30, closeDistance=.20, correctionStd=.15)
 HYBRID_GRASP_WIDE = {**HYBRID_GRASP_DEFAULTS, **HYBRID_WIDE_PROFILE}
 EXECUTION_FEEDBACK_MODES = ("off", "rotation", "j5", "both")
-HYBRID_OPTION_ARGS = {"swingLimitDeg": "swing_limit_deg", "executionFeedback": "execution_feedback"}
+HYBRID_ACTION_HEADS = ("dual", "single")
+HYBRID_OPTION_ARGS = {"swingLimitDeg": "swing_limit_deg", "executionFeedback": "execution_feedback",
+                      "actionHead": "hybrid_action_head"}
 
 
 def validate_hybrid_grasp_config(env_cfg, enabled=None, *, args=None):
@@ -1258,6 +1299,10 @@ def validate_hybrid_grasp_config(env_cfg, enabled=None, *, args=None):
         raise ValueError(f"env.hybridGrasp.executionFeedback must be one of {EXECUTION_FEEDBACK_MODES}")
     if settings["executionFeedback"] != "off" and not settings["enabled"]:
         raise ValueError("--execution_feedback requires hybrid grasp")
+    if settings["actionHead"] not in HYBRID_ACTION_HEADS:
+        raise ValueError(f"env.hybridGrasp.actionHead must be one of {HYBRID_ACTION_HEADS}")
+    if settings["actionHead"] == "single" and not settings["enabled"]:
+        raise ValueError("--hybrid_action_head single requires hybrid grasp")
     swing = settings["swingLimitDeg"]
     if isinstance(swing, bool) or not isinstance(swing, (int, float)) or not math.isfinite(swing) or swing < 0:
         raise ValueError("env.hybridGrasp.swingLimitDeg must be nonnegative and finite")
@@ -1464,11 +1509,16 @@ def get_parser():
                              "wide selects 6 cm / 60 degrees with earlier grasp lock. Default follows YAML (off).")
     parser.add_argument("--no_hybrid_grasp", dest="hybrid_grasp", action="store_false")
     parser.set_defaults(hybrid_grasp=None)
+    parser.add_argument("--hybrid_action_head", choices=HYBRID_ACTION_HEADS, default=None,
+                        help="Use separate pre/post-close action heads (dual, default) or one shared head (single).")
     parser.add_argument("--execution_feedback", choices=EXECUTION_FEEDBACK_MODES, default=None,
                         help="Hybrid correction inputs: previous rotation error (rotation), "
                              "lower/upper J5 limit proximity (j5), both, or off (default follows YAML).")
     parser.add_argument("--arm_limit_penalty", type=float, default=None,
                         help="D1/Piper joint-limit penalty magnitude (nonnegative, disabled by default).")
+    parser.add_argument("--wheel_table_penalty", type=float, default=None,
+                        help="D1/Piper Level02 wheel-to-table collision penalty per control step "
+                             "(nonnegative magnitude, disabled by default).")
     parser.add_argument("--arm_limit_start_deg", type=float, default=None,
                         help="D1/Piper joint clearance in degrees where the penalty starts (default 10).")
     parser.add_argument("--swing_limit_deg", type=float, default=None,

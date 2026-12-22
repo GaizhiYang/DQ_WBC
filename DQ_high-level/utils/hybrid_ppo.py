@@ -3,7 +3,7 @@ import math
 
 import torch
 
-from modules.hybrid_grasp import FREE, PACKED_WIDTH, bounded_vector, limit_local_swing
+from modules.hybrid_grasp import FREE, PACKED_WIDTH, after_close, bounded_vector, limit_local_swing
 from utils.d1_piper_ik import quat_to_matrix
 from utils.d1_piper_orientation import integrate_rotation_vector
 from utils.esra_ppo import ESRAPPO, ESRAStateScaler
@@ -52,8 +52,8 @@ class HybridPPO(ESRAPPO):
         candidate = (up * info["candidate_rotation"][:, :, 2]).sum(1) <= cutoff
         target = (up * info["target_rotation"][:, :, 2]).sum(1) <= cutoff
         actual = quat_to_matrix(raw.ee_orn)[:, 2, 2] <= cutoff
-        pre = info["mode"] != self.policy.post_mode
-        close = pre & (self.policy.mode == self.policy.post_mode)
+        pre = ~after_close(info["mode"], self.policy.post_mode)
+        close = pre & after_close(self.policy.mode, self.policy.post_mode)
         lock = (info["mode"] == FREE) & (self.policy.mode != FREE) & ~close
         q = raw._dof_pos[:, raw.arm_ids]
         gap = torch.minimum(q - raw.dof_limits_lower[raw.arm_ids],
@@ -114,22 +114,41 @@ class HybridPPO(ESRAPPO):
         rows = self.memory.get_tensor_by_name("actions").reshape(-1, policy.packed_width)
         mode, choice, sample = rows[:, 0].long(), rows[:, 1].long(), rows[:, 2:PACKED_WIDTH]
         settings = policy.hybrid_settings
-        pre = mode != policy.post_mode
+        pre = ~after_close(mode, policy.post_mode)
         count = pre.sum().clamp_min(1)
 
         def pre_mean(x):
             return (x * pre).sum() / count
 
+        horizon = policy.esra_selector.horizons[choice // policy.grasp_count]
+        translation = sample[:, :3].norm(dim=1).tanh()
+        rotation = sample[:, 3:6].norm(dim=1).tanh()
+        retreat = sample[:, 6].sigmoid()
         metrics = {
             "locked fraction": ((mode != FREE) & pre).float().mean(),
             "post close fraction": (~pre).float().mean(),
-            "chosen horizon s": pre_mean(policy.esra_selector.horizons[choice // policy.grasp_count]),
-            "translation mm": pre_mean(sample[:, :3].norm(dim=1).tanh()) * settings["positionLimit"] * 1000,
-            "rotation deg": pre_mean(sample[:, 3:6].norm(dim=1).tanh()) * settings["rotationLimitDeg"],
-            "standoff mm": pre_mean(sample[:, 6].sigmoid()) * settings["approachLimit"] * 1000,
+            "chosen horizon s": pre_mean(horizon),
+            "translation mm": pre_mean(translation) * settings["positionLimit"] * 1000,
+            "rotation deg": pre_mean(rotation) * settings["rotationLimitDeg"],
+            "standoff mm": pre_mean(retreat) * settings["approachLimit"] * 1000,
             "pre close std": policy.pre_log_std.clamp(-20., 0.).exp().mean(),
             "correction std": policy.pre_log_std[:6].clamp(-20., 0.).exp().mean(),
         }
+        if policy.single_head:
+            # Keep the original pre-close metrics comparable. In single-head
+            # runs we can also measure the actual corrections after closing.
+            closed = ~pre
+            closed_count = closed.sum().clamp_min(1)
+
+            def closed_mean(x):
+                return (x * closed).sum() / closed_count
+
+            metrics.update({
+                "post close translation mm": closed_mean(translation) * settings["positionLimit"] * 1000,
+                "post close rotation deg": closed_mean(rotation) * settings["rotationLimitDeg"],
+                "post close standoff mm": closed_mean(retreat) * settings["approachLimit"] * 1000,
+                "post close horizon s": closed_mean(horizon),
+            })
         if policy.packed_width > PACKED_WIDTH:
             feedback = rows[:, PACKED_WIDTH:]
             # The last columns are observations, never additional Gaussian actions.
@@ -147,6 +166,8 @@ class HybridPPO(ESRAPPO):
             raw = integrate_rotation_vector(identity, delta)
             clipped = limit_local_swing(raw, settings["swingLimitDeg"])
             metrics["rotation deg"] = pre_mean(2 * clipped[:, 3].clamp(-1, 1).acos().rad2deg())
+            if policy.single_head:
+                metrics["post close rotation deg"] = closed_mean(2 * clipped[:, 3].clamp(-1, 1).acos().rad2deg())
             metrics["approach deviation deg"] = pre_mean(2 * clipped[:, :2].norm(dim=1).clamp_max(1).asin().rad2deg())
             metrics["swing limited fraction"] = pre_mean(
                 (raw[:, :2].norm(dim=1) > math.sin(math.radians(settings["swingLimitDeg"]) / 2)).float())

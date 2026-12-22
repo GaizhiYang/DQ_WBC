@@ -16,11 +16,17 @@ from utils.d1_piper_ik import rotation_vector
 from utils.d1_piper_orientation import integrate_rotation_vector
 
 
-# mode 0 = free, 1..C = fixed object-frame grasp, C+1 = after close command.
+# 0 = free, 1..C = locked object-frame grasp. After a near close, the dual
+# head uses sentinel C+1. The single head keeps the ID, negated until reopen.
 FREE = 0
 SAMPLE_WIDTH = 10
 PACKED_WIDTH = 2 + SAMPLE_WIDTH  # mode before sampling, choice, raw sample
 FEEDBACK_WIDTH = 5  # previous target error (xyz, radians), J5 lower/upper proximity
+
+
+def after_close(mode, post_mode):
+    """Command phase for diagnostics/reopening, not evidence of a stable grasp."""
+    return (mode < FREE) | (mode == post_mode)
 
 
 def bounded_vector(x, limit):
@@ -86,7 +92,7 @@ def _post_slots(x):
 
 
 class HybridGraspMixin:
-    """Extends the existing teacher Policy, retaining its feature encoder and lift head."""
+    """Conditional grasp policy with a shared correction head or the original dual heads."""
 
     def __init__(self, *args, hybrid_settings, ee_limits, tcp_x_down=False,
                  feedback_source=None, **kwargs):
@@ -104,6 +110,12 @@ class HybridGraspMixin:
         self.esra_geometry_channels = sorted(set(self.esra_geometry_channels).union(
             range(self.command_start, self.command_start + 9)))
         self.correction = nn.Linear(self.net[-1].in_features, SAMPLE_WIDTH)
+        self.single_head = hybrid_settings.get("actionHead", "dual") == "single"
+        if self.single_head:
+            # Discard the inherited 9-D output and noise after initialization so
+            # the shared layers and critic have the same initial RNG stream.
+            del self.net[-1]
+            del self.log_std_parameter
         self.execution_feedback = hybrid_settings.get("executionFeedback", "off")
         self.feedback_source = feedback_source
         self.packed_width = PACKED_WIDTH
@@ -204,21 +216,25 @@ class HybridGraspMixin:
         logits = (scores / selector.temperature()).masked_fill(~allowed_time, -torch.inf)
         post = mode == self.post_mode
         candidates = torch.arange(self.grasp_count, device=mode.device)
-        allowed_grasp = (mode[:, None] == FREE) | (mode[:, None] == candidates[None] + 1)
+        locked_id = mode.abs() if self.single_head else mode
+        allowed_grasp = (mode[:, None] == FREE) | (locked_id[:, None] == candidates[None] + 1)
         masked = logits.masked_fill(~allowed_grasp[:, None], -torch.inf).flatten(1)
-        # A point mass at k=0 contributes exactly zero discrete logp after closing.
-        padding = torch.arange(masked.shape[1], device=mode.device) == 0
-        masked = masked.masked_fill(post[:, None] & padding[None], 0.)
+        if not self.single_head:
+            # A point mass at k=0 contributes zero discrete logp in legacy POST.
+            padding = torch.arange(masked.shape[1], device=mode.device) == 0
+            masked = masked.masked_fill(post[:, None] & padding[None], 0.)
         dist = Categorical(logits=masked, validate_args=False)
         choice = saved_choice
         if choice is None:
             choice = masked.argmax(dim=1) if self.deterministic else dist.sample()
         row = torch.arange(len(choice), device=mode.device)
-        chosen = keys.flatten(1, 2)[row, choice]
-        # Lift and hold use the ordinary pooled context. Invalid forecasts stay masked.
-        weights = logits.flatten(1).softmax(-1).view_as(logits)
-        pooled = torch.einsum("bhc,bhcd->bd", weights, selector.value_mlp(keys))
-        z = selector.readout(torch.where(post[:, None], pooled, selector.value_mlp(chosen)))
+        chosen = selector.value_mlp(keys.flatten(1, 2)[row, choice])
+        if not self.single_head:
+            # Only the legacy lift head uses the pooled context.
+            weights = logits.flatten(1).softmax(-1).view_as(logits)
+            pooled = torch.einsum("bhc,bhcd->bd", weights, selector.value_mlp(keys))
+            chosen = torch.where(post[:, None], pooled, chosen)
+        z = selector.readout(chosen)
         return choice, dist.log_prob(choice), z, dist.probs.detach()
 
     def compute(self, inputs, role="policy"):
@@ -242,7 +258,8 @@ class HybridGraspMixin:
         else:
             choice, log_d, z, probs = self._select(*args)
         post = mode == self.post_mode
-        hidden = self.net[:-1](torch.cat((ctx, z), dim=1))
+        trunk = self.net if self.single_head else self.net[:-1]
+        hidden = trunk(torch.cat((ctx, z), dim=1))
         correction_input = hidden
         feedback = base_r = None
         if self.execution_feedback != "off":
@@ -252,8 +269,11 @@ class HybridGraspMixin:
                 # A shuffled PPO minibatch has no relationship to the current simulator state.
                 feedback = saved[:, PACKED_WIDTH:]
             correction_input = torch.cat((hidden, feedback), dim=1)
-        mean = torch.where(post[:, None], _post_slots(self.net[-1](hidden)), self.correction(correction_input))
-        log_std = torch.where(post[:, None], _post_slots(self.log_std_parameter), self.pre_log_std)
+        mean = self.correction(correction_input)
+        log_std = self.pre_log_std
+        if not self.single_head:
+            mean = torch.where(post[:, None], _post_slots(self.net[-1](hidden)), mean)
+            log_std = torch.where(post[:, None], _post_slots(self.log_std_parameter), log_std)
         normal = Normal(mean, log_std.clamp(-20., 0.).exp(), validate_args=False)
         pad = post[:, None] & (torch.arange(SAMPLE_WIDTH, device=states.device) == 6)
         if saved is not None:
@@ -278,14 +298,17 @@ class HybridGraspMixin:
                 saved = torch.cat(fields, dim=1)
                 close = controls[:, 6] < 0
                 lock = (mode == FREE) & (distance < self.hybrid_settings["lockDistance"])
-                lift = close & (distance < self.hybrid_settings["closeDistance"])
+                near_close = close & (distance < self.hybrid_settings["closeDistance"])
                 next_mode = torch.where(lock, grasp + 1, mode)
-                next_mode = torch.where(lift, self.post_mode, next_mode)
-                self.mode = torch.where(post & ~close, FREE, next_mode)
+                # In single-head mode a close keeps the candidate, continuous
+                # distribution, standoff and feedback. Only reopening releases it.
+                closed_mode = -(grasp + 1) if self.single_head else self.post_mode
+                next_mode = torch.where(near_close, closed_mode, next_mode)
+                reopen = after_close(mode, self.post_mode) & ~close
+                self.mode = torch.where(reopen, FREE, next_mode)
                 if base_r is not None:
                     self._target_world = base_r @ target_r
-                    # POST has no geometric target, including the step that reopens.
-                    self._target_valid = ~post & ~lift
+                    self._target_valid = ~reopen if self.single_head else ~post & ~near_close
             info = dict(packed=saved, mode=mode, choice=choice, probabilities=probs,
                         center=center, target_rotation=target_r, waypoint=waypoint,
                         horizon=self.esra_selector.horizons[horizon], controls=controls)

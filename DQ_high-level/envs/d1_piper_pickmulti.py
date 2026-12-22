@@ -14,10 +14,11 @@ from isaacgym.torch_utils import (quat_apply, quat_rotate_inverse, quat_mul,
 from .b1z1_pickmulti import B1Z1PickMulti
 from modules.esra import validate_esra_layout
 from utils.object_pose import object_pose_in_arm_frame, pose_to_rpy_observation
-from utils.table_collision import read_chassis_boxes, table_chassis_contact, conveyor_chassis_contact
+from utils.table_collision import (read_chassis_boxes, table_chassis_contact,
+                                   conveyor_chassis_contact, conveyor_wheel_contact)
 from utils.conveyor import set_conveyor_robot_filters
 from utils.d1_piper_robot import ASSET_PATH, load_d1_piper_spec
-from utils.d1_piper_asset import (read_urdf_body_properties, restore_urdf_body_properties,
+from utils.d1_piper_asset import (read_urdf_body_properties, read_wheel_cylinders, restore_urdf_body_properties,
                                  validate_mjcf_source)
 from utils.d1_piper_gripper import (gripper_motor_effort, gripper_control_settings,
                                    configure_gripper_tendon)
@@ -72,6 +73,11 @@ class D1PiperPickMulti(B1Z1PickMulti):
             raise ValueError('reward.armLimitStartDeg must be finite and positive')
         if not cfg['reward']['scales'].get('arm_limit', 0.) <= 0.:
             raise ValueError('reward.scales.arm_limit must be non-positive')
+        wheel_scale = cfg['reward']['scales'].get('wheel_table', 0.)
+        if not math.isfinite(wheel_scale) or wheel_scale > 0.:
+            raise ValueError('reward.scales.wheel_table must be non-positive and finite')
+        if wheel_scale and settings.get('D1_bench_task_level') != 'Level02':
+            raise ValueError('reward.scales.wheel_table requires the Level02 conveyor')
         self.arm_orientation_representation = settings.get('armOrientationRepresentation', 'rpy')
         if self.arm_orientation_representation not in ('rpy', 'rotation6d'):
             raise ValueError('armOrientationRepresentation must be rpy or rotation6d')
@@ -391,6 +397,9 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self.curr_ee_goal_orn_rpy[ids] = torch.stack(euler_from_quat(quaternion), -1)
 
     def pre_physics_step(self, action_tensor):
+        if hasattr(self, 'wheel_table_collision'):
+            # One penalty per high-level action, even for a brief 5 ms impact.
+            self.wheel_table_collision.zero_()
         if hasattr(self, '_physics_frame'):
             for previous, current in zip(self._before_action, self._physics_frame):
                 previous.copy_(current)
@@ -410,6 +419,8 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self.gripper_dof_pos[:] = opening * opening.new_tensor(self.robot_spec.gripper_open)
 
     def _reset_actors(self, env_ids):
+        if hasattr(self, 'wheel_table_collision'):
+            self.wheel_table_collision[env_ids] = False
         if hasattr(self, 'physics_failed'):
             self.physics_failed[env_ids] = False
         super()._reset_actors(env_ids)
@@ -568,6 +579,18 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self._d1_chassis_half_extents = torch.stack(halves)
         self._table_half_extents = self._table_root_states.new_tensor([self.table_dims.x / 2, self.table_dims.y / 2, self.table_dims.z / 2])
         self._table_chassis_rest_offset = 0.
+        if hasattr(self, '_wall_centers') and self.reward_scales.get('wheel_table', 0.):
+            names = self.robot_spec.foot_links
+            self._wheel_body_ids = torch.tensor([self.body_names_to_idx[name] for name in names],
+                                                device=self.device, dtype=torch.long)
+            self._wheel_cylinders = self._table_root_states.new_tensor(read_wheel_cylinders(ASSET_PATH, names))
+            # Actor order is robot, moving belt, object, then the two fixed sides.
+            wall_ids = [self.gym.find_actor_rigid_body_index(self.envs[0], 3 + j, 'box', gymapi.DOMAIN_ENV)
+                        for j in range(len(self._wall_boxes))]
+            if min(wall_ids) < 0 or len(set(wall_ids)) != len(wall_ids):
+                raise ValueError('Missing distinct Level02 side-table bodies')
+            self._wall_body_ids = torch.tensor(wall_ids, device=self.device, dtype=torch.long)
+            self.wheel_table_collision = torch.zeros_like(self.table_chassis_collision)
 
     def _update_table_chassis_collision(self):
         # All boxes still run at every physics tick. Batch their transforms and
@@ -581,6 +604,14 @@ class D1PiperPickMulti(B1Z1PickMulti):
         orientations = quat_mul(body_rotation, rotations)
         forces = self._contact_forces.index_select(1, ids)
         if hasattr(self, "_wall_centers"):
+            if hasattr(self, 'wheel_table_collision'):
+                wheels = self._wheel_body_ids
+                self.wheel_table_collision |= conveyor_wheel_contact(
+                    self._rigid_body_pos.index_select(1, wheels),
+                    self._rigid_body_rot.index_select(1, wheels),
+                    self._wheel_cylinders, self._wall_centers, self._wall_half_extents,
+                    self._contact_forces.index_select(1, wheels),
+                    self._contact_forces.index_select(1, self._wall_body_ids))
             self.table_chassis_collision |= conveyor_chassis_contact(
                 centers.view(self.num_envs, count, 3), orientations.view(self.num_envs, count, 4),
                 self._d1_chassis_half_extents, self._wall_centers, self._wall_half_extents,
@@ -594,6 +625,13 @@ class D1PiperPickMulti(B1Z1PickMulti):
             centers, orientations, half_extents, table_centers, table_rotations,
             self._table_half_extents, forces.reshape(-1, 3), self._table_chassis_rest_offset)
         self.table_chassis_collision |= contacts.reshape(self.num_envs, count).any(dim=1)
+
+    def _reward_wheel_table(self):
+        # compute_reward applies the negative scale once. Wheel contact alone
+        # does not trigger the separate chassis-collision termination.
+        hit = self.wheel_table_collision.float()
+        self.extras.setdefault("diagnostics", {})["Wheel table / contact step fraction"] = hit.mean()
+        return hit, self.wheel_table_collision
 
     def _reward_ee_orn(self):
         forward = quat_apply(self.ee_orn, self.ee_orn.new_tensor([0., 0., 1.]).expand(self.num_envs, -1))
