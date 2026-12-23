@@ -108,6 +108,13 @@ env:
   # Horizontal arm-mount to object distance (m) at peak base_approaching reward.
   baseObjectDisThreshold: 0.55
   holdSteps: 10
+  # Level02 only. Require both fingers to grip while the object clears the belt.
+  # Enabled reward scales: grip 5, lifting 2, pick_up 50.
+  stableGrip:
+    enabled: false
+    forceThreshold: 0.5       # N per finger
+    clearanceThreshold: 0.02 # m between object bottom and belt
+    holdSeconds: 1.5         # uninterrupted
   lastCommands: false
   # High-level only: omit wheel angles, finger coordinates and pitch. Store
   # one static object feature per history. Older saved YAMLs omit this key.

@@ -43,6 +43,18 @@ def level02_flags(key, objects="", *extra):
 
 
 class ShapeBankSwitchTests(unittest.TestCase):
+    def test_stable_grip_uses_separate_names_and_keeps_the_same_recipes(self):
+        for key in ("wide_speed_v4", "wide_speed_off_v4", "aligned_t_v4", "no_pose_limit_v4"):
+            with self.subTest(group=key):
+                old = level02_flags(key, "shapes")
+                new = level02_flags(key, "shapes", "--stable_grip")
+                name = old.wandb_name.replace("_level02_", "_stable_grip_level02_")
+                self.assertNotEqual(old.wandb_name, name)
+                self.assertEqual(vars(new), dict(vars(old), wandb_name=name, stable_grip=True))
+                cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / new.cfg_file), new)
+                self.assertTrue(cfg["env"]["stableGrip"]["enabled"])
+                self.assertEqual(cfg["reward"]["scales"]["grip"], 5.)
+
     def test_level02_v3_v4_use_one_bank_for_both_object_sets(self):
         for objects, count in (("shapes26", 26), ("shapes", 45)):
             for key in ("wide", "aligned_t", "nearest", "no_pose", "no_rot", "no_pos", "current",
@@ -246,6 +258,24 @@ class ShapeBankSwitchTests(unittest.TestCase):
             self.assertEqual(row["实验"], name)
             self.assertEqual(float(row["其余39"]), 100)
             self.assertTrue(set(names) <= row.keys())
+            # A grip run shares the seed and bank, but uses its own summary and metrics.
+            grip_name = name.replace("_level02_", "_stable_grip_level02_")
+            grip_run = run.with_name(grip_name)
+            shutil.copytree(run, grip_run)
+            grip_ev = grip_run / ev.relative_to(run)
+            metadata = json.loads((ev / "summary.json").read_text())
+            metadata["environment"]["success_mode"] = "stable_grip"
+            (grip_ev / "summary.json").write_text(json.dumps(metadata))
+            with (grip_ev / "episodes.csv").open("w") as stream:
+                stream.write("object,success,closure_found,ever_lifted,grip_best_s\n")
+                for obj in names:
+                    stream.write(f"{obj},True,True,False,1.5\n" * 100)
+            subprocess.check_output([*cmd, "--stable_grip"], cwd=tmp, env=env, text=True)
+            result, = root.glob("stable_grip_level02_shapes45_*.csv")
+            with result.open(encoding="utf-8-sig") as stream:
+                row, = csv.DictReader(stream)
+            self.assertEqual(row["实验"], grip_name)
+            self.assertEqual(float(row["难6夹持离带"]), 100)
 
     def test_level02_v3_v4_eval_finds_matching_runs(self):
         with tempfile.TemporaryDirectory() as tmp:

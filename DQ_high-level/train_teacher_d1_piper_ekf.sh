@@ -77,6 +77,10 @@ Example for the Level02 shape bank with the current-time reward:
     --reach_goal position --esra_privileged_critic --margin_reward --margin_potential current_time \
     --hybrid_grasp wide --esra_checkpoint_tokens
 
+Level02 grip task (optional):
+  --stable_grip  Both fingers exert opposing forces above 0.5 N and the bottom of
+                 the object stays at least 2 cm above the belt for 1.5 s.
+
 Camera perception (off by default: the actor sees the true object pose at every step).
   --perception    two simulated D435s, on the chassis front face and beside the gripper
                   (env.perception in data/cfg/DQ_teacher_d1_piper.yaml): the actor's object

@@ -34,9 +34,15 @@ Per episode (episodes.csv):
               lost_track            env.perception runs only: no measurement for lostTimeout s
               physics_failed        Level02 solver instability, quarantined by the environment
               arm_tracking_fail     any other early termination (the env's EE-height check)
-              timeout_dropped       lifted at least once, never held for holdSteps steps
-              timeout_knocked_over  never lifted; the object tipped more than --tip_deg
-              timeout_no_grasp      never lifted and still upright
+              timeout_dropped       legacy lift detected, never held for holdSteps steps
+              timeout_short_grip    stableGrip: grip and clearance verified, hold too short
+              timeout_knocked_over  no qualifying grasp; object tipped more than --tip_deg
+              timeout_no_grasp      no qualifying grasp and still upright
+  grip_hold_s, grip_best_s (stableGrip runs only)
+            final and longest uninterrupted durations with both opposing finger
+            forces and clearance above the conveyor. Success follows the saved
+            criterion. ever_lifted and first_lift_s still use the legacy lift
+            proxy, so a successful low grasp can have ever_lifted=false.
   max_tilt_deg_before_lift
             largest tilt of the object relative to its reset orientation,
             before the first lift. Yaw about the vertical (table turns) does
@@ -86,6 +92,9 @@ summary.json holds the settings plus per-object and overall aggregates:
   - success rate with a Wilson 95% interval;
   - outcome fractions;
   - success time;
+  - stableGrip runs: fraction with a positive verified hold interval
+    (grip_with_clearance_rate) and median best hold across all episodes
+    (grip_best_median_s);
   - tip-over rate;
   - closure speeds of successful vs failed episodes;
   - camera visibility.
@@ -107,12 +116,12 @@ from utils.camera_model import (FRONT_CAMERA_DEFAULTS, WRIST_CAMERA_DEFAULTS,  #
                                 camera_coordinates, camera_settings, cameras_from_perception, in_frustum,
                                 make_camera, perception_config, rotate, rpy_matrix)
 from utils.config import (LEVEL03_PRESETS, apply_level03_preset, level02_conveyor_config,
-                          level03_motion_config, level03_reset_config, select_objects)
+                          level03_motion_config, level03_reset_config, select_objects, stable_grip_config)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 OUTCOMES = ("success", "physics_failed", "chassis_collision", "object_fell", "robot_fell", "lost_track", "arm_tracking_fail",
-            "timeout_dropped", "timeout_knocked_over", "timeout_no_grasp", "other")
+            "timeout_dropped", "timeout_short_grip", "timeout_knocked_over", "timeout_no_grasp", "other")
 # Thresholds of the env's own terminations (check_termination in
 # envs/b1z1_base.py and envs/b1z1_pickmulti.py).
 OBJECT_FALL_MARGIN = 0.015
@@ -146,7 +155,7 @@ DEFAULT_LOST_THRESHOLDS = (0.5, 1.0, 1.5)
 
 # ------------------------------------------------------------- pure helpers
 def classify_outcome(success, hard_failure, timeout, chassis_collision, object_fell, robot_fell,
-                     ever_lifted, tipped, lost_track=False, physics_failed=False):
+                     ever_lifted, tipped, lost_track=False, physics_failed=False, grip_best_s=None):
     """Outcome of one finished episode. As in the env, hard failures win over timeouts.
 
     lost_track: env.perception ended the episode (no measurement for lostTimeout);
@@ -167,7 +176,9 @@ def classify_outcome(success, hard_failure, timeout, chassis_collision, object_f
             return "lost_track"
         return "arm_tracking_fail"
     if timeout:
-        if ever_lifted:
+        if grip_best_s is not None and grip_best_s > 0:
+            return "timeout_short_grip"
+        if grip_best_s is None and ever_lifted:
             return "timeout_dropped"
         if tipped:
             return "timeout_knocked_over"
@@ -308,6 +319,10 @@ def summarize_episodes(records, lost_thresholds=DEFAULT_LOST_THRESHOLDS):
             column([r for r in records if not r["success"]], "min_ee_object_distance_m")),
         "base_path_ratio_median": _median(column(records, "base_path_ratio")),
     }
+    if records and "grip_best_s" in records[0]:
+        best = column(records, "grip_best_s")
+        summary["grip_with_clearance_rate"] = sum(seconds > 0 for seconds in best) / episodes
+        summary["grip_best_median_s"] = _median(best)
     summary.update(visibility_summary(records, lost_thresholds))
     return summary
 
@@ -335,7 +350,8 @@ def format_table(summary):
         return sum(entry["outcome_fractions"].get(name, 0.) for name in names)
 
     layout = "{:22s} {:>4s} {:>7s} {:>13s} {:>6s} {:>7s} {:>7s} {:>7s} {:>5s} {:>5s} {:>7s} {:>5s} {:>6s} {:>11s}"
-    header = layout.format("object", "n", "success", "95% CI", "time", "dropped", "knocked", "nograsp", "fell",
+    hold_failure = "short" if "grip_best_median_s" in summary["overall"] else "dropped"
+    header = layout.format("object", "n", "success", "95% CI", "time", hold_failure, "knocked", "nograsp", "fell",
                            "lost", "chassis", "other", "tipped", "v_close s/f")
     lines = [header, "-" * len(header)]
     rows = sorted(summary["per_object"].items(),
@@ -346,7 +362,8 @@ def format_table(summary):
         lines.append(layout.format(
             name[:22], str(entry["episodes"]), _cell(entry["success_rate"], 3),
             "[{}, {}]".format(_cell(low), _cell(high)), _cell(entry["success_time_mean_s"]),
-            _cell(fraction(entry, "timeout_dropped")), _cell(fraction(entry, "timeout_knocked_over")),
+            _cell(fraction(entry, "timeout_dropped", "timeout_short_grip")),
+            _cell(fraction(entry, "timeout_knocked_over")),
             _cell(fraction(entry, "timeout_no_grasp")), _cell(fraction(entry, "object_fell")),
             _cell(fraction(entry, "lost_track")), _cell(fraction(entry, "chassis_collision")),
             _cell(fraction(entry, "robot_fell", "physics_failed", "arm_tracking_fail", "other")),
@@ -394,6 +411,8 @@ def write_outputs(output_dir, summary_payload, records):
         fields = RECORD_FIELDS
         if records and "belt_vy_mps" in records[0]:
             fields += ("belt_vy_mps",)
+        if records and "grip_best_s" in records[0]:
+            fields += ("grip_hold_s", "grip_best_s")
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         for record in records:
@@ -422,10 +441,15 @@ def evaluation_task(env_cfg, level03_preset=None, motion_level=None):
     if level03_preset is not None:
         env_cfg = apply_level03_preset(deepcopy(env_cfg), level03_preset)
     level = env_cfg.get("D1_bench_task_level", "Level03")
+    grip = stable_grip_config(env_cfg)
+    if grip["enabled"] and (level != "Level02" or env_cfg.get("robotProfile") != "d1_piper_l"):
+        raise ValueError("stableGrip requires D1/Piper Level02")
     if level != "Level03":
         task = {"task_level": level, "preset": None, "applied_at_evaluation": motion_level is not None}
         if level == "Level02" and env_cfg.get("robotProfile") == "d1_piper_l":
             task["level02Conveyor"] = level02_conveyor_config(env_cfg)
+            if grip["enabled"]:
+                task["stableGrip"] = grip
         return task
     motion, reset = level03_motion_config(env_cfg), level03_reset_config(env_cfg)
     keys = ("rollingStart", "minSpeed", "maxSpeed", "maxYawRate", "yawAcceleration", "linearAcceleration",
@@ -438,12 +462,19 @@ def evaluation_task(env_cfg, level03_preset=None, motion_level=None):
 def describe_task(task):
     where = "applied at evaluation" if task["applied_at_evaluation"] else "the run's saved settings"
     if "level02Conveyor" in task:
-        return ("Level02 conveyor, {}: world +/-Y, {minSpeed:g}-{maxSpeed:g} m/s, "
-                "width {width:g} m, length {length:g} m, entry inset {entryInset:g} m, "
-                "table gap {tableGap:g} m, side tables {tableSideWidth:g} m wide, open ends, "
-                "side tops {tableDrop:g} m below the belt, power_drill on its side, "
-                "surface height {minHeight:g}-{maxHeight:g} m, object yaw +/-{objectYawLimitDeg:g} deg").format(
-                    where, **task["level02Conveyor"])
+        description = (
+            "Level02 conveyor, {}: world +/-Y, {minSpeed:g}-{maxSpeed:g} m/s, "
+            "width {width:g} m, length {length:g} m, entry inset {entryInset:g} m, "
+            "table gap {tableGap:g} m, side tables {tableSideWidth:g} m wide, open ends, "
+            "side tops {tableDrop:g} m below the belt, power_drill on its side, "
+            "surface height {minHeight:g}-{maxHeight:g} m, object yaw +/-{objectYawLimitDeg:g} deg"
+        ).format(where, **task["level02Conveyor"])
+        if "stableGrip" in task:
+            description += ("\nSuccess: stable grip, opposing finger forces > {forceThreshold:g} N each "
+                            "and object bottom >= {clearanceThreshold:g} m above the belt "
+                            "for {holdSeconds:g} s continuously (legacy lift diagnostic only)").format(
+                                **task["stableGrip"])
+        return description
     if "level03Motion" not in task:
         return "{}, {}".format(task["task_level"], where)
     motion, reset = task["level03Motion"], task["level03Reset"]
@@ -468,9 +499,13 @@ def load_run(run_dir, checkpoint, objects=None, level03_preset=None, motion_leve
         raise ValueError("Saved teacher configuration not found: {}".format(config_path))
     import yaml
     env_cfg = yaml.safe_load(config_path.read_text())["env"]
-    spec = objects or metadata.get("arguments", {}).get("object_name") or "all"
+    arguments = metadata.get("arguments", {})
+    if "stableGrip" not in env_cfg and arguments.get("stable_grip"):
+        env_cfg["stableGrip"] = {"enabled": True}
+    spec = objects or arguments.get("object_name") or "all"
     names = list(select_objects(env_cfg["asset"]["asset_multi"], spec))
     match = re.fullmatch(r"agent_(\d+)\.pt", checkpoint.name)
+    task = evaluation_task(env_cfg, level03_preset, motion_level)
     return {"run_dir": run_dir, "checkpoint": checkpoint, "config_path": config_path,
             "objects": names, "planned_timesteps": int(metadata.get("planned_timesteps", 120000)),
             "checkpoint_step": int(match.group(1)) if match else None,
@@ -478,10 +513,10 @@ def load_run(run_dir, checkpoint, objects=None, level03_preset=None, motion_leve
             "task_level": motion_level or env_cfg.get("D1_bench_task_level"),
             "robot_profile": env_cfg.get("robotProfile", "b1z1"),
             "max_episode_length": env_cfg.get("maxEpisodeLength"),
-            "hold_steps": env_cfg.get("holdSteps"),
+            "hold_steps": None if "stableGrip" in task else env_cfg.get("holdSteps"),
             # Resolved env.perception of the run (training stores the CLI overrides in its YAML).
             "perception": perception_config(env_cfg),
-            "task": evaluation_task(env_cfg, level03_preset, motion_level)}
+            "task": task}
 
 
 def build_trainer(run, args, num_envs):
@@ -511,6 +546,7 @@ def evaluate(trainer, object_names, plan, args):
 
     env, agent = trainer.env, trainer.agents
     raw = env._env
+    stable_grip = getattr(raw, "stable_grip_enabled", False)
     if getattr(raw, "sgs_enabled", False) or not raw.eval:
         raise RuntimeError("Evaluation needs ordinary resets with SGS disabled (env.eval)")
     if list(raw.obj_list) != list(object_names):
@@ -607,7 +643,7 @@ def evaluate(trainer, object_names, plan, args):
                 lifted = raw.lifted_object.to(device).bool() & live
                 first_lift = torch.where(lifted & ~ever_lifted, elapsed, first_lift)
                 ever_lifted |= lifted
-                # Tilt counts only while the object rests on the table (before any lift).
+                # Keep the legacy reference for tilt and lift diagnostics in both modes.
                 resting = live & ~ever_lifted
                 min_cos = torch.where(resting, torch.minimum(min_cos, tilt_cosine(cube[:, 3:7], reference)),
                                       min_cos)
@@ -684,6 +720,9 @@ def evaluate(trainer, object_names, plan, args):
                     if getattr(raw, "conveyor_cfg", None) is not None:
                         # Signed episode command, distinct from measured object speed at closure.
                         columns["belt_vy_mps"] = raw.vel_line_forward_y_level02[index]
+                    if stable_grip:
+                        columns["grip_hold_s"] = raw.grip_hold_seconds[index]
+                        columns["grip_best_s"] = raw.grip_best_seconds[index]
                     if hasattr(raw, "physics_failed"):
                         columns["physics_failed"] = raw.physics_failed[index]
                     if front_camera is not None:
@@ -723,7 +762,8 @@ def evaluate(trainer, object_names, plan, args):
                             record["success"], record["hard_failure"], record["timeout"],
                             record["chassis_collision"], record["object_fell"], record["robot_fell"],
                             record["ever_lifted"], record["tipped_before_lift"],
-                            lost_track=bool(record["lost_track"]), physics_failed=record.pop("physics_failed", False))
+                            lost_track=bool(record["lost_track"]), physics_failed=record.pop("physics_failed", False),
+                            grip_best_s=record.get("grip_best_s"))
                         records.append(record)
                 completed |= finished
                 if bool(completed.all()):
@@ -739,12 +779,15 @@ def evaluate(trainer, object_names, plan, args):
     if set(counts.values()) != {args.episodes_per_object}:
         raise RuntimeError("Episodes per object differ from the plan: {}".format(counts))
     facts = {"num_envs": n, "waves": len(plan), "control_steps": steps,
-             "max_episode_length": int(raw.max_episode_length), "hold_steps": int(raw.hold_steps),
+             "max_episode_length": int(raw.max_episode_length),
+             "hold_steps": None if stable_grip else int(raw.hold_steps),
              "task_level": raw.table_level, "deterministic_policy": bool(agent.policy.deterministic),
              "scalers_unchanged": True,
              "visibility_source": ("env.perception" if tracker is not None
                                    else "command-line cameras" if front_camera is not None else None),
              "perception": tracker.settings if tracker is not None else None}
+    if stable_grip:
+        facts["success_mode"] = "stable_grip"
     return records, facts
 
 
@@ -880,6 +923,8 @@ def main(argv=None):
     try:
         if run["task_level"] is not None and raw.table_level != run["task_level"]:
             raise RuntimeError("Expected {}, environment loaded {}".format(run["task_level"], raw.table_level))
+        if ("stableGrip" in run["task"]) != getattr(raw, "stable_grip_enabled", False):
+            raise RuntimeError("Environment success criterion differs from the saved stableGrip setting")
         records, facts = evaluate(trainer, names, plan, args)
     finally:
         if getattr(raw, "viewer", None) is not None:

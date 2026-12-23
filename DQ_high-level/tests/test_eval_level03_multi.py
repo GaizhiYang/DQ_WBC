@@ -101,6 +101,12 @@ class OutcomeTests(unittest.TestCase):
             "success", "chassis_collision", "object_fell", "robot_fell", "lost_track", "arm_tracking_fail",
             "timeout_dropped", "timeout_knocked_over", "timeout_no_grasp", "other")))
 
+    def test_stable_grip_timeouts_ignore_legacy_lift(self):
+        self.assertEqual(outcome(timeout=True, ever_lifted=True, grip_best_s=0.), "timeout_no_grasp")
+        self.assertEqual(outcome(timeout=True, grip_best_s=.5), "timeout_short_grip")
+        self.assertEqual(outcome(timeout=True, hard_failure=True, object_fell=True, grip_best_s=.5),
+                         "object_fell")
+
 
 class PlanTests(unittest.TestCase):
     def test_waves_cover_the_episodes_exactly(self):
@@ -360,6 +366,23 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(task["level02Conveyor"]["entryInset"], .3)
         self.assertEqual(env["D1_bench_task_level"], "Level03")
         self.assertNotIn("level02Conveyor", E.evaluation_task({"D1_bench_task_level": "Level02"}))
+
+    def test_level02_reports_saved_stable_grip_thresholds(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.make_run(root, level="Level02")
+            self.assertNotIn("stableGrip", E.load_run(run, 25000)["task"])
+            path = run / "DQ_teacher_d1_piper.yaml"
+            cfg = yaml.safe_load(path.read_text())
+            grip = {"enabled": True, "forceThreshold": .7, "clearanceThreshold": .03, "holdSeconds": 2.}
+            cfg["env"]["stableGrip"] = grip
+            path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+            self.assertEqual(E.load_run(run, 25000)["task"]["stableGrip"], grip)
+            text = self.dry_run("--run_dir", str(run))
+            self.assertIn("Success: stable grip", text)
+            self.assertIn("0.7 N each", text)
+            self.assertIn("0.03 m above the belt for 2 s continuously", text)
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.dry_run("--run_dir", str(run), "--motion_level", "Level03")
 
     def test_level02_override_reaches_teacher_and_does_not_mutate_the_run(self):
         with tempfile.TemporaryDirectory() as root:
@@ -622,6 +645,51 @@ def evaluation_harness(torch):
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "the evaluation loop needs torch")
 class EvaluationLoopTests(unittest.TestCase):
+    def test_stable_grip_below_legacy_lift_and_interrupted_hold(self):
+        import torch
+        modules, Agent = evaluation_harness(torch)
+        task = FakeTask(torch)
+        task.table_level = "Level02"
+        task.stable_grip_enabled = True
+        task.grip_hold_seconds = torch.zeros(4)
+        task.grip_best_seconds = torch.zeros(4)
+        original_step = task.step
+
+        def step(actions):
+            original_step(actions)
+            task.lifted_object.zero_()  # successful object never reached the legacy lift height
+            task.grip_hold_seconds[0] = task.progress_buf[0] * .16
+            task.grip_best_seconds[0] = task.grip_hold_seconds[0]
+            task.grip_best_seconds[1] = .16  # qualifying grasp was lost before timeout
+
+        task.step = step
+        trainer = SimpleNamespace(env=FakeWrapper(task), agents=Agent(), timesteps=100)
+        args = SimpleNamespace(seed=7, envs_per_object=2, episodes_per_object=2, tip_deg=45., closure_radius=.2)
+        with mock.patch.dict(sys.modules, modules):
+            records, facts = E.evaluate(trainer, ["a", "b"], [2], args)
+        self.assertEqual(facts["success_mode"], "stable_grip")
+        self.assertIsNone(facts["hold_steps"])
+        by_env = {row["env_id"]: row for row in records}
+        self.assertEqual(by_env[0]["outcome"], "success")
+        self.assertFalse(by_env[0]["ever_lifted"])
+        self.assertIsNone(by_env[0]["first_lift_s"])
+        self.assertAlmostEqual(by_env[0]["grip_hold_s"], .64)
+        self.assertEqual(by_env[1]["outcome"], "timeout_short_grip")
+        self.assertAlmostEqual(by_env[1]["grip_best_s"], .16)
+        self.assertEqual(by_env[1]["grip_hold_s"], 0.)
+        summary = E.summarize(records, task.obj_list)
+        self.assertEqual(summary["overall"]["success_rate"], .25)
+        self.assertEqual(summary["overall"]["ever_lifted_rate"], 0.)
+        self.assertEqual(summary["overall"]["grip_with_clearance_rate"], .5)
+        self.assertAlmostEqual(summary["per_object"]["a"]["grip_best_median_s"], .32)
+        self.assertIn("short", E.format_table(summary).splitlines()[0])
+        with tempfile.TemporaryDirectory() as root:
+            E.write_outputs(root, summary, records)
+            with (Path(root) / "episodes.csv").open() as stream:
+                rows = {int(row["env_id"]): row for row in csv.DictReader(stream)}
+        self.assertAlmostEqual(float(rows[0]["grip_hold_s"]), .64)
+        self.assertAlmostEqual(float(rows[1]["grip_best_s"]), .16)
+
     def test_conveyor_columns_preserve_each_episode_direction_and_speed(self):
         import torch
         modules, Agent = evaluation_harness(torch)

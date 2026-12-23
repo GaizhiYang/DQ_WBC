@@ -443,6 +443,70 @@ def apply_wheel_table_config(cfg, args, saved=None, *, is_eval=False):
         raise ValueError("--wheel_table_penalty requires --robot_profile d1_piper_l and --motion_level Level02")
 
 
+STABLE_GRIP_DEFAULTS = {
+    "enabled": False, "forceThreshold": 0.5, "clearanceThreshold": 0.02, "holdSeconds": 1.5,
+}
+STABLE_GRIP_SCALES = {"grip": 5.0, "lifting": 2.0, "pick_up": 50.0}
+
+
+def stable_grip_config(env_cfg):
+    """Read the Level02 grip criterion. Older YAMLs retain height-based success."""
+    supplied = env_cfg.get("stableGrip", {})
+    if not isinstance(supplied, dict) or supplied.keys() - STABLE_GRIP_DEFAULTS.keys():
+        raise ValueError(f"env.stableGrip expects a mapping with keys from {sorted(STABLE_GRIP_DEFAULTS)}")
+    settings = dict(STABLE_GRIP_DEFAULTS, **supplied)
+    if type(settings["enabled"]) is not bool:
+        raise ValueError("env.stableGrip.enabled must be a boolean")
+    for name in ("forceThreshold", "clearanceThreshold", "holdSeconds"):
+        value = settings[name]
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"env.stableGrip.{name} must be positive and finite")
+    return settings
+
+
+def apply_stable_grip_config(cfg, args, saved=None, *, is_eval=False):
+    """Restore the saved task definition together with its reward scales."""
+    env = cfg["env"]
+    requested = getattr(args, "stable_grip", None)
+    if env.get("robotProfile") != "d1_piper_l" and "stableGrip" not in env and not requested:
+        return
+    saved_scales = {}
+    if args.checkpoint and (is_eval or args.resume):
+        metadata, saved_env, saved_reward = saved or ({}, {}, {})
+        settings = stable_grip_config(saved_env)
+        if "stableGrip" not in saved_env:
+            settings["enabled"] = bool(metadata.get("stable_grip", False))
+        if requested is not None and requested != settings["enabled"]:
+            flag = "--stable_grip" if requested else "--no_stable_grip"
+            raise ValueError(f"{flag} conflicts with the checkpoint's saved success rule")
+        if settings["enabled"] and getattr(args, "motion_level", None) is None:
+            env["D1_bench_task_level"] = saved_env.get("D1_bench_task_level") or "Level02"
+        saved_scales = saved_reward.get("scales", {})
+    else:
+        settings = stable_grip_config(env)
+        if requested is not None:
+            settings["enabled"] = requested
+    env["stableGrip"] = settings
+    if not settings["enabled"]:
+        scales = cfg.get("reward", {}).get("scales", {})
+        # A previously resolved stable-grip YAML may be reused for a legacy run.
+        if "grip" in scales:
+            scales.pop("grip")
+            scales.update(lifting=0.8, pick_up=50.0)
+        for key in ("lifting", "pick_up"):
+            if key in saved_scales:
+                scales[key] = saved_scales[key]
+        return
+    if env.get("robotProfile") != "d1_piper_l" or env.get("D1_bench_task_level") != "Level02":
+        raise ValueError("--stable_grip requires --robot_profile d1_piper_l and --motion_level Level02")
+    reward = cfg.setdefault("reward", {})
+    if (getattr(args, "approach_shaping", None) or reward.get("approachShaping", "record")) != "record":
+        raise ValueError("--stable_grip replaces the lift reward and requires --approach_shaping record")
+    scales = reward.setdefault("scales", {})
+    for key, default in STABLE_GRIP_SCALES.items():
+        scales[key] = saved_scales.get(key, default)
+
+
 def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     """Apply entrypoint overrides without changing the planned reward horizon."""
     if args.timesteps <= 0:
@@ -504,6 +568,7 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     if getattr(args, "motion_level", None) is not None:
         env_cfg["D1_bench_task_level"] = args.motion_level
     apply_wheel_table_config(cfg, args, saved, is_eval=is_eval)
+    apply_stable_grip_config(cfg, args, saved, is_eval=is_eval)
     if getattr(args, "level03_preset", None) is not None:
         apply_level03_preset(env_cfg, args.level03_preset)
     env_cfg["level03Motion"] = level03_motion_config(env_cfg)
@@ -1398,6 +1463,12 @@ def get_parser():
                         help="Critic screening chunk size; every archived configuration is still visited.")
     parser.add_argument("--success_mode", choices=("legacy", "hold"), default=None,
                         help="Compatibility option: legacy and hold use the same 633_test_pro success rule.")
+    grip = parser.add_mutually_exclusive_group()
+    grip.add_argument("--stable_grip", action="store_true",
+                      help="D1 Level02: reward bilateral grip, belt clearance and sustained holding.")
+    grip.add_argument("--no_stable_grip", dest="stable_grip", action="store_false",
+                      help="Use the original height-based lift and hold task.")
+    parser.set_defaults(stable_grip=None)
     parser.add_argument("--eval_episodes", type=int, default=2000,
                         help="Number of completed episodes in eval_sgs_teacher.py.")
     parser.add_argument("--eval_output", type=str, default=None,

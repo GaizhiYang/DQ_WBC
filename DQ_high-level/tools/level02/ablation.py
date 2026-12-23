@@ -131,7 +131,7 @@ def reduce_angles(source, work):
     print((work / "rotate90.csv").read_text())
 
 
-def summarize(root, count=26):
+def summarize(root, count=26, stable_grip=False):
     import csv, json, statistics
     from collections import Counter
     from datetime import datetime
@@ -142,10 +142,13 @@ def summarize(root, count=26):
     def rate(rows, key='success'):
         return 100 * sum(r[key] == 'True' for r in rows) / len(rows)
 
+    tag = 'stable_grip_' if stable_grip else ''
     for run in sorted(root.glob(f'd1-piper-pick-shapes{count}-*/*_level02_shapes{count}_s*')):
         for f in sorted(run.glob('eval/level02_agent_30000_seed2026_*/episodes.csv'), reverse=True):
             meta = json.loads(f.with_name('summary.json').read_text())
             if meta['checkpoint_step'] != 30000 or meta['environment']['task_level'] != 'Level02':
+                continue
+            if (meta['environment'].get('success_mode') == 'stable_grip') != stable_grip:
                 continue
             s = meta['settings']
             if (s['seed'], s['episodes_per_object'], s['envs_per_object']) != (2026, 100, 20):
@@ -158,7 +161,11 @@ def summarize(root, count=26):
             difficult = [r for r in rows if r['object'] in hard]
             other = [r for r in rows if r['object'] not in hard]
             out = {'全部': rate(rows), '难6': rate(difficult), f'其余{count-len(hard)}': rate(other),
-                   '难6近距闭爪': rate(difficult, 'closure_found'), '难6抬起': rate(difficult, 'ever_lifted')}
+                   '难6近距闭爪': rate(difficult, 'closure_found')}
+            if stable_grip:
+                out['难6夹持离带'] = 100 * sum(float(r['grip_best_s']) > 0 for r in difficult) / len(difficult)
+            else:
+                out['难6抬起'] = rate(difficult, 'ever_lifted')
             for obj in hard + sorted(set(counts) - set(hard)):
                 out[obj] = rate([r for r in rows if r['object'] == obj])
             results[run.name] = out, str(f)
@@ -166,8 +173,9 @@ def summarize(root, count=26):
 
     if not results:
         objects = 'shapes' if count == 45 else 'shapes26'
-        raise SystemExit(f'没有找到完整的 30k 标准评估，请先完成训练并执行 OBJECTS={objects} bash DQ_high-level/level02.sh eval。')
-    dest = Path(f'level02_shapes{count}_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '.csv')
+        flag = ' --stable_grip' if stable_grip else ''
+        raise SystemExit(f'没有找到完整的 30k 标准评估，请先完成训练并执行 OBJECTS={objects} bash DQ_high-level/level02.sh eval{flag}。')
+    dest = Path(f'{tag}level02_shapes{count}_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '.csv')
     with dest.open('x', encoding='utf-8-sig', newline='') as stream:
         writer = csv.writer(stream)
         keys = list(next(iter(results.values()))[0])
@@ -182,7 +190,7 @@ def summarize(root, count=26):
         for key in keys[:3]:
             diff = []
             for seed in (44, 45, 46):
-                w, t = [results.get(f'{p}{bank}_current_time_level02_shapes{count}_s{seed}')
+                w, t = [results.get(f'{p}{bank}_current_time_{tag}level02_shapes{count}_s{seed}')
                         for p in ('hybrid_wide', 'esra_aligned')]
                 if w and t:
                     diff.append(w[0][key] - t[0][key])
@@ -202,6 +210,7 @@ def main():
     parser.add_argument("--episodes-per-object", type=int, default=100)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--no-wandb", action="store_true")
+    parser.add_argument("--stable_grip", action="store_true")
     a = parser.parse_args()
     objects = os.environ.get("OBJECTS") or "shapes26"
     if objects == "shapes45":
@@ -210,7 +219,7 @@ def main():
         parser.error("Use OBJECTS=shapes26 or OBJECTS=shapes (45 objects)")
     count = 45 if objects == "shapes" else 26
     if a.action == "summarize":
-        return summarize(HIGH / "DQ_teacher", count)
+        return summarize(HIGH / "DQ_teacher", count, a.stable_grip)
     if not a.variant:
         parser.error("Choose a variant")
     if a.variant in ANGLE_BASELINES and a.action != "angles":
@@ -224,7 +233,8 @@ def main():
         prefix = "esra" if a.variant == "t" else f"hybrid_{a.variant}"
     else:
         prefix = f"hybrid_wide_{a.variant}"
-    name = f"{prefix}_current_time_level02_shapes{count}_s{a.seed}"
+    tag = "stable_grip_" if a.stable_grip else ""
+    name = f"{prefix}_current_time_{tag}level02_shapes{count}_s{a.seed}"
     os.chdir(HIGH)
     parent = os.environ.get("EXPERIMENT_DIR") or f"DQ_teacher/d1-piper-pick-shapes{count}-ekf"
     run = Path(parent) / name
@@ -244,6 +254,8 @@ def main():
                  "--esra_privileged_critic --margin_reward --margin_potential current_time "
                  "--hybrid_grasp wide --esra_checkpoint_tokens --stop_after").split()
         flags.append(str(a.steps))
+        if a.stable_grip:
+            flags.append("--stable_grip")
         if a.variant in BANK_VARIANTS:
             suffix = a.variant[len(variant):]
             if suffix == "_limit_v4":

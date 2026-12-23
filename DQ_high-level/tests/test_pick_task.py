@@ -15,12 +15,16 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from envs.b1z1_pickmulti import B1Z1PickMulti
+from envs.d1_piper_pickmulti import D1PiperPickMulti
 from utils.pick_success import RollingEpisodeSuccess
+from utils.stable_grip import StableGrip
+from utils.config import STABLE_GRIP_DEFAULTS, STABLE_GRIP_SCALES
 
 
-def make_task(eval_mode=False, reward_scales=None, num_envs=1, wandb_enabled=False):
+def make_task(eval_mode=False, reward_scales=None, num_envs=1, wandb_enabled=False,
+              task_type=B1Z1PickMulti):
     """Supply only state used by the real termination and reward methods."""
-    task = object.__new__(B1Z1PickMulti)
+    task = object.__new__(task_type)
     task.device = "cpu"
     task.num_environments = num_envs
     task.global_step_counter = 0  # Multi-object success-rate logging.
@@ -86,6 +90,46 @@ def enable_sgs(task, config_ids, family_ids=(0, 1, 2),
 
 
 class PickTaskTests(unittest.TestCase):
+    def test_stable_grip_uses_tool_axis_and_elapsed_time_even_at_timeout(self):
+        for eval_mode in (False, True):
+            task = make_task(eval_mode, STABLE_GRIP_SCALES, 4, task_type=D1PiperPickMulti)
+            task.stable_grip_enabled = True
+            task._grip = StableGrip(4, "cpu", STABLE_GRIP_DEFAULTS, .02)
+            task.grip_hold_seconds = task._grip.hold_seconds
+            task.grip_best_seconds = task._grip.best_seconds
+            task._grip_fingers = torch.tensor([2, 0])
+            task._grip_hulls = torch.tensor([[[0.], [0.], [-.045]]])
+            # Rotate TCP by +90 degrees about world Z, so TCP +Y is world -X.
+            task.ee_orn = torch.tensor([[0., 0., .5**.5, .5**.5]]).repeat(4, 1)
+            task._contact_forces = torch.zeros(4, 3, 3)
+            task._contact_forces[:, 2, 0] = 1.
+            task._contact_forces[:, 0, 0] = -1.
+            task._contact_forces[2] *= -1.
+            task._cube_root_states[:2, 2] = .575  # Clear by 3 cm, legacy lift false.
+            task._cube_root_states[3, 2] = .555   # Pinched, but only 1 cm clear.
+            task.actions[:, 6] = 1.
+            task.progress_buf.fill_(89)
+            task.dt = .02
+            total = torch.zeros(4)
+            for i in range(11):  # First sample + 5 x 0.14 + 5 x 0.16 s.
+                task.control_freq_low = 7 if i % 2 else 8
+                if i == 10:
+                    task.table_chassis_collision[1] = True
+                total += step_task(task)
+                if i < 10:
+                    self.assertFalse(task.pick_success.any())
+            self.assertEqual(task.pick_success.tolist(), [True, False, False, False])
+            self.assertEqual(task.timeout_buf.tolist(), [False, False, True, True])
+            self.assertFalse(task.lifted_object.any())
+            self.assertTrue(torch.allclose(total, torch.tensor([57., 2.+5.*1.34/1.5, 0., 6.])))
+            self.assertFalse(step_task(task).any())
+            self.assertEqual(task.success_counter.tolist(), [1, 0, 0, 0])
+            task.curr_height = task.highest_object = torch.zeros(4)
+            task._reset_pick_state(torch.tensor([0]))
+            self.assertEqual(task.grip_best_seconds[0], 0.)
+            self.assertGreater(task.grip_best_seconds[1], 1.3)
+            self.assertEqual(task._grip.best_lift[0], 0.)
+
     def test_train_and_eval_require_ten_steps_and_award_success_only_once(self):
         traces = []
         for eval_mode in (False, True):

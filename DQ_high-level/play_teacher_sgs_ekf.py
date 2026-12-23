@@ -187,6 +187,8 @@ def record(args, planned_timesteps):
                "hold_steps": raw.hold_steps, "deterministic_policy": True,
                "action_scaling": raw.action_scaling, "fps": args.fps,
                "terminal_still_seconds": 1.0, "episodes": []}
+    if getattr(raw, "stable_grip_enabled", False):
+        summary.update(success_mode="stable_grip", hold_steps=None, stableGrip=raw.cfg["env"]["stableGrip"])
     try:
         if raw.sgs_enabled or not raw.eval:
             raise RuntimeError("Recording requires ordinary-reset evaluation with SGS disabled")
@@ -230,6 +232,8 @@ def record(args, planned_timesteps):
                           "minimum_ee_object_distance_m": minimum_ee_distance,
                           "maximum_object_lift_m": maximum_lift,
                           "simulation_seconds": elapsed, "video": path.name, "video_frames": video.frames}
+                if summary["success_mode"] == "stable_grip":
+                    result["grip_best_s"] = float(raw.grip_best_seconds[0])
                 summary["episodes"].append(result)
                 print("Episode {}/{}: {} ({:.2f}s) -> {}".format(episode, args.episodes, status, elapsed, path), flush=True)
     except BaseException as exc:

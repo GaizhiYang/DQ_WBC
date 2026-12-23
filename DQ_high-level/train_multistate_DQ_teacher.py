@@ -27,7 +27,8 @@ from utils.config import (load_cfg, get_params, copy_cfg, configure_teacher_expe
                           apply_ee_delta_limits, apply_critic_history_config, saved_history_frames,
                           teacher_robot_start_pose, validate_teacher_robot_config, apply_esra_config,
                           select_objects, apply_velocity_obs_config, apply_perception_config, validate_shape_bank,
-                          apply_hybrid_grasp_config, validate_hybrid_grasp_config)
+                          apply_hybrid_grasp_config, validate_hybrid_grasp_config,
+                          stable_grip_config)
 import utils.wrapper as wrapper
 import time
 from legged_gym.envs.manip_loco.b1z1_config import B1Z1RoughCfg
@@ -646,6 +647,10 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     args.hybrid_action_head = hybrid_settings["actionHead"]
     args.hybrid_speed_mode = hybrid_settings["speedMode"]
     args.execution_feedback = hybrid_settings["executionFeedback"]
+    grip_settings = stable_grip_config(cfg["env"])
+    args.stable_grip = grip_settings["enabled"]
+    if args.stable_grip:
+        cprint(f"Level02 stable grip: {grip_settings}", "yellow")
     if not is_eval:
         # The run writer intentionally keeps an existing YAML and metadata.
         # Mixing two architectures under the same name would make it unloadable.
@@ -656,8 +661,14 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
             if bool(previous.get("hybrid_grasp")) != args.hybrid_grasp:
                 raise ValueError("RUN_NAME already belongs to a different hybrid_grasp setting. "
                                  "Use a new run name for the other policy.")
-            if args.hybrid_grasp or asset.get("shapeBank"):
+            if args.hybrid_grasp or asset.get("shapeBank") or args.stable_grip or previous.get("stable_grip"):
                 saved_cfg = load_cfg(metadata_path.parent / Path(metadata["config_file"]).name)
+                saved_grip = stable_grip_config(saved_cfg["env"])
+                if (args.stable_grip or saved_grip["enabled"]) and (
+                        saved_grip != grip_settings or any(
+                            saved_cfg["reward"]["scales"].get(k) != cfg["reward"]["scales"].get(k)
+                            for k in ("grip", "lifting", "pick_up"))):
+                    raise ValueError("RUN_NAME already uses a different grip task. Use a new run name.")
                 saved_asset = saved_cfg["env"]["asset"]
                 if (saved_asset.get("shapeBank") != asset.get("shapeBank")
                         or saved_asset.get("shapeBankSha256") != asset.get("shapeBankSha256")):
@@ -871,6 +882,9 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
                 wandb.save(source, policy='now')
         if args.hybrid_grasp:
             for source in ('modules/hybrid_grasp.py', 'utils/hybrid_ppo.py'):
+                wandb.save(source, policy='now')
+        if args.stable_grip:
+            for source in ('utils/stable_grip.py', 'utils/grip_clearance.py'):
                 wandb.save(source, policy='now')
     if not args.eval:
         if not os.path.exists(os.path.join(args.experiment_dir, args.wandb_name, cfg_file)):

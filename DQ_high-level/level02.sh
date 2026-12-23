@@ -6,6 +6,14 @@ cd "$(dirname "$0")"
 helper="$PWD/tools/level02/ablation.py"
 group=${1:?Usage: bash level02.sh wide|wide_v1|wide_limit_v4|wide_feedback_limit_v4|wide_single_feedback_limit_v4|wide_single_limit_v4|wide_single_feedback_wheel_limit_v4|wide_single_wheel_limit_v4|wide_speed_v4|wide_speed_off_v4|wide_speed_shared_v4|wide_speed_pos_v4|wide_speed_rot_v4|wide_rotfb_limit_v4|wide_j5fb_limit_v4|wide_limit_v3_xdown|wide_local_v4|aligned_t|nearest|no_pose|no_rot|no_pos|current|no_lock|no_margin|gfm_t|gfm|dqnet|eval|angles. Append _v2, _v3, _v3_tcp, _v3_xdown or _v4 to select a bank. Use _limit_v4 for V4 ablations with the arm penalty.}
 shift
+# Keep the old and new tasks in separate directories, including ablations and eval.
+grip=()
+forward=()
+for arg in "$@"; do
+    if [[ $arg == --stable_grip ]]; then grip=(--stable_grip)
+    else forward+=("$arg"); fi
+done
+set -- "${forward[@]}"
 declare -A feedback_modes=(
     [wide_feedback_limit_v4]=both [wide_rotfb_limit_v4]=rotation [wide_j5fb_limit_v4]=j5
     [wide_single_feedback_limit_v4]=both [wide_single_limit_v4]=''
@@ -34,6 +42,7 @@ esac
 export SEED=${SEED:-44} TIMESTEPS=120000 NUM_ENVS=${NUM_ENVS:-8192}
 base=DQ_teacher/d1-piper-pick-shapes$count
 suffix=level02_shapes${count}_s$SEED
+if (( ${#grip[@]} )); then suffix=stable_grip_$suffix; fi
 export EXPERIMENT_DIR=$base-ekf
 versions=(v2 v3 v3_tcp v3_xdown v4)
 ablations=(aligned_t nearest no_pose no_rot no_pos current no_lock)
@@ -57,7 +66,7 @@ for version in "${versions[@]}"; do
 done
 
 if [[ $group == angles ]]; then
-    exec python "$helper" angles "${1:-wide}" --seed "$SEED" "${@:2}"
+    exec python "$helper" angles "${1:-wide}" --seed "$SEED" "${grip[@]}" "${@:2}"
 fi
 
 if [[ $group == eval ]]; then
@@ -97,19 +106,19 @@ PY
             bash eval_level03_multi.sh --run_dir "$run" --motion_level Level02 --checkpoint 30000 \
                 --seed 2026 --envs_per_object 20 --episodes_per_object 100 "$@"
         else
-            python "$helper" eval "$key" --seed "$SEED" "$@"
+            python "$helper" eval "$key" --seed "$SEED" "${grip[@]}" "$@"
         fi
     done
-    if [[ " $* " != *" --dry-run "* ]]; then (cd .. && python "$helper" summarize); fi
+    if [[ " $* " != *" --dry-run "* ]]; then (cd .. && python "$helper" summarize "${grip[@]}"); fi
     exit 0
 fi
 
 for key in "${ablations[@]}"; do
-    if [[ $group == "$key" ]]; then exec python "$helper" train "$group" --seed "$SEED" "$@"; fi
+    if [[ $group == "$key" ]]; then exec python "$helper" train "$group" --seed "$SEED" "${grip[@]}" "$@"; fi
 done
 
 launcher=train_teacher_d1_piper_ekf.sh
-args=(--motion_level Level02 --stop_after 30000)
+args=(--motion_level Level02 --stop_after 30000 "${grip[@]}")
 forecast=(--future_pose_horizons 0.30 0.60 0.90)
 reach=(--reach_model new:mlp --reach_online --reach_goal position --esra_privileged_critic)
 case "$recipe" in

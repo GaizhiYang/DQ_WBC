@@ -68,6 +68,9 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self._source_body_properties = read_urdf_body_properties(ASSET_PATH)
         cfg = kwargs['cfg']
         settings = cfg['env']
+        self.stable_grip_enabled = settings.get('stableGrip', {}).get('enabled', False)
+        if self.stable_grip_enabled and settings.get('D1_bench_task_level') != 'Level02':
+            raise ValueError('stableGrip requires the Level02 conveyor')
         self.arm_limit_start_rad = math.radians(cfg['reward'].get('armLimitStartDeg', 10.))
         if not math.isfinite(self.arm_limit_start_rad) or self.arm_limit_start_rad <= 0:
             raise ValueError('reward.armLimitStartDeg must be finite and positive')
@@ -197,6 +200,16 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self.init_ee_goal_cart = self.curr_ee_goal_cart.clone()
         self.torque_limits[:] = self.torque_limits.new_tensor(self.robot_spec.ordered('effort', self.dof_names))
         self._init_arm_control()
+        if self.stable_grip_enabled:
+            from utils.grip_clearance import build_collision_hulls
+            from utils.stable_grip import StableGrip
+            self._grip_fingers = torch.tensor(
+                [self.body_names_to_idx[name] for name in ('gripper_link1', 'gripper_link2')],
+                device=self.device)
+            self._grip_hulls = build_collision_hulls(self.cfg['env']['asset'], self.multi_obj, self.device)
+            self._grip = StableGrip(self.num_envs, self.device, self.cfg['env']['stableGrip'], self.dt)
+            self.grip_hold_seconds = self._grip.hold_seconds
+            self.grip_best_seconds = self._grip.best_seconds
         if self.conveyor_cfg is not None:
             self.physics_failed = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
             self._failed_ids = self.physics_failed.nonzero().flatten()
@@ -205,6 +218,37 @@ class D1PiperPickMulti(B1Z1PickMulti):
             self._physics_frame = tuple(t.view(self.num_envs, -1) for t in (
                 self._root_states, self._dof_state, self._rigid_body_state))
             self._before_action = tuple(t.clone() for t in self._physics_frame)
+
+    def _reset_pick_state(self, env_ids):
+        super()._reset_pick_state(env_ids)
+        if self.stable_grip_enabled:
+            self._grip.reset(env_ids)
+
+    def _advance_stable_grip(self):
+        """Use the end-of-action contact sample, once after all hard failure checks."""
+        from utils.grip_clearance import clearance
+        opening_axis = quat_apply(self.ee_orn, self.ee_orn.new_tensor([0., 1., 0.]).expand(self.num_envs, -1))
+        forces = self._contact_forces.index_select(1, self._grip_fingers)
+        force_y = (forces * opening_axis[:, None, :]).sum(-1)
+        height = clearance(self._cube_root_states, self.table_heights, self._grip_hulls)
+        success = self._grip.update(force_y, height, self.control_freq_low,
+                                    self._terminate_buf.bool(), self.pick_success_recorded)
+        diagnostics = self.extras.setdefault('diagnostics', {})
+        diagnostics['Grip / bilateral fraction'] = self._grip.pinched.float().mean()
+        diagnostics['Grip / held clear fraction'] = self._grip.valid.float().mean()
+        diagnostics['Grip / mean hold seconds'] = self.grip_hold_seconds.mean()
+        # Preserve the generic consecutive-sample counters for diagnostics only.
+        count = torch.where(self._grip.valid, self.pick_counter + 1, 0)
+        return count, torch.maximum(count, self.best_pick_counter), count > self.best_pick_counter, success
+
+    def _reward_grip(self):
+        # compute_reward scales the first return value in place.
+        return self._grip.grip_gain.clone(), self._grip.grip_gain
+
+    def _reward_lifting(self):
+        if self.stable_grip_enabled:
+            return self._grip.lift_gain.clone(), self._grip.lift_gain
+        return super()._reward_lifting()
 
     def _guard_conveyor_physics(self):
         """Stop a divergent articulation before another controller/solver tick."""

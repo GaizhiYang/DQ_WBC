@@ -127,6 +127,8 @@ def evaluate_teacher(trainer, episodes):
             "success_mode": "hold", "hold_steps": env.hold_steps,
             "start_distance": 2.0, "task_level": "Level02",
             "sampler_mode": "disabled"}
+    if env.cfg["env"].get("stableGrip", {}).get("enabled", False):
+        result.update(success_mode="stable_grip", hold_steps=None, stableGrip=env.cfg["env"]["stableGrip"])
     if has_clock:
         result.update({"time_reference_seconds": t_ref,
                        "success_time_mean_seconds": (sum(success_seconds) / len(success_seconds)

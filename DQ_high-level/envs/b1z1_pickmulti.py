@@ -1318,7 +1318,7 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
     def check_termination(self):
         super().check_termination()
 
-        # One grasp/lift definition for shaping, holding and evaluation.
+        # Keep the legacy lift signal for approach/margin shaping and diagnostics.
         cube_height = self._cube_root_states[:, 2]
         box_pos = self._cube_root_states[:, :3]
         d1 = torch.norm(box_pos - self.ee_pos, dim=-1)
@@ -1363,9 +1363,12 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
             # as success even if a previous callback already latched completion.
             self.pick_success_recorded[self.table_chassis_collision] = False
         self.reset_buf[:] |= self._terminate_buf
-        count, best_count, progress, success = advance_pick_hold(
-            self.lifted_object, self._terminate_buf.bool(), self.pick_counter,
-            self.best_pick_counter, self.pick_success_recorded, self.hold_steps)
+        if getattr(self, "stable_grip_enabled", False):
+            count, best_count, progress, success = self._advance_stable_grip()
+        else:
+            count, best_count, progress, success = advance_pick_hold(
+                self.lifted_object, self._terminate_buf.bool(), self.pick_counter,
+                self.best_pick_counter, self.pick_success_recorded, self.hold_steps)
         self.pick_counter[:] = count
         self.best_pick_counter[:] = best_count
         self.pick_hold_progress[:] = progress
@@ -1472,13 +1475,20 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         """
         closest = self.closest_dist[env_ids].clamp_min(0.)
         approach_gap = (self.curr_dist[env_ids] - closest).clamp_min(0.)
-        highest = self.highest_object[env_ids]
-        # A fresh episode has no height record yet (-1); its gap is zero.
-        lift_gap = torch.where(highest < 0, torch.zeros_like(highest),
-                               (highest - self.curr_height[env_ids]).clamp_min(0.))
-        hold = self.pick_counter[env_ids].float() / self.hold_steps
-        best_hold = self.best_pick_counter[env_ids].float() / self.hold_steps
-        lifted = self.lifted_object[env_ids].float()
+        if getattr(self, "stable_grip_enabled", False):
+            grip = self._grip
+            lift_gap = (grip.best_lift[env_ids] - grip.lift[env_ids]) * grip.height
+            hold = (grip.hold_seconds[env_ids] / grip.duration).clamp(max=1.)
+            best_hold = (grip.best_seconds[env_ids] / grip.duration).clamp(max=1.)
+            lifted = grip.valid[env_ids].float()
+        else:
+            highest = self.highest_object[env_ids]
+            # A fresh episode has no height record yet (-1); its gap is zero.
+            lift_gap = torch.where(highest < 0, torch.zeros_like(highest),
+                                   (highest - self.curr_height[env_ids]).clamp_min(0.))
+            hold = self.pick_counter[env_ids].float() / self.hold_steps
+            best_hold = self.best_pick_counter[env_ids].float() / self.hold_steps
+            lifted = self.lifted_object[env_ids].float()
         command = torch.full_like(closest, float(self._command_reward_factor()))
         return torch.stack((closest, approach_gap, lift_gap, hold, best_hold, lifted, command), dim=-1)
     

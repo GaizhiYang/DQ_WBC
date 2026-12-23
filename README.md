@@ -4,12 +4,34 @@
 
 种子 44，训练到 30,000 步。传送带沿 ±Y 直线运动，速度 0.30～0.50 m/s，带面宽 0.30 m，高 0.30～0.60 m，物体初始偏航角随机偏移 ±180°。[场景与动作限幅配置](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml)
 
-### V4 候选库，45 件物体，单头 Wide 调速
+### V4 候选库，45 件物体，单头 Wide 夹稳任务（关闭调速）
 
-传送带宽 30 cm，每侧间隙 2 cm，左右桌体各宽 3 cm，总宽 40 cm。五组均使用五维执行反馈、关节贴限惩罚（−0.1）和轮碰惩罚（−0.05）。每组有独立的实验目录。优先跑前三组，判断独立调速能否胜过原步长和统一调速。
+**双指持续夹持，物体最低点离带至少 2 cm，两项同时保持 1.5 秒即成功。** 第一次同时满足时从 0 开始计时，按每步实际经过的 0.14 或 0.16 秒累加。任一项中断就重新计时。
 
 ```bash
-# 主实验，平移和旋转独立调速
+# 单头 Wide，五维执行反馈，关节贴限惩罚 −0.1，轮碰惩罚 −0.05
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh wide_single_feedback_wheel_limit_v4 --stable_grip
+# 评估夹稳任务的 30,000 步检查点
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh eval --stable_grip
+```
+
+| 奖励 | 何时给分 | 每回合最多 |
+| --- | --- | ---: |
+| `grip` | 双指连续夹持时间刷新记录，按 1.5 秒的完成比例给增量，允许物体仍在带上 | 5 |
+| `lifting` | 连续两次采样都夹住，按离带高度的新纪录给增量，2 cm 封顶 | 2 |
+| `pick_up` | 达到成功判据时一次发放 | 50 |
+
+夹持用双指净接触力在夹爪坐标系 Y 轴的分量估计，第一指小于 −0.5 N，第二指大于 +0.5 N。离带高度取物体当前姿态下碰撞网格的最低点到带面的垂直距离。阈值见 [env.stableGrip](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml)。评估表中的 `grip_best_s` 为本回合两项同时满足的最长时间，`ever_lifted` 仍记录旧的 20 cm 抬升指标。
+
+加 `--stable_grip` 的训练、评估结果单独保存。省略该参数沿用原来的抬升任务。比较策略时请使用相同成功判据。
+
+<details>
+<summary>历史实验命令（旧抬升任务，单头 Wide 调速对照）</summary>
+
+传送带宽 30 cm，每侧间隙 2 cm，左右桌体各宽 3 cm，总宽 40 cm。五组均使用五维执行反馈、关节贴限惩罚（−0.1）和轮碰惩罚（−0.05）。每组有独立的实验目录。
+
+```bash
+# 平移和旋转独立调速
 OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh wide_speed_v4
 # 原单头 Wide，关闭调速
 OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh wide_speed_off_v4
@@ -23,7 +45,9 @@ OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh wide_speed_rot_v4
 
 策略先定抓取目标，再对限幅后的平移和旋转增量分别乘以 0～1 的系数。可学习系数经 sigmoid 映射，初始无噪声值为 0.9，未调速的通道固定为 1。PPO 联合训练这些输出，环境仍接收 9 维动作。配置项 `env.hybridGrasp.speedMode` 默认 `"off"`，也可用 `--hybrid_speed_mode` 设置 `independent`、`off`、`shared`、`position` 或 `rotation`。续训和评估沿用保存的模式。
 
-TensorBoard 的 `Hybrid grasp / policy scale gap` 记录去掉探索噪声后两个系数的平均绝对差，`pre close` 和 `post close` 分别记录闭爪指令前后的采样系数。结合 `Grasp geometry/J5 near/all` 和 `SuccessRate / total` 判断调速是否减少贴限并保住抓取表现。当前成功判据仍要求物体抬高至少 20 cm，并满足近距闭爪条件，连续保持 10 步。
+TensorBoard 的 `Hybrid grasp / policy scale gap` 记录去掉探索噪声后两个系数的平均绝对差，`pre close` 和 `post close` 分别记录闭爪指令前后的采样系数。结合 `Grasp geometry/J5 near/all` 和 `SuccessRate / total` 判断调速是否减少贴限并保住抓取表现。本节命令默认要求物体抬高至少 20 cm，并满足近距闭爪条件，连续保持 10 步。
+
+</details>
 
 ### 原版抓姿选择与局部修正（26 件物体，双头 Wide）
 
