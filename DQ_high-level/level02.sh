@@ -3,7 +3,7 @@
 # Feedback and single-head runs default to 45 objects. Other groups default to 26.
 set -euo pipefail
 cd "$(dirname "$0")"
-helper=../doc/assets/hybrid_grasp_20261219/ablation.py
+helper="$PWD/tools/level02/ablation.py"
 group=${1:?Usage: bash level02.sh wide|wide_v1|wide_limit_v4|wide_feedback_limit_v4|wide_single_feedback_limit_v4|wide_single_limit_v4|wide_single_feedback_wheel_limit_v4|wide_single_wheel_limit_v4|wide_rotfb_limit_v4|wide_j5fb_limit_v4|wide_limit_v3_xdown|wide_local_v4|aligned_t|nearest|no_pose|no_rot|no_pos|current|no_lock|no_margin|gfm_t|gfm|dqnet|eval|angles. Append _v2, _v3, _v3_tcp, _v3_xdown or _v4 to select a bank. Use _limit_v4 for V4 ablations with the arm penalty.}
 shift
 declare -A feedback_modes=(
@@ -91,7 +91,7 @@ PY
             python "$helper" eval "$key" --seed "$SEED" "$@"
         fi
     done
-    if [[ " $* " != *" --dry-run "* ]]; then (cd .. && python doc/assets/hybrid_grasp_20261219/ablation.py summarize); fi
+    if [[ " $* " != *" --dry-run "* ]]; then (cd .. && python "$helper" summarize); fi
     exit 0
 fi
 
@@ -137,7 +137,7 @@ if [[ $group == wide_single_* ]]; then
     args+=(--hybrid_action_head single)
 fi
 if [[ $group == *_wheel_limit_v4 ]]; then
-    args+=(--wheel_table_penalty 0.02)
+    args+=(--wheel_table_penalty 0.2)
 fi
 if [[ -n $feedback ]]; then
     args+=(--execution_feedback "$feedback")

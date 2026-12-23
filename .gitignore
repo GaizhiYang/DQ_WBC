@@ -19,7 +19,7 @@ __pycache__/
 /DQ_high-level/wandb
 /DQ_high-level/outputs/
 
-# Generated documentation validation reports and diagnostic snapshots
-/doc/**/*.json
-/doc/**/*.pt
 !/DQ_high-level/DQ_teacher/b1-pick-sugar-box-sgs-ekf/rc_s44/
+
+# Local research notes and experiment artifacts
+/doc/

@@ -1,9 +1,0 @@
-n 572 objects 40 object/grasp pairs 289
-n, predictor, median mm/deg, mean mm/deg
-572 candidate [31.85 34.94 32.01 34.08]
-407 candidate [32.3  33.55 32.3  33.39]
-407 mean_by_pair [14.54 22.14 16.63 26.68]
-572 from_10 [20.11 17.9  21.54 19.14]
-407 from_10 [20.06 17.3  21.67 18.86]
-572 from_128 [17.72 16.02 19.4  17.62]
-407 from_128 [17.75 15.8  19.4  17.38]

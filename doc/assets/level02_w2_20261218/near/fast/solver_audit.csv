@@ -1,6 +1,0 @@
-model,env_id,object,outcome,warning_step,terminal_step,after_end
-I,222,stapler_1,success,46,42,True
-I,423,plastic_orange,success,48,41,True
-I,373,plastic_lemon,success,48,41,True
-I,441,plastic_plum,success,48,42,True
-I,103,plastic_lemon,success,56,47,True

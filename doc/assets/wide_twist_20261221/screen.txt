@@ -1,5 +1,0 @@
-899 155 baseline 712.0 oracle 753.0
-scenario outcome picks [567 104 228] success 705 gain/loss 7 14
-scenario pair picks [353 309 237] success 711 gain/loss 19 20
-object outcome picks [504 186 209] success 711 gain/loss 18 19
-object pair picks [342 322 235] success 718 gain/loss 23 17

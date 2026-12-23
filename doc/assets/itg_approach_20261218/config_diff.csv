@@ -1,7 +1,0 @@
-key,G,I
-env.margin.reachModel,,new:mlp
-env.margin.reward,False,True
-env.margin.online,False,True
-env.esra.enabled,False,True
-env.esra.privilegedCritic,False,True
-reward.scales.margin_shaping,0.0,1.0

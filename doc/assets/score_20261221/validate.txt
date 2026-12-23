@@ -1,5 +1,0 @@
-n, decisive, full, local, oracle 896 90 703 661 727
-slot preference chose limited, gained, lost, good 293 5 18 690
-slot outcome chose limited, gained, lost, good 93 1 9 695
-object preference chose limited, gained, lost, good 322 3 20 686
-object outcome chose limited, gained, lost, good 111 1 8 696

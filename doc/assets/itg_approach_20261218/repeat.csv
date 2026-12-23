@@ -1,5 +1,0 @@
-seed,case,episodes,n_equal_steps,n_equal_success,same_prefix,readout_checked,original_success,repeat_success
-26517,natural,1800,1795,1800,1,1,1331,1331
-28181,fast,900,900,900,1,1,629,629
-28181,natural,900,900,900,1,1,654,654
-28181,slow,900,900,900,1,1,656,656

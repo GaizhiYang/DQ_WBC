@@ -118,8 +118,8 @@ env:
   actorHistoryFrames: 4
   criticHistoryFrames: 4
   actionScaling: normalized
-  eeDeltaPositionLimit: 0.02  # m per XYZ component per high-level step
-  eeDeltaRotationLimit: 0.06  # rad per rotation-vector component per high-level step
+  eeDeltaPositionLimit: 0.05  # m per XYZ component per high-level step
+  eeDeltaRotationLimit: 0.1  # rad per rotation-vector component per high-level step
   successMode: hold
   sgs:
     mode: disabled
