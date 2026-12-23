@@ -40,6 +40,11 @@ env:
   controlFrequencyLow: 8
   imgDelayFrame: 4
   D1_bench_task_level: Level03
+  # --motion_level Level01. The small table moves along world +/-Y at one speed per episode.
+  level01Motion:
+    minSpeed: 0.30  # m/s, magnitude
+    maxSpeed: 0.50
+    objectYawLimitDeg: 180.0  # uniform +/- rotation about world Z from the object's resting pose
   # --motion_level Level02. The belt moves along world Y without turning.
   level02Conveyor:
     minSpeed: 0.30  # m/s
@@ -108,12 +113,12 @@ env:
   # Horizontal arm-mount to object distance (m) at peak base_approaching reward.
   baseObjectDisThreshold: 0.55
   holdSteps: 10
-  # Level02 only. Require both fingers to grip while the object clears the belt.
+  # Level01/02. Require both fingers to grip while the object clears the support surface.
   # Enabled reward scales: grip 5, lifting 2, pick_up 50.
   stableGrip:
     enabled: false
     forceThreshold: 0.5       # N per finger
-    clearanceThreshold: 0.02 # m between object bottom and belt
+    clearanceThreshold: 0.02 # m between object bottom and table or belt
     holdSeconds: 1.5         # uninterrupted
   lastCommands: false
   # High-level only: omit wheel angles, finger coordinates and pitch. Store

@@ -918,8 +918,8 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self._cube_root_states[env_ids,7:13] = 0.0
         self._cube_root_states[env_ids,2] = self.table_heights[env_ids] + self.init_height[env_ids]
         
-        yaw_limit = (np.deg2rad(self.conveyor_cfg["objectYawLimitDeg"])
-                     if self.conveyor_cfg is not None else np.pi / 12.0)
+        motion = self.conveyor_cfg or self.level01_motion_cfg
+        yaw_limit = np.deg2rad(motion["objectYawLimitDeg"]) if motion is not None else np.pi / 12.0
         rand_yaw_box = torch_rand_float(-yaw_limit, yaw_limit, (len(env_ids), 1), device=self.device).squeeze(1)
         zero = torch.zeros_like(rand_yaw_box)
         # Left multiplication rotates about world z, preserving the object's support face.

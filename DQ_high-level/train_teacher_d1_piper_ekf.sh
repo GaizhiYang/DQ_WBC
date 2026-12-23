@@ -9,6 +9,7 @@ Usage: bash DQ_high-level/train_teacher_d1_piper_ekf.sh [--dry-run] [--no-wandb]
 Train the D1 + Piper-L pose/EKF teacher with the exported ONNX low policy, on
 sugar_box (default) or on several objects.
 Defaults: 8192 environments, Level03, 120000 steps, seed 44, CUDA 0, headless.
+  --motion_level Level01   small moving table, constant +/-Y, 0.30-0.50 m/s per episode
   --motion_level Level02   straight conveyor, constant +/-Y, 0.30-0.50 m/s per episode
                           0.30 x 4 m belt, 0.02 m gaps and 0.03 m fixed side tables, open ends
                           Side tables sit 0.05 m below the belt. The power drill starts on its side.
@@ -77,9 +78,9 @@ Example for the Level02 shape bank with the current-time reward:
     --reach_goal position --esra_privileged_critic --margin_reward --margin_potential current_time \
     --hybrid_grasp wide --esra_checkpoint_tokens
 
-Level02 grip task (optional):
+Level01/02 grip task (optional):
   --stable_grip  Both fingers exert opposing forces above 0.5 N and the bottom of
-                 the object stays at least 2 cm above the belt for 1.5 s.
+                 the object stays at least 2 cm above the table or belt for 1.5 s.
 
 Camera perception (off by default: the actor sees the true object pose at every step).
   --perception    two simulated D435s, on the chassis front face and beside the gripper

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run from any directory after activating the dqwbc environment.
-# Uses the saved task by default. Add --motion_level Level02 for the D1 conveyor.
+# Use the saved task, or add --motion_level Level01 for the moving table or Level02 for the conveyor.
 set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 python_bin="${PYTHON_BIN:-python}"

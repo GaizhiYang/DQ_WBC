@@ -45,6 +45,8 @@ def environment(count=2048, level="Level03", settings=SETTINGS, random_sampler=r
     env = sampling_class(random_sampler)()
     env.num_envs, env.device, env.table_level = count, "cpu", level
     env.conveyor_cfg = None
+    env.level01_motion_cfg = None
+    env.level01_speed_range = (0., .15)
     env.level02_speed_range = (.15, .30)  # Legacy B1 fixture.
     env.cfg = {"env": {"robotStartHeight": .45}}
     if settings is not None:

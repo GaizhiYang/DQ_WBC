@@ -61,6 +61,23 @@ def apply_tsil_config(cfg, args, is_eval=False):
     return settings
 
 
+def level01_motion_config(env_cfg):
+    """D1 moving table. Direction is sampled independently of the speed magnitude."""
+    settings = {"minSpeed": 0.30, "maxSpeed": 0.50, "objectYawLimitDeg": 180.0}
+    supplied = env_cfg.get("level01Motion", {})
+    if not isinstance(supplied, dict) or supplied.keys() - settings.keys():
+        raise ValueError(f"env.level01Motion expects a mapping with keys from {sorted(settings)}")
+    settings.update(supplied)
+    for key, value in settings.items():
+        if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"env.level01Motion.{key} must be finite and nonnegative")
+    if settings["minSpeed"] > settings["maxSpeed"]:
+        raise ValueError("env.level01Motion.minSpeed cannot exceed maxSpeed")
+    if settings["objectYawLimitDeg"] > 180:
+        raise ValueError("env.level01Motion.objectYawLimitDeg cannot exceed 180")
+    return settings
+
+
 def level02_conveyor_config(env_cfg):
     """D1 Level02, including evaluation of checkpoints predating the belt."""
     settings = {"minSpeed": 0.30, "maxSpeed": 0.50, "minHeight": 0.30, "maxHeight": 0.60,
@@ -420,7 +437,7 @@ def apply_wheel_table_config(cfg, args, saved=None, *, is_eval=False):
                 raise ValueError("--wheel_table_penalty conflicts with the saved reward")
             scales.pop("wheel_table", None)
             # An explicit cross-level evaluation has no conveyor side tables.
-            if is_eval and penalty is None and getattr(args, "motion_level", None) == "Level03":
+            if is_eval and penalty is None and getattr(args, "motion_level", None) in ("Level01", "Level03"):
                 return
             if saved_penalty and getattr(args, "motion_level", None) is None:
                 # A fresh base recipe can default to Level03 even for a Level02 run.
@@ -450,7 +467,7 @@ STABLE_GRIP_SCALES = {"grip": 5.0, "lifting": 2.0, "pick_up": 50.0}
 
 
 def stable_grip_config(env_cfg):
-    """Read the Level02 grip criterion. Older YAMLs retain height-based success."""
+    """Read the moving table or conveyor grip criterion. Older YAMLs retain height-based success."""
     supplied = env_cfg.get("stableGrip", {})
     if not isinstance(supplied, dict) or supplied.keys() - STABLE_GRIP_DEFAULTS.keys():
         raise ValueError(f"env.stableGrip expects a mapping with keys from {sorted(STABLE_GRIP_DEFAULTS)}")
@@ -480,7 +497,8 @@ def apply_stable_grip_config(cfg, args, saved=None, *, is_eval=False):
             flag = "--stable_grip" if requested else "--no_stable_grip"
             raise ValueError(f"{flag} conflicts with the checkpoint's saved success rule")
         if settings["enabled"] and getattr(args, "motion_level", None) is None:
-            env["D1_bench_task_level"] = saved_env.get("D1_bench_task_level") or "Level02"
+            env["D1_bench_task_level"] = (saved_env.get("D1_bench_task_level")
+                                         or metadata.get("motion_level") or "Level02")
         saved_scales = saved_reward.get("scales", {})
     else:
         settings = stable_grip_config(env)
@@ -497,8 +515,8 @@ def apply_stable_grip_config(cfg, args, saved=None, *, is_eval=False):
             if key in saved_scales:
                 scales[key] = saved_scales[key]
         return
-    if env.get("robotProfile") != "d1_piper_l" or env.get("D1_bench_task_level") != "Level02":
-        raise ValueError("--stable_grip requires --robot_profile d1_piper_l and --motion_level Level02")
+    if env.get("robotProfile") != "d1_piper_l" or env.get("D1_bench_task_level") not in ("Level01", "Level02"):
+        raise ValueError("--stable_grip requires --robot_profile d1_piper_l and --motion_level Level01 or Level02")
     reward = cfg.setdefault("reward", {})
     if (getattr(args, "approach_shaping", None) or reward.get("approachShaping", "record")) != "record":
         raise ValueError("--stable_grip replaces the lift reward and requires --approach_shaping record")
@@ -567,6 +585,13 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     apply_arm_limit_config(cfg, args, saved, is_eval=is_eval)
     if getattr(args, "motion_level", None) is not None:
         env_cfg["D1_bench_task_level"] = args.motion_level
+    if saved is not None and (args.resume or is_eval):
+        saved_level = saved[1].get("D1_bench_task_level") or saved[0].get("motion_level")
+        if saved_level == "Level01":
+            if args.motion_level is None:
+                env_cfg["D1_bench_task_level"] = saved_level
+            if env_cfg["D1_bench_task_level"] == "Level01":
+                env_cfg["level01Motion"] = level01_motion_config(saved[1])
     apply_wheel_table_config(cfg, args, saved, is_eval=is_eval)
     apply_stable_grip_config(cfg, args, saved, is_eval=is_eval)
     if getattr(args, "level03_preset", None) is not None:
@@ -628,6 +653,8 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
         if not sgs["bank_path"] or not Path(sgs["bank_path"]).is_file():
             raise ValueError("SGS training requires an existing validated bank via --sgs_bank or env.sgs.bank_path")
         # The bank loader validates the schema, source task, and physical validation.
+    if env_cfg.get("robotProfile") == "d1_piper_l" and env_cfg["D1_bench_task_level"] == "Level01":
+        env_cfg["level01Motion"] = level01_motion_config(env_cfg)
     if env_cfg.get("robotProfile") == "d1_piper_l" and env_cfg["D1_bench_task_level"] == "Level02":
         env_cfg["level02Conveyor"] = level02_conveyor_config(env_cfg)
         # Apply before saving the experiment and constructing PhysX. Preserve a
@@ -1442,7 +1469,7 @@ def get_parser():
     parser.add_argument("--low_policy_path", type=str, default=None,
                         help="Override env.low_policy_path (B1 checkpoint or D1/Piper exported ONNX).")
     parser.add_argument("--motion_level", choices=tuple(f"Level0{i}" for i in range(6)), default=None,
-                        help="Override env.D1_bench_task_level. D1 Level02 uses a straight conveyor "
+                        help="Override env.D1_bench_task_level. D1 Level01 uses a moving table, Level02 a conveyor "
                              "(0.30-0.50 m/s), Level03 uses smooth local vx/vy and yaw motion.")
     parser.add_argument("--level03_preset", choices=tuple(LEVEL03_PRESETS), default=None,
                         help="A named Level03 variant on top of the YAML (D1 only). hard = Level03-H: the carrier "
@@ -1465,7 +1492,7 @@ def get_parser():
                         help="Compatibility option: legacy and hold use the same 633_test_pro success rule.")
     grip = parser.add_mutually_exclusive_group()
     grip.add_argument("--stable_grip", action="store_true",
-                      help="D1 Level02: reward bilateral grip, belt clearance and sustained holding.")
+                      help="D1 Level01/02: reward bilateral grip, surface clearance and sustained holding.")
     grip.add_argument("--no_stable_grip", dest="stable_grip", action="store_false",
                       help="Use the original height-based lift and hold task.")
     parser.set_defaults(stable_grip=None)

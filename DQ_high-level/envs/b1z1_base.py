@@ -8,8 +8,8 @@ from collections import defaultdict
 from termcolor import cprint
 
 from .reward_vec_task import RewardVecTask
-from utils.config import (validate_action_scaling, ee_delta_limits, level02_conveyor_config, level03_motion_config,
-                          level03_reset_config)
+from utils.config import (validate_action_scaling, ee_delta_limits, level01_motion_config,
+                          level02_conveyor_config, level03_motion_config, level03_reset_config)
 from utils.low_level_model import ActorCritic
 from utils.table_motion import RemoteCarMotion
 from utils.camera_model import camera_coordinates, in_frustum
@@ -106,7 +106,14 @@ class B1Z1Base(RewardVecTask):
         self.table_level = self.cfg["env"]["D1_bench_task_level"]
         # B1/Z1 SGS banks store the original small carrier's poses and turns.
         self.conveyor_cfg = None
+        self.level01_motion_cfg = None
+        self.level01_speed_range = (0., 0.15)
         self.level02_speed_range = (0.15, 0.30)
+        if self.table_level == "Level01" and cfg["env"].get("robotProfile") == "d1_piper_l":
+            motion = level01_motion_config(cfg["env"])
+            self.level01_motion_cfg = motion
+            self.level01_speed_range = (motion["minSpeed"], motion["maxSpeed"])
+            cprint(f"[Level01] Moving table along +/-Y, {self.level01_speed_range} m/s", "cyan")
         if self.table_level == "Level02" and cfg["env"].get("robotProfile") == "d1_piper_l":
             self.conveyor_cfg = level02_conveyor_config(cfg["env"])
             self.level02_speed_range = (self.conveyor_cfg["minSpeed"], self.conveyor_cfg["maxSpeed"])
@@ -299,7 +306,8 @@ class B1Z1Base(RewardVecTask):
         self.increase_to_change_step = torch.ones(self.num_envs,device=self.device)
         self.rand_change_step = torch.randint(low=40, high=60, size=(self.num_envs,), device=self.device)
         rand_sign = torch.randint(0, 2, (self.num_envs,), device=self.device) * 2 - 1  # -1 or 1
-        rand_magnitude = torch.rand(self.num_envs, device=self.device) * (0.15 - 0.0) + 0  # [0,0.15]
+        low, high = self.level01_speed_range
+        rand_magnitude = torch.rand(self.num_envs, device=self.device) * (high - low) + low
         low, high = self.level02_speed_range
         rand_magnitude_level02 = torch.rand(self.num_envs, device=self.device) * (high - low) + low
         rand_magnitude_level03 = torch.rand(self.num_envs, device=self.device) * (0.212 - 0) + 0  # [0.0,0.212]
@@ -1132,7 +1140,8 @@ class B1Z1Base(RewardVecTask):
         self.last_ee_pos = quat_rotate_inverse(self._robot_root_states[:, 3:7], self.ee_pos - self.arm_base)
 
         rand_sign = torch.randint(0, 2, (len(env_ids),), device=self.device) * 2 - 1  
-        rand_magnitude = torch.rand(len(env_ids), device=self.device) * (0.15 - 0.0) + 0.0  
+        low, high = self.level01_speed_range
+        rand_magnitude = torch.rand(len(env_ids), device=self.device) * (high - low) + low
         low, high = self.level02_speed_range
         rand_magnitude_level02 = torch.rand(len(env_ids), device=self.device) * (high - low) + low
         rand_magnitude_level03 = torch.rand(len(env_ids), device=self.device) * (0.212 - 0.0) + 0.0
@@ -1892,7 +1901,7 @@ class B1Z1Base(RewardVecTask):
         self.table_commands[:,2] = 0
 
 
-    def compute_table_command_level_01(self): ## straight-line translation at 0--0.15m/s along y, without rotation
+    def compute_table_command_level_01(self):  # constant world Y velocity sampled at reset
         self.num_steps_to_change_mode[...] += 1
         mask_step_change = (self.num_steps_to_change_mode % (self.rand_change_step*6*self.increase_to_change_step)==0)
         self.increase_to_change_step[mask_step_change]+=1

@@ -9,6 +9,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from isaacgym import gymapi  # Must precede importing torch.
 import torch
@@ -90,6 +91,30 @@ def enable_sgs(task, config_ids, family_ids=(0, 1, 2),
 
 
 class PickTaskTests(unittest.TestCase):
+    def test_level01_start_matches_sampled_speed_only_for_reset_rows(self):
+        task = object.__new__(D1PiperPickMulti)
+        task.table_level = "Level01"
+        task.vel_line_forward_y = torch.tensor([-.32, .44, .49])
+        task.table_commands = torch.ones(3, 6)
+        task.table_commands[:, 4] = .48
+        task._table_root_states = torch.ones(3, 13)
+        task._cube_root_states = torch.zeros(3, 13)
+        task._cube_root_states[1, 8] = -.1
+        task._initial_dof_pos = torch.zeros(3, 2)
+        task._dof_pos = torch.zeros(3, 2)
+        task.finger_ids = torch.tensor([0, 1])
+        task.gripper_dof_pos = torch.zeros(3, 2)
+        task.d1_history = SimpleNamespace(reset=lambda ids: None)
+        ids = torch.tensor([0, 2])
+        # The parent has already sampled the speed and reset the object at rest.
+        with patch.object(B1Z1PickMulti, "_reset_actors"):
+            task._reset_actors(ids)
+        torch.testing.assert_close(task._table_root_states[:, 8], torch.tensor([-.32, 1., .49]))
+        torch.testing.assert_close(task._cube_root_states[:, 8], torch.tensor([-.32, -.1, .49]))
+        torch.testing.assert_close(task.table_commands[:, 1], torch.tensor([-.32, 1., .49]))
+        torch.testing.assert_close(task.table_commands[:, 4], torch.full((3,), .48))
+        self.assertFalse(task._table_root_states[ids][:, [7, 9, 10, 11, 12]].any())
+
     def test_stable_grip_uses_tool_axis_and_elapsed_time_even_at_timeout(self):
         for eval_mode in (False, True):
             task = make_task(eval_mode, STABLE_GRIP_SCALES, 4, task_type=D1PiperPickMulti)

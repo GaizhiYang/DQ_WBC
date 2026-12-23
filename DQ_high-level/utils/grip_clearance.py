@@ -1,4 +1,4 @@
-"""Lowest point of each D1 Level02 collision mesh above the moving belt."""
+"""Lowest point of each D1 collision mesh above the moving table or belt."""
 from pathlib import Path
 import xml.etree.ElementTree as ET
 

@@ -1,3 +1,21 @@
+## Level01 移动桌面抓取基线（D1 + Piper-L）
+
+每回合随机选择世界坐标系的 +Y 或 −Y 方向，桌面速度从 **0.30～0.50 m/s** 均匀采样。整回合匀速直线运动，桌面不旋转。物体与桌面同速起步，之后物体运动由物理接触决定。速度配置见 [env.level01Motion](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml)。
+
+Level01 桌面为 20 × 20 cm，桌高 50～60 cm。物体初始偏航角相对静置姿态绕世界 Z 轴在 **−180° 到 +180°** 之间均匀采样。机器人初始距桌面中心 2 m。双指相向受力各超过 0.5 N，且物体最低点高出桌面至少 2 cm，连续满足 1.5 秒即成功。
+
+默认使用 V4 候选库、45 件物体、单头 Wide、五维执行反馈和关节贴限惩罚 −0.1。关闭调速。Level01 没有传送带侧桌，不启用侧桌轮碰惩罚，底盘撞桌仍会终止回合。
+
+```bash
+conda activate dqwbc
+# 从头训练到 30,000 步
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh wide
+# 评估 30,000 步检查点，每件物体 100 回合
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh eval
+```
+
+在 `episodes.csv` 中，`table_vy_mps` 为带方向的桌面速度指令，`grip_best_s` 为双指夹持且物体离桌达标的最长连续时间。
+
 ## Level02 传送带抓取实验（D1 + Piper-L）
 
 在仓库根目录执行 `conda activate dqwbc`。训练默认启用 W&B，如需关闭，在命令末尾加 `--no-wandb`。

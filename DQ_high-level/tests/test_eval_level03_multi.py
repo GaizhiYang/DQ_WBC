@@ -1,4 +1,4 @@
-"""CPU checks for eval_level03_multi.py (per-object Level02 and Level03 evaluation).
+"""CPU checks for eval_level03_multi.py (per-object Level01, Level02 and Level03 evaluation).
 
 Most tests need neither Isaac Gym nor torch: outcome classification, the wave
 plan, the tilt measure, the aggregates and the --dry-run command line. The
@@ -336,6 +336,44 @@ class CommandLineTests(unittest.TestCase):
             text = self.dry_run("--run_dir", str(run), "--objects", "bowl,mug")
             self.assertIn("checkpoints/agent_25000.pt", text)
             self.assertIn("Objects (2): bowl, mug", text)
+
+    def test_level01_table_speed_and_saved_grip_thresholds(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.make_run(root, level="Level01")
+            info = E.load_run(run, 25000)
+            self.assertEqual(info["task"]["level01Motion"], {"minSpeed": .3, "maxSpeed": .5,
+                                                            "objectYawLimitDeg": 180.})
+            self.assertNotIn("stableGrip", info["task"])
+            path = run / "DQ_teacher_d1_piper.yaml"
+            cfg = yaml.safe_load(path.read_text())
+            cfg["env"].update(level01Motion={"minSpeed": .32, "maxSpeed": .48},
+                              stableGrip={"enabled": True}, level02Conveyor={"minSpeed": .1})
+            path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+            text = self.dry_run("--run_dir", str(run))
+            self.assertIn("Task: Level01 moving table, the run's saved settings", text)
+            self.assertIn("world +/-Y, 0.32-0.48 m/s", text)
+            self.assertIn("object yaw +/-180 deg", text)
+            self.assertIn("0.02 m above the table for 1.5 s continuously", text)
+            self.assertIn(str(run / "eval" / "level01_agent_25000_seed2026_"), text)
+            self.assertNotIn("belt", text)
+            self.assertNotIn("level02Conveyor", E.load_run(run, 25000)["task"])
+            self.assertFalse((run / "eval").exists())
+
+    def test_level01_override_reaches_teacher_while_preserving_saved_level(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.make_run(root, level="Level02")
+            argv = ["--run_dir", str(run), "--motion_level", "Level01"]
+            self.assertIn("Task: Level01 moving table, applied at evaluation", self.dry_run(*argv))
+            info = E.load_run(run, 25000, motion_level="Level01")
+            self.assertEqual(info["saved_task_level"], "Level02")
+            self.assertEqual(info["task_level"], "Level01")
+            self.assertNotIn("level02Conveyor", info["task"])
+            get_trainer = mock.Mock()
+            with mock.patch.dict(sys.modules, {
+                    "train_multistate_DQ_teacher": SimpleNamespace(get_trainer=get_trainer)}):
+                E.build_trainer(info, E.build_parser().parse_args(argv), 6)
+            flags = get_trainer.call_args[1]["argv"]
+            self.assertEqual(flags[flags.index("--motion_level") + 1], "Level01")
 
     def test_saved_level02_d1_uses_the_conveyor_without_an_override(self):
         with tempfile.TemporaryDirectory() as root:
@@ -689,6 +727,29 @@ class EvaluationLoopTests(unittest.TestCase):
                 rows = {int(row["env_id"]): row for row in csv.DictReader(stream)}
         self.assertAlmostEqual(float(rows[0]["grip_hold_s"]), .64)
         self.assertAlmostEqual(float(rows[1]["grip_best_s"]), .16)
+
+    def test_level01_columns_preserve_signed_table_velocity_with_stable_grip(self):
+        import torch
+        modules, Agent = evaluation_harness(torch)
+        task = FakeTask(torch)
+        task.table_level = "Level01"
+        task.vel_line_forward_y = torch.tensor([.3125, -.375, -.5, .5])
+        task.stable_grip_enabled = True
+        task.grip_hold_seconds = task.grip_best_seconds = torch.zeros(4)
+        trainer = SimpleNamespace(env=FakeWrapper(task), agents=Agent(), timesteps=100)
+        args = SimpleNamespace(seed=7, envs_per_object=2, episodes_per_object=2, tip_deg=45., closure_radius=.2)
+        with mock.patch.dict(sys.modules, modules):
+            records, facts = E.evaluate(trainer, ["a", "b"], [2], args)
+        self.assertEqual(facts["task_level"], "Level01")
+        self.assertEqual(facts["success_mode"], "stable_grip")
+        with tempfile.TemporaryDirectory() as root:
+            E.write_outputs(root, facts, records)
+            with (Path(root) / "episodes.csv").open() as stream:
+                rows = list(csv.DictReader(stream))
+        self.assertNotIn("belt_vy_mps", rows[0])
+        self.assertIn("grip_best_s", rows[0])
+        self.assertEqual({int(row["env_id"]): float(row["table_vy_mps"]) for row in rows},
+                         {0: .3125, 1: -.375, 2: -.5, 3: .5})
 
     def test_conveyor_columns_preserve_each_episode_direction_and_speed(self):
         import torch

@@ -69,8 +69,8 @@ class D1PiperPickMulti(B1Z1PickMulti):
         cfg = kwargs['cfg']
         settings = cfg['env']
         self.stable_grip_enabled = settings.get('stableGrip', {}).get('enabled', False)
-        if self.stable_grip_enabled and settings.get('D1_bench_task_level') != 'Level02':
-            raise ValueError('stableGrip requires the Level02 conveyor')
+        if self.stable_grip_enabled and settings.get('D1_bench_task_level') not in ('Level01', 'Level02'):
+            raise ValueError('stableGrip requires the Level01 moving table or Level02 conveyor')
         self.arm_limit_start_rad = math.radians(cfg['reward'].get('armLimitStartDeg', 10.))
         if not math.isfinite(self.arm_limit_start_rad) or self.arm_limit_start_rad <= 0:
             raise ValueError('reward.armLimitStartDeg must be finite and positive')
@@ -468,6 +468,16 @@ class D1PiperPickMulti(B1Z1PickMulti):
         if hasattr(self, 'physics_failed'):
             self.physics_failed[env_ids] = False
         super()._reset_actors(env_ids)
+        if self.table_level == "Level01":
+            # Start together to avoid an impulse from a stationary object on a moving table.
+            # After reset only the table is driven. Contact determines the object's motion.
+            vy = self.vel_line_forward_y[env_ids]
+            self.table_commands[env_ids, :3] = 0.
+            self.table_commands[env_ids, 1] = vy
+            self.table_commands[env_ids, 5] = 0.
+            self._table_root_states[env_ids, 7:13] = 0.
+            self._table_root_states[env_ids, 8] = vy
+            self._cube_root_states[env_ids, 8] = vy
         # The B1 reset jitters a revolute gripper by 0.5 rad; Piper is prismatic.
         self._dof_pos[env_ids[:, None], self.finger_ids] = self._initial_dof_pos[env_ids[:, None], self.finger_ids]
         self.gripper_dof_pos[env_ids] = self._dof_pos[env_ids[:, None], self.finger_ids]

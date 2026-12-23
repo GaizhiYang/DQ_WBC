@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic per-object evaluation of a D1/Piper teacher on Level02 or Level03.
+"""Deterministic per-object evaluation of a D1/Piper teacher on Level01, Level02 or Level03.
 
 Training's "SuccessRate / <object>" curves come from stochastic rollouts. This
 script replays one checkpoint with the deterministic policy (the action mean)
@@ -11,8 +11,11 @@ update runs, and the online T is not trained (env.eval).
 From any directory, after conda activate dqwbc:
   bash DQ_high-level/eval_level03_multi.sh --run_dir DQ_high-level/DQ_teacher/d1-piper-pick-multi-ekf/esra_6d_nosup_multi30_s44 --checkpoint 25000
   bash DQ_high-level/eval_level03_multi.sh --run_dir PATH --checkpoint 25000 --dry-run
+  bash DQ_high-level/eval_level03_multi.sh --run_dir PATH --checkpoint 30000 --motion_level Level01
   bash DQ_high-level/eval_level03_multi.sh --run_dir PATH --checkpoint 25000 --motion_level Level02
 To compare runs, loop over --run_dir with the same --checkpoint and settings.
+--motion_level Level01 selects the translating tabletop. D1 Level01 evaluations
+write to RUN/eval/level01_*.
 --motion_level Level02 selects the straight D1 conveyor even for a Level03
 checkpoint. D1 Level02 evaluations write to RUN/eval/level02_*.
 --level03_preset hard evaluates the checkpoint on Level03-H instead of the run's
@@ -38,9 +41,11 @@ Per episode (episodes.csv):
               timeout_short_grip    stableGrip: grip and clearance verified, hold too short
               timeout_knocked_over  no qualifying grasp; object tipped more than --tip_deg
               timeout_no_grasp      no qualifying grasp and still upright
+  table_vy_mps (Level01), belt_vy_mps (D1 Level02)
+            signed episode command along world Y, in m/s.
   grip_hold_s, grip_best_s (stableGrip runs only)
             final and longest uninterrupted durations with both opposing finger
-            forces and clearance above the conveyor. Success follows the saved
+            forces and clearance above the support surface. Success follows the saved
             criterion. ever_lifted and first_lift_s still use the legacy lift
             proxy, so a successful low grasp can have ever_lifted=false.
   max_tilt_deg_before_lift
@@ -115,7 +120,7 @@ from play_teacher_sgs_ekf import resolve_checkpoint
 from utils.camera_model import (FRONT_CAMERA_DEFAULTS, WRIST_CAMERA_DEFAULTS,  # noqa: F401 (re-exported)
                                 camera_coordinates, camera_settings, cameras_from_perception, in_frustum,
                                 make_camera, perception_config, rotate, rpy_matrix)
-from utils.config import (LEVEL03_PRESETS, apply_level03_preset, level02_conveyor_config,
+from utils.config import (LEVEL03_PRESETS, apply_level03_preset, level01_motion_config, level02_conveyor_config,
                           level03_motion_config, level03_reset_config, select_objects, stable_grip_config)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -409,8 +414,8 @@ def write_outputs(output_dir, summary_payload, records):
     (output_dir / "summary.json").write_text(json.dumps(summary_payload, indent=2) + "\n")
     with (output_dir / "episodes.csv").open("w", newline="") as stream:
         fields = RECORD_FIELDS
-        if records and "belt_vy_mps" in records[0]:
-            fields += ("belt_vy_mps",)
+        if records:
+            fields += tuple(key for key in ("table_vy_mps", "belt_vy_mps") if key in records[0])
         if records and "grip_best_s" in records[0]:
             fields += ("grip_hold_s", "grip_best_s")
         writer = csv.DictWriter(stream, fieldnames=fields)
@@ -442,14 +447,17 @@ def evaluation_task(env_cfg, level03_preset=None, motion_level=None):
         env_cfg = apply_level03_preset(deepcopy(env_cfg), level03_preset)
     level = env_cfg.get("D1_bench_task_level", "Level03")
     grip = stable_grip_config(env_cfg)
-    if grip["enabled"] and (level != "Level02" or env_cfg.get("robotProfile") != "d1_piper_l"):
-        raise ValueError("stableGrip requires D1/Piper Level02")
+    d1 = env_cfg.get("robotProfile") == "d1_piper_l"
+    if grip["enabled"] and (level not in ("Level01", "Level02") or not d1):
+        raise ValueError("stableGrip requires D1/Piper Level01 or Level02")
     if level != "Level03":
         task = {"task_level": level, "preset": None, "applied_at_evaluation": motion_level is not None}
-        if level == "Level02" and env_cfg.get("robotProfile") == "d1_piper_l":
+        if d1 and level == "Level01":
+            task["level01Motion"] = level01_motion_config(env_cfg)
+        elif d1 and level == "Level02":
             task["level02Conveyor"] = level02_conveyor_config(env_cfg)
-            if grip["enabled"]:
-                task["stableGrip"] = grip
+        if grip["enabled"]:
+            task["stableGrip"] = grip
         return task
     motion, reset = level03_motion_config(env_cfg), level03_reset_config(env_cfg)
     keys = ("rollingStart", "minSpeed", "maxSpeed", "maxYawRate", "yawAcceleration", "linearAcceleration",
@@ -461,7 +469,12 @@ def evaluation_task(env_cfg, level03_preset=None, motion_level=None):
 
 def describe_task(task):
     where = "applied at evaluation" if task["applied_at_evaluation"] else "the run's saved settings"
-    if "level02Conveyor" in task:
+    if "level01Motion" in task:
+        description = ("Level01 moving table, {}: world +/-Y, {minSpeed:g}-{maxSpeed:g} m/s, "
+                       "constant velocity per episode, no table rotation, "
+                       "object yaw +/-{objectYawLimitDeg:g} deg").format(where, **task["level01Motion"])
+        surface = "table"
+    elif "level02Conveyor" in task:
         description = (
             "Level02 conveyor, {}: world +/-Y, {minSpeed:g}-{maxSpeed:g} m/s, "
             "width {width:g} m, length {length:g} m, entry inset {entryInset:g} m, "
@@ -469,21 +482,23 @@ def describe_task(task):
             "side tops {tableDrop:g} m below the belt, power_drill on its side, "
             "surface height {minHeight:g}-{maxHeight:g} m, object yaw +/-{objectYawLimitDeg:g} deg"
         ).format(where, **task["level02Conveyor"])
-        if "stableGrip" in task:
-            description += ("\nSuccess: stable grip, opposing finger forces > {forceThreshold:g} N each "
-                            "and object bottom >= {clearanceThreshold:g} m above the belt "
-                            "for {holdSeconds:g} s continuously (legacy lift diagnostic only)").format(
-                                **task["stableGrip"])
-        return description
-    if "level03Motion" not in task:
+        surface = "belt"
+    elif "level03Motion" in task:
+        motion, reset = task["level03Motion"], task["level03Reset"]
+        name = "Level03-H (preset {})".format(task["preset"]) if task["preset"] == "hard" else (
+            "Level03 (preset {})".format(task["preset"]) if task["preset"] else "Level03")
+        distance = "start {:g}-{:g} m".format(*reset["distanceRange"]) if reset else "no visible-start reset"
+        return "{}, {}: {} start, carrier <= {:g} m/s per axis and {:g} rad/s, stop/reverse {:g}/{:g}, {}".format(
+            name, where, "rolling" if motion["rollingStart"] else "standstill", motion["maxSpeed"],
+            motion["maxYawRate"], motion["stopProbability"], motion["reverseProbability"], distance)
+    else:
         return "{}, {}".format(task["task_level"], where)
-    motion, reset = task["level03Motion"], task["level03Reset"]
-    name = "Level03-H (preset {})".format(task["preset"]) if task["preset"] == "hard" else (
-        "Level03 (preset {})".format(task["preset"]) if task["preset"] else "Level03")
-    distance = "start {:g}-{:g} m".format(*reset["distanceRange"]) if reset else "no visible-start reset"
-    return "{}, {}: {} start, carrier <= {:g} m/s per axis and {:g} rad/s, stop/reverse {:g}/{:g}, {}".format(
-        name, where, "rolling" if motion["rollingStart"] else "standstill", motion["maxSpeed"],
-        motion["maxYawRate"], motion["stopProbability"], motion["reverseProbability"], distance)
+    if "stableGrip" in task:
+        description += ("\nSuccess: stable grip, opposing finger forces > {forceThreshold:g} N each "
+                        "and object bottom >= {clearanceThreshold:g} m above the {surface} "
+                        "for {holdSeconds:g} s continuously (legacy lift diagnostic only)").format(
+                            surface=surface, **task["stableGrip"])
+    return description
 
 
 def load_run(run_dir, checkpoint, objects=None, level03_preset=None, motion_level=None):
@@ -720,6 +735,8 @@ def evaluate(trainer, object_names, plan, args):
                     if getattr(raw, "conveyor_cfg", None) is not None:
                         # Signed episode command, distinct from measured object speed at closure.
                         columns["belt_vy_mps"] = raw.vel_line_forward_y_level02[index]
+                    elif raw.table_level == "Level01":
+                        columns["table_vy_mps"] = raw.vel_line_forward_y[index]
                     if stable_grip:
                         columns["grip_hold_s"] = raw.grip_hold_seconds[index]
                         columns["grip_best_s"] = raw.grip_best_seconds[index]
@@ -814,8 +831,8 @@ def build_parser():
     parser.add_argument("--dry-run", action="store_true",
                         help="Print the resolved run, objects and waves without loading Isaac Gym")
     task = parser.add_mutually_exclusive_group()
-    task.add_argument("--motion_level", choices=("Level02", "Level03"),
-                      help="Override a D1 run's saved task level (Level02 = straight conveyor)")
+    task.add_argument("--motion_level", choices=("Level01", "Level02", "Level03"),
+                      help="Override a D1 run's saved task level (Level01 moving table, Level02 conveyor)")
     task.add_argument("--level03_preset", choices=tuple(LEVEL03_PRESETS), default=None,
                       help="Evaluate on a named Level03 variant instead of the run's saved Level03 "
                            "(hard = Level03-H; see train_teacher_d1_piper_ekf.sh --help)")
