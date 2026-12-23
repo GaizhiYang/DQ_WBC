@@ -4,16 +4,25 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 helper="$PWD/tools/level02/ablation.py"
-group=${1:?Usage: bash level02.sh wide|wide_v1|wide_limit_v4|wide_feedback_limit_v4|wide_single_feedback_limit_v4|wide_single_limit_v4|wide_single_feedback_wheel_limit_v4|wide_single_wheel_limit_v4|wide_rotfb_limit_v4|wide_j5fb_limit_v4|wide_limit_v3_xdown|wide_local_v4|aligned_t|nearest|no_pose|no_rot|no_pos|current|no_lock|no_margin|gfm_t|gfm|dqnet|eval|angles. Append _v2, _v3, _v3_tcp, _v3_xdown or _v4 to select a bank. Use _limit_v4 for V4 ablations with the arm penalty.}
+group=${1:?Usage: bash level02.sh wide|wide_v1|wide_limit_v4|wide_feedback_limit_v4|wide_single_feedback_limit_v4|wide_single_limit_v4|wide_single_feedback_wheel_limit_v4|wide_single_wheel_limit_v4|wide_speed_v4|wide_speed_off_v4|wide_speed_shared_v4|wide_speed_pos_v4|wide_speed_rot_v4|wide_rotfb_limit_v4|wide_j5fb_limit_v4|wide_limit_v3_xdown|wide_local_v4|aligned_t|nearest|no_pose|no_rot|no_pos|current|no_lock|no_margin|gfm_t|gfm|dqnet|eval|angles. Append _v2, _v3, _v3_tcp, _v3_xdown or _v4 to select a bank. Use _limit_v4 for V4 ablations with the arm penalty.}
 shift
 declare -A feedback_modes=(
     [wide_feedback_limit_v4]=both [wide_rotfb_limit_v4]=rotation [wide_j5fb_limit_v4]=j5
     [wide_single_feedback_limit_v4]=both [wide_single_limit_v4]=''
     [wide_single_feedback_wheel_limit_v4]=both [wide_single_wheel_limit_v4]=''
 )
-feedback=${feedback_modes[$group]:-}
-recipe=$group
-if [[ -v 'feedback_modes[$group]' ]]; then
+# Every speed experiment inherits the same single-head V4 recipe. Even the
+# disabled control gets a fresh run name so earlier seed-44 runs stay intact.
+declare -A speed_modes=(
+    [wide_speed_v4]=independent [wide_speed_off_v4]=off [wide_speed_shared_v4]=shared
+    [wide_speed_pos_v4]=position [wide_speed_rot_v4]=rotation
+)
+speed=${speed_modes[$group]:-}
+profile=$group
+if [[ -n $speed ]]; then profile=wide_single_feedback_wheel_limit_v4; fi
+feedback=${feedback_modes[$profile]:-}
+recipe=$profile
+if [[ -v 'feedback_modes[$profile]' ]]; then
     recipe=wide_limit_v4
     OBJECTS=${OBJECTS:-shapes}
 fi
@@ -38,7 +47,7 @@ declare -A names=(
     [t]=esra_current_time [itg]=esra_itg_pos
     [gfm_t]=gfm_current_time [gfm]=gfm_ekf [dqnet]=dqnet [no_margin]=hybrid_wide_no_margin
 )
-for key in "${!feedback_modes[@]}"; do names[$key]=hybrid_${key}_current_time; done
+for key in "${!feedback_modes[@]}" "${!speed_modes[@]}"; do names[$key]=hybrid_${key}_current_time; done
 for version in "${versions[@]}"; do
     names[wide_$version]=hybrid_wide_${version}_current_time
     names[gfm_t_$version]=gfm_${version}_current_time
@@ -71,7 +80,7 @@ for path in Path(sys.argv[1]).glob("eval/level02_agent_30000_seed2026_*/episodes
 sys.exit(1)
 PY
     }
-    eval_keys=(wide wide_v1 "${versions[@]/#/wide_}" wide_limit_v4 "${!feedback_modes[@]}" no_margin_limit_v4 wide_limit_v3_xdown wide_local_v4 t itg "${ablations[@]}")
+    eval_keys=(wide wide_v1 "${versions[@]/#/wide_}" wide_limit_v4 "${!feedback_modes[@]}" "${!speed_modes[@]}" no_margin_limit_v4 wide_limit_v3_xdown wide_local_v4 t itg "${ablations[@]}")
     for key in gfm_t gfm dqnet no_margin; do eval_keys+=("$key" "${versions[@]/#/${key}_}"); done
     for key in "${eval_keys[@]}"; do
         parent=$base-ekf
@@ -133,14 +142,17 @@ case "$method" in
     dqnet) launcher=train_teacher_d1_piper_baseline.sh; export EXPERIMENT_DIR=$base-dqnet ;;
     *) echo "Unknown training group: $group" >&2; exit 2 ;;
 esac
-if [[ $group == wide_single_* ]]; then
+if [[ $profile == wide_single_* ]]; then
     args+=(--hybrid_action_head single)
 fi
-if [[ $group == *_wheel_limit_v4 ]]; then
-    args+=(--wheel_table_penalty 0.2)
+if [[ $profile == *_wheel_limit_v4 ]]; then
+    args+=(--wheel_table_penalty 0.1)
 fi
 if [[ -n $feedback ]]; then
     args+=(--execution_feedback "$feedback")
+fi
+if [[ -n $speed ]]; then
+    args+=(--hybrid_speed_mode "$speed")
 fi
 export RUN_NAME=${names[$group]}_$suffix
 if [[ -d "$EXPERIMENT_DIR/$RUN_NAME" && " $* " != *" --dry-run "* ]]; then

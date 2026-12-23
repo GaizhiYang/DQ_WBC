@@ -12,6 +12,7 @@ from torch.utils.checkpoint import checkpoint
 
 from modules import esra
 from modules.reachability import matrix_to_6d, quat_to_matrix
+from utils.config import HYBRID_SPEED_WIDTHS
 from utils.d1_piper_ik import rotation_vector
 from utils.d1_piper_orientation import integrate_rotation_vector
 
@@ -19,8 +20,9 @@ from utils.d1_piper_orientation import integrate_rotation_vector
 # 0 = free, 1..C = locked object-frame grasp. After a near close, the dual
 # head uses sentinel C+1. The single head keeps the ID, negated until reopen.
 FREE = 0
+# Legacy prefix. New speed logits follow these ten samples, before any feedback.
 SAMPLE_WIDTH = 10
-PACKED_WIDTH = 2 + SAMPLE_WIDTH  # mode before sampling, choice, raw sample
+PACKED_WIDTH = 2 + SAMPLE_WIDTH  # mode before sampling, choice, original raw sample
 FEEDBACK_WIDTH = 5  # previous target error (xyz, radians), J5 lower/upper proximity
 
 
@@ -47,6 +49,22 @@ def align_jaws(rotation, command):
 def _toward(error, limit):
     # Normalized action. The environment multiplies it by the per-axis limit.
     return error / error.abs().amax(dim=-1, keepdim=True).clamp_min(limit)
+
+
+def speed_scales(sample, mode):
+    """Return [translation, rotation] multipliers from the raw Gaussian action."""
+    scales = sample[:, SAMPLE_WIDTH:].sigmoid()
+    if mode == "independent":
+        return scales
+    if mode == "shared":
+        return scales.expand(-1, 2)
+    if mode == "position":
+        return torch.cat((scales, torch.ones_like(scales)), dim=1)
+    if mode == "rotation":
+        return torch.cat((torch.ones_like(scales), scales), dim=1)
+    if mode == "off":
+        return sample.new_ones((len(sample), 2))
+    raise ValueError(f"Unknown hybrid speed mode: {mode}")
 
 
 def limit_local_swing(q, degrees):
@@ -82,13 +100,21 @@ def decode_grasp(sample, position, rotation, command_p, command_r, post, setting
     turn = _toward(rotation_vector(target_r @ command_r.transpose(-1, -2)),
                    ee_limits["eeDeltaRotationLimit"])
     arm = torch.where(post[:, None], sample[:, :6].tanh(), torch.cat((translation, turn), dim=1))
-    controls = torch.cat((arm, sample[:, 7:].tanh()), dim=1)
+    speed_mode = settings.get("speedMode", "off")
+    if speed_mode != "off":
+        # Scaling the error before _toward would cancel out on saturated moves.
+        # Keep the full target for feedback and scale only this step's motion.
+        scales = speed_scales(sample, speed_mode)
+        arm = torch.cat((arm[:, :3] * scales[:, :1], arm[:, 3:] * scales[:, 1:]), dim=1)
+    controls = torch.cat((arm, sample[:, 7:SAMPLE_WIDTH].tanh()), dim=1)
     return controls, center, target_r, waypoint
 
 
-def _post_slots(x):
-    # Post-close uses the original 9-D head. The unused retreat slot is masked.
-    return torch.cat((x[..., :6], torch.zeros_like(x[..., 6:7]), x[..., 6:]), dim=-1)
+def _post_slots(x, correction):
+    # Dual POST replaces the first ten slots (including a masked retreat).
+    # Optional speed outputs remain active, including their own exploration std.
+    return torch.cat((x[..., :6], torch.zeros_like(x[..., 6:7]), x[..., 6:],
+                      correction[..., SAMPLE_WIDTH:]), dim=-1)
 
 
 class HybridGraspMixin:
@@ -118,17 +144,31 @@ class HybridGraspMixin:
             del self.log_std_parameter
         self.execution_feedback = hybrid_settings.get("executionFeedback", "off")
         self.feedback_source = feedback_source
-        self.packed_width = PACKED_WIDTH
+        self.speed_mode = hybrid_settings.get("speedMode", "off")
+        speed_width = HYBRID_SPEED_WIDTHS[self.speed_mode]
+        self.sample_width = SAMPLE_WIDTH + speed_width
+        self.sample_end = PACKED_WIDTH + speed_width
+        self.packed_width = self.sample_end
         with torch.no_grad():
             self.correction.weight.mul_(0.01)
             self.correction.bias.zero_()
+            if speed_width:
+                # Pad after initialization so all modes start with identical
+                # grasp, gripper, chassis and critic parameters for a given seed.
+                self.correction.weight = nn.Parameter(nn.functional.pad(
+                    self.correction.weight, (0, 0, 0, speed_width)))
+                self.correction.bias = nn.Parameter(nn.functional.pad(
+                    self.correction.bias, (0, speed_width), value=math.log(9.)))  # sigmoid -> 0.90
+                self.correction.out_features = self.sample_width
+                # Several modes use one slot but give it different meanings.
+                self.register_buffer("speed_mode_" + self.speed_mode, torch.tensor(1))
             if self.execution_feedback != "off":
                 # Keep the exact Wide initialization and RNG stream, including the critic.
                 self.correction.weight = nn.Parameter(nn.functional.pad(
                     self.correction.weight, (0, FEEDBACK_WIDTH)))
                 self.correction.in_features += FEEDBACK_WIDTH
                 self.packed_width += FEEDBACK_WIDTH
-        initial_log_std = torch.full((SAMPLE_WIDTH,), math.log(0.5))
+        initial_log_std = torch.full((self.sample_width,), math.log(0.5))
         initial_log_std[:6] = math.log(hybrid_settings["correctionStd"])
         self.pre_log_std = nn.Parameter(initial_log_std)
         self.mode = None  # live environment state only, never restored from weights
@@ -267,17 +307,17 @@ class HybridGraspMixin:
                 feedback, base_r = self._read_feedback(post)
             else:
                 # A shuffled PPO minibatch has no relationship to the current simulator state.
-                feedback = saved[:, PACKED_WIDTH:]
+                feedback = saved[:, self.sample_end:]
             correction_input = torch.cat((hidden, feedback), dim=1)
         mean = self.correction(correction_input)
         log_std = self.pre_log_std
         if not self.single_head:
-            mean = torch.where(post[:, None], _post_slots(self.net[-1](hidden)), mean)
-            log_std = torch.where(post[:, None], _post_slots(self.log_std_parameter), log_std)
+            mean = torch.where(post[:, None], _post_slots(self.net[-1](hidden), mean), mean)
+            log_std = torch.where(post[:, None], _post_slots(self.log_std_parameter, log_std), log_std)
         normal = Normal(mean, log_std.clamp(-20., 0.).exp(), validate_args=False)
-        pad = post[:, None] & (torch.arange(SAMPLE_WIDTH, device=states.device) == 6)
+        pad = post[:, None] & (torch.arange(self.sample_width, device=states.device) == 6)
         if saved is not None:
-            sample = saved[:, 2:PACKED_WIDTH]
+            sample = saved[:, 2:self.sample_end]
         else:
             sample = (mean if self.deterministic else normal.sample()).masked_fill(pad, 0.)
         log_c = normal.log_prob(sample).masked_fill(pad, 0.).sum(dim=1)

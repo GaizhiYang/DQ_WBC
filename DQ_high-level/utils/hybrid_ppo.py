@@ -3,7 +3,8 @@ import math
 
 import torch
 
-from modules.hybrid_grasp import FREE, PACKED_WIDTH, after_close, bounded_vector, limit_local_swing
+from modules.hybrid_grasp import (FREE, SAMPLE_WIDTH, after_close, bounded_vector,
+                                  limit_local_swing, speed_scales)
 from utils.d1_piper_ik import quat_to_matrix
 from utils.d1_piper_orientation import integrate_rotation_vector
 from utils.esra_ppo import ESRAPPO, ESRAStateScaler
@@ -34,13 +35,21 @@ class HybridPPO(ESRAPPO):
                              "supervision, no entropy bonus and no random warmup")
         self._pending = None
         self._geometry_stats = None
+        self._scale_gap_sum = None
 
     def act(self, states, timestep, timesteps):
         actions, log_prob, outputs = super().act(states, timestep, timesteps)
         self._pending = outputs["packed"].detach()
         # Keep the same diagnostics for the unpenalized Wide baseline.
-        if self.training and not self.policy.deterministic and hasattr(self.esra_env, "arm_ids"):
-            self._observe_geometry(outputs)
+        if self.training and not self.policy.deterministic:
+            if hasattr(self.esra_env, "arm_ids"):
+                self._observe_geometry(outputs)
+            if self.policy.speed_mode != "off":
+                # Independent sampling produces a gap even if the policy intends
+                # identical speeds. Measure deterministic commands before noise.
+                sp, sr = speed_scales(outputs["mean"].detach(), self.policy.speed_mode).unbind(1)
+                gap = (sp - sr).abs().sum()
+                self._scale_gap_sum = gap if self._scale_gap_sum is None else self._scale_gap_sum + gap
         return actions, log_prob, outputs
 
     @torch.no_grad()
@@ -112,13 +121,18 @@ class HybridPPO(ESRAPPO):
     def _track_grasps(self):
         policy = self.policy
         rows = self.memory.get_tensor_by_name("actions").reshape(-1, policy.packed_width)
-        mode, choice, sample = rows[:, 0].long(), rows[:, 1].long(), rows[:, 2:PACKED_WIDTH]
+        mode, choice, sample = rows[:, 0].long(), rows[:, 1].long(), rows[:, 2:policy.sample_end]
         settings = policy.hybrid_settings
-        pre = ~after_close(mode, policy.post_mode)
+        closed = after_close(mode, policy.post_mode)
+        pre = ~closed
         count = pre.sum().clamp_min(1)
+        closed_count = closed.sum().clamp_min(1)
 
         def pre_mean(x):
             return (x * pre).sum() / count
+
+        def closed_mean(x):
+            return (x * closed).sum() / closed_count
 
         horizon = policy.esra_selector.horizons[choice // policy.grasp_count]
         translation = sample[:, :3].norm(dim=1).tanh()
@@ -126,31 +140,36 @@ class HybridPPO(ESRAPPO):
         retreat = sample[:, 6].sigmoid()
         metrics = {
             "locked fraction": ((mode != FREE) & pre).float().mean(),
-            "post close fraction": (~pre).float().mean(),
+            "post close fraction": closed.float().mean(),
             "chosen horizon s": pre_mean(horizon),
             "translation mm": pre_mean(translation) * settings["positionLimit"] * 1000,
             "rotation deg": pre_mean(rotation) * settings["rotationLimitDeg"],
             "standoff mm": pre_mean(retreat) * settings["approachLimit"] * 1000,
-            "pre close std": policy.pre_log_std.clamp(-20., 0.).exp().mean(),
+            "pre close std": policy.pre_log_std[:SAMPLE_WIDTH].clamp(-20., 0.).exp().mean(),
             "correction std": policy.pre_log_std[:6].clamp(-20., 0.).exp().mean(),
         }
         if policy.single_head:
-            # Keep the original pre-close metrics comparable. In single-head
-            # runs we can also measure the actual corrections after closing.
-            closed = ~pre
-            closed_count = closed.sum().clamp_min(1)
-
-            def closed_mean(x):
-                return (x * closed).sum() / closed_count
-
             metrics.update({
                 "post close translation mm": closed_mean(translation) * settings["positionLimit"] * 1000,
                 "post close rotation deg": closed_mean(rotation) * settings["rotationLimitDeg"],
                 "post close standoff mm": closed_mean(retreat) * settings["approachLimit"] * 1000,
                 "post close horizon s": closed_mean(horizon),
             })
-        if policy.packed_width > PACKED_WIDTH:
-            feedback = rows[:, PACKED_WIDTH:]
+        if policy.speed_mode != "off":
+            # Log actual scale samples. A fixed channel in an ablation is 1.
+            sp, sr = speed_scales(sample, policy.speed_mode).unbind(1)
+            metrics.update({
+                "pre close position scale": pre_mean(sp),
+                "pre close rotation scale": pre_mean(sr),
+                "post close position scale": closed_mean(sp),
+                "post close rotation scale": closed_mean(sr),
+                "speed logit std": policy.pre_log_std[SAMPLE_WIDTH:].clamp(-20., 0.).exp().mean(),
+            })
+            if self._scale_gap_sum is not None:
+                metrics["policy scale gap"] = self._scale_gap_sum / len(rows)
+                self._scale_gap_sum = None
+        if policy.execution_feedback != "off":
+            feedback = rows[:, policy.sample_end:]
             # The last columns are observations, never additional Gaussian actions.
             effect = torch.nn.functional.linear(feedback, policy.correction.weight[:6, -feedback.size(1):])
             metrics.update({
@@ -171,7 +190,15 @@ class HybridPPO(ESRAPPO):
             metrics["approach deviation deg"] = pre_mean(2 * clipped[:, :2].norm(dim=1).clamp_max(1).asin().rad2deg())
             metrics["swing limited fraction"] = pre_mean(
                 (raw[:, :2].norm(dim=1) > math.sin(math.radians(settings["swingLimitDeg"]) / 2)).float())
-        for name, value in zip(metrics, torch.stack(tuple(metrics.values())).cpu().tolist()):
+        values = dict(zip(metrics, torch.stack(tuple(metrics.values())).cpu().tolist()))
+        post_fraction = values["post close fraction"]
+        for name, value in values.items():
+            # Empty phases have no speed observation, not a zero speed.
+            if name.endswith(" scale"):
+                if name.startswith("pre ") and post_fraction == 1.:
+                    continue
+                if name.startswith("post ") and post_fraction == 0.:
+                    continue
             self.track_data("Hybrid grasp / " + name, value)
 
     def _update(self, timestep, timesteps):

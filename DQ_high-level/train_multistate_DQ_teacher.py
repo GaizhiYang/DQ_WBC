@@ -644,6 +644,7 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     hybrid_settings = apply_hybrid_grasp_config(cfg, args)
     args.hybrid_grasp = hybrid_settings["enabled"]
     args.hybrid_action_head = hybrid_settings["actionHead"]
+    args.hybrid_speed_mode = hybrid_settings["speedMode"]
     args.execution_feedback = hybrid_settings["executionFeedback"]
     if not is_eval:
         # The run writer intentionally keeps an existing YAML and metadata.

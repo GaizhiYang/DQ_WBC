@@ -488,12 +488,12 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
                     requested = True
                 if requested not in (None, enabled):
                     raise ValueError("--hybrid_grasp conflicts with the checkpoint's policy architecture")
-                if hybrid.get("executionFeedback") is False:
-                    hybrid["executionFeedback"] = "off"  # PyYAML reads unquoted off as False.
                 for key, argument in HYBRID_OPTION_ARGS.items():
                     # Older checkpoints use the defaults for missing options.
                     if key not in hybrid and saved[0].get(argument) is not None:
                         hybrid[key] = saved[0][argument]
+                    if key in ("executionFeedback", "speedMode") and hybrid.get(key) is False:
+                        hybrid[key] = "off"  # PyYAML reads unquoted off as False.
                     requested = getattr(args, argument, None)
                     if requested is not None and requested != hybrid.get(key, HYBRID_GRASP_DEFAULTS[key]):
                         raise ValueError(f"--{argument} conflicts with the checkpoint's saved grasp settings")
@@ -1262,6 +1262,7 @@ HYBRID_GRASP_DEFAULTS = {
     "swingLimitDeg": 0.,        # max change of the selected approach axis, zero disables it
     "executionFeedback": "off", # extra measurements for the correction head
     "actionHead": "dual",       # original correction + direct control, or one shared head
+    "speedMode": "off",         # learned scales for the decoded arm increments
 }
 
 # A wider workspace does not require six times the initial exploration noise.
@@ -1270,8 +1271,9 @@ HYBRID_WIDE_PROFILE = dict(enabled=True, positionLimit=.06, rotationLimitDeg=60.
 HYBRID_GRASP_WIDE = {**HYBRID_GRASP_DEFAULTS, **HYBRID_WIDE_PROFILE}
 EXECUTION_FEEDBACK_MODES = ("off", "rotation", "j5", "both")
 HYBRID_ACTION_HEADS = ("dual", "single")
+HYBRID_SPEED_WIDTHS = {"off": 0, "independent": 2, "shared": 1, "position": 1, "rotation": 1}
 HYBRID_OPTION_ARGS = {"swingLimitDeg": "swing_limit_deg", "executionFeedback": "execution_feedback",
-                      "actionHead": "hybrid_action_head"}
+                      "actionHead": "hybrid_action_head", "speedMode": "hybrid_speed_mode"}
 
 
 def validate_hybrid_grasp_config(env_cfg, enabled=None, *, args=None):
@@ -1293,8 +1295,9 @@ def validate_hybrid_grasp_config(env_cfg, enabled=None, *, args=None):
         requested = getattr(args, argument, None)
         if requested is not None:
             settings[key] = requested
-    if settings["executionFeedback"] is False:
-        settings["executionFeedback"] = "off"  # PyYAML reads unquoted off as False.
+    for key in ("executionFeedback", "speedMode"):
+        if settings[key] is False:
+            settings[key] = "off"  # PyYAML reads unquoted off as False.
     if settings["executionFeedback"] not in EXECUTION_FEEDBACK_MODES:
         raise ValueError(f"env.hybridGrasp.executionFeedback must be one of {EXECUTION_FEEDBACK_MODES}")
     if settings["executionFeedback"] != "off" and not settings["enabled"]:
@@ -1303,6 +1306,10 @@ def validate_hybrid_grasp_config(env_cfg, enabled=None, *, args=None):
         raise ValueError(f"env.hybridGrasp.actionHead must be one of {HYBRID_ACTION_HEADS}")
     if settings["actionHead"] == "single" and not settings["enabled"]:
         raise ValueError("--hybrid_action_head single requires hybrid grasp")
+    if not isinstance(settings["speedMode"], str) or settings["speedMode"] not in HYBRID_SPEED_WIDTHS:
+        raise ValueError(f"env.hybridGrasp.speedMode must be one of {tuple(HYBRID_SPEED_WIDTHS)}")
+    if settings["speedMode"] != "off" and not settings["enabled"]:
+        raise ValueError("--hybrid_speed_mode requires hybrid grasp")
     swing = settings["swingLimitDeg"]
     if isinstance(swing, bool) or not isinstance(swing, (int, float)) or not math.isfinite(swing) or swing < 0:
         raise ValueError("env.hybridGrasp.swingLimitDeg must be nonnegative and finite")
@@ -1511,6 +1518,9 @@ def get_parser():
     parser.set_defaults(hybrid_grasp=None)
     parser.add_argument("--hybrid_action_head", choices=HYBRID_ACTION_HEADS, default=None,
                         help="Use separate pre/post-close action heads (dual, default) or one shared head (single).")
+    parser.add_argument("--hybrid_speed_mode", choices=tuple(HYBRID_SPEED_WIDTHS), default=None,
+                        help="Learn independent or shared step scales for translation and rotation, "
+                             "or scale only position or rotation. Default follows YAML (off).")
     parser.add_argument("--execution_feedback", choices=EXECUTION_FEEDBACK_MODES, default=None,
                         help="Hybrid correction inputs: previous rotation error (rotation), "
                              "lower/upper J5 limit proximity (j5), both, or off (default follows YAML).")

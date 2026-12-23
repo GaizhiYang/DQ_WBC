@@ -219,6 +219,7 @@ env:
   # on uses these values. wide uses the Level02 preset in utils/config.py.
   hybridGrasp:
     enabled: false
+    speedMode: "off"         # learned arm step scales: off, independent, shared, position, rotation
     executionFeedback: "off" # pre-close inputs: off (original), rotation, j5, both
     positionLimit: 0.01       # m, local translation norm
     rotationLimitDeg: 10.0   # deg, local rotation angle

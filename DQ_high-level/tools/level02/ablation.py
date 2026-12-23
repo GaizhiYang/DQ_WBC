@@ -25,7 +25,9 @@ BANK_FILES = {
 ABLATION_SUFFIXES = (*BANK_FILES, "_limit_v4")
 BANK_VARIANTS = {key + suffix: key for key in VARIANTS for suffix in ABLATION_SUFFIXES}
 ANGLE_BASELINES = ("wide", "wide_v1", *("wide" + suffix for suffix in BANK_FILES),
-                   "wide_limit_v3_xdown", "wide_limit_v4", "wide_local_v4", "t")
+                   "wide_limit_v3_xdown", "wide_limit_v4", "wide_local_v4", "t",
+                   "wide_speed_v4", "wide_speed_off_v4", "wide_speed_shared_v4",
+                   "wide_speed_pos_v4", "wide_speed_rot_v4")
 
 
 def install(variant):
@@ -74,7 +76,7 @@ def install(variant):
             if variant in KEEP:
                 # Zero limits remove the physical effect. Marginalize the same
                 # slots in both rollout and replay so they cannot change PPO ratios.
-                keep = KEEP[variant]
+                keep = KEEP[variant] + list(range(h.SAMPLE_WIDTH, self.sample_width))
                 mu = info["mean"][:, keep]
                 std = self.pre_log_std[keep].clamp(-20., 0.).exp()
                 raw = info["packed"][:, 2:][:, keep].detach()

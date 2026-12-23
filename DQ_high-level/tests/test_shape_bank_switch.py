@@ -30,6 +30,9 @@ SINGLE = {"wide_single_feedback_limit_v4": "wide_feedback_limit_v4",
           "wide_single_limit_v4": "wide_limit_v4"}
 WHEEL = {"wide_single_feedback_wheel_limit_v4": "wide_single_feedback_limit_v4",
          "wide_single_wheel_limit_v4": "wide_single_limit_v4"}
+SPEED = {"wide_speed_v4": "independent", "wide_speed_off_v4": "off",
+         "wide_speed_shared_v4": "shared", "wide_speed_pos_v4": "position",
+         "wide_speed_rot_v4": "rotation"}
 
 
 def level02_flags(key, objects="", *extra):
@@ -147,15 +150,25 @@ class ShapeBankSwitchTests(unittest.TestCase):
                 base = level02_flags(original)
                 args = level02_flags(key)
                 self.assertIsNone(base.wheel_table_penalty)
-                self.assertEqual(vars(args), dict(vars(base), wheel_table_penalty=.2,
+                self.assertEqual(vars(args), dict(vars(base), wheel_table_penalty=.1,
                                                  wandb_name=base.wandb_name.replace(original, key)))
                 self.assertEqual(vars(args), vars(level02_flags(key, "shapes")))
                 cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
-                self.assertEqual(cfg["reward"]["scales"]["wheel_table"], -.2)
+                self.assertEqual(cfg["reward"]["scales"]["wheel_table"], -.1)
                 self.assertEqual(cfg["reward"]["scales"]["arm_limit"], -.1)
                 changed = level02_flags(key, "shapes", "--wheel_table_penalty", ".35")
                 cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / changed.cfg_file), changed)
                 self.assertEqual(cfg["reward"]["scales"]["wheel_table"], -.35)
+
+    def test_v4_speed_groups_only_change_speed_and_run_name(self):
+        base = level02_flags("wide_single_feedback_wheel_limit_v4", "shapes")
+        self.assertIsNone(base.hybrid_speed_mode)
+        for key, mode in SPEED.items():
+            with self.subTest(key=key):
+                args = level02_flags(key, "shapes")
+                self.assertEqual(vars(args), dict(vars(base), hybrid_speed_mode=mode,
+                                                 wandb_name=f"hybrid_{key}_current_time_level02_shapes45_s44"))
+                self.assertEqual(vars(level02_flags(key)), vars(args))
 
     def test_v4_limit_ablations_keep_the_penalty_and_load_the_same_variant(self):
         env = dict(os.environ, OBJECTS="shapes", SEED="44")
@@ -248,7 +261,7 @@ class ShapeBankSwitchTests(unittest.TestCase):
             runs = []
             groups = [key + suffix for key in ("wide", "aligned_t", "no_rot", "dqnet")
                       for suffix in ("_v3", "_v3_tcp", "_v3_xdown", "_v4")]
-            for key in [*groups, "wide_limit_v4", *FEEDBACK, *SINGLE, *WHEEL]:
+            for key in [*groups, "wide_limit_v4", *FEEDBACK, *SINGLE, *WHEEL, *SPEED]:
                 args = level02_flags(key, "shapes")
                 run = Path(args.experiment_dir) / args.wandb_name
                 (high / run / "checkpoints").mkdir(parents=True)

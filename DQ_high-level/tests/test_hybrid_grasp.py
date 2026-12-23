@@ -471,6 +471,75 @@ class PolicyTests(unittest.TestCase):
         torch.testing.assert_close(angle, esra.rpy_to_matrix(torch.tensor([[0., 0., math.radians(95.)]])))
         torch.testing.assert_close(action[0, :6], torch.tensor([0., .1, -.5, 0., 0., math.radians(5.) / .2]))
 
+    def test_speed_is_applied_after_clipping_and_preserves_target_and_other_controls(self):
+        # Saturated, unsaturated, and direct dual-head post-close motion.
+        raw = torch.zeros(3, 10)
+        raw[:, 7:] = torch.tensor([.35, -.7, .2])
+        raw[2, :6] = torch.tensor([.5, -.3, .1, -.2, .3, .5])
+        p = torch.tensor([[.2, -.12, .04], [.01, 0., .04], [0., 0., 0.]])
+        r = esra.rpy_to_matrix(torch.tensor([[0., 0., .5], [0., 0., .03], [0., 0., 0.]]))
+        geometry = (p, r, torch.zeros_like(p), torch.eye(3).expand_as(r), torch.tensor([False, False, True]))
+        expected, *target = decode_grasp(raw, *geometry, SETTINGS, LIMITS)
+        torch.testing.assert_close(expected[:2, 0], torch.tensor([1., .5]))
+        torch.testing.assert_close(expected[:2, 5], torch.tensor([1., .5]))
+        for mode, factors, xyz, rot in (("independent", [.25, .75], .25, .75), ("shared", [.4], .4, .4),
+                                        ("position", [.4], .4, 1.), ("rotation", [.4], 1., .4)):
+            logits = torch.tensor(factors).logit().expand(3, -1)
+            a, *goal = decode_grasp(torch.cat((raw, logits), 1), *geometry, dict(SETTINGS, speedMode=mode), LIMITS)
+            torch.testing.assert_close(goal, target)
+            torch.testing.assert_close(a[:, :3], expected[:, :3] * xyz)
+            torch.testing.assert_close(a[:, 3:6], expected[:, 3:6] * rot)
+            torch.testing.assert_close(a[:, 6:], expected[:, 6:])
+
+    @torch.no_grad()
+    def test_speed_initialization_and_checkpoint_compatibility(self):
+        base = dict(config.HYBRID_GRASP_WIDE, actionHead="single", executionFeedback="both")
+        base.pop("speedMode")
+        torch.manual_seed(44)
+        old, old_v = models(hybrid=base)
+        for mode, width in config.HYBRID_SPEED_WIDTHS.items():
+            torch.manual_seed(44)
+            pi, v = models(hybrid=dict(base, speedMode=mode))
+            torch.testing.assert_close(v.state_dict(), old_v.state_dict())
+            self.assertEqual(pi.packed_width, PACKED_WIDTH + width + 5)
+            torch.testing.assert_close(pi.correction.weight[:10], old.correction.weight)
+            if mode == "off":
+                pi.load_state_dict(old.state_dict(), strict=True)
+                self.assertEqual(pi.state_dict().keys(), old.state_dict().keys())
+            else:
+                self.assertEqual(pi.correction.weight[10:].count_nonzero(), 0)
+                torch.testing.assert_close(pi.correction.bias[10:].sigmoid(), torch.full((width,), .9))
+        # These have equal tensor sizes but different meanings.
+        shared, _ = models(hybrid=dict(base, speedMode="shared"))
+        position, _ = models(hybrid=dict(base, speedMode="position"))
+        with self.assertRaisesRegex(RuntimeError, "speed_mode_shared"):
+            position.load_state_dict(shared.state_dict(), strict=True)
+
+    @torch.no_grad()
+    def test_speed_probability_includes_each_raw_sample_even_after_close(self):
+        for head in ("single", "dual"):
+            pi, _ = models(hybrid=dict(config.HYBRID_GRASP_WIDE, actionHead=head, speedMode="independent"))
+            pi.mode = self.pi.mode.clone()
+            if pi.single_head:
+                pi.mode[4:6] = -7
+            x = pi._esra_scaler(self.x)
+            a, lp, out = pi.act({"states": x})
+            saved = out["packed"]
+            self.assertEqual(saved.shape, (8, 14))
+            for i in range(2):
+                edited = saved.clone()
+                col = PACKED_WIDTH + i
+                edited[:, col] += .5
+                b, lp2, out2 = pi.act({"states": x, "taken_actions": edited})
+                dist = torch.distributions.Normal(out["mean"][:, 10 + i], pi.pre_log_std[10 + i].exp())
+                delta = dist.log_prob(edited[:, col]) - dist.log_prob(saved[:, col])
+                torch.testing.assert_close((lp2 - lp).flatten(), delta, atol=1.e-5, rtol=1.e-5)
+                expected = a.clone()
+                scale = edited[:, col].sigmoid() / saved[:, col].sigmoid()
+                expected[:, 3 * i:3 * i + 3] *= scale[:, None]
+                torch.testing.assert_close(b, expected)
+                torch.testing.assert_close(out2["waypoint"], out["waypoint"])
+
     def test_checkpointed_selection_has_identical_gradients(self):
         pi = self.pi
         x = pi._esra_scaler(self.x)
@@ -508,6 +577,18 @@ class PolicyTests(unittest.TestCase):
         q = torch.tensor([[0., 0., 0., 1.]]).repeat(8, 1)
         pi.feedback_source = lambda: (q, q, torch.rand(8, 2))
         self.check_ppo_update(pi, value)
+
+    def test_speed_ppo_updates_and_feedback_replay(self):
+        q = torch.tensor([[0., 0., 0., 1.]]).repeat(8, 1)
+        for mode in ("independent", "shared", "position", "rotation"):
+            with self.subTest(mode=mode):
+                pi, value = models(hybrid=dict(config.HYBRID_GRASP_WIDE, actionHead="single",
+                                               executionFeedback="both", speedMode=mode))
+                pi.mode = torch.tensor([0, 0, 7, 7, -7, -30, 3, 9])
+                pi.feedback_source = lambda: (q, q, torch.rand(8, 2))
+                self.check_ppo_update(pi, value)
+                self.assertTrue((pi.correction.weight[10:].abs().amax(dim=1) > 0).all())
+                self.assertTrue((pi.pre_log_std[10:] != math.log(.5)).all())
 
     def check_ppo_update(self, pi, value):
         pi.esra_selector.checkpoint_tokens = True
@@ -553,6 +634,18 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual("Hybrid grasp / post close translation mm" in agent.tracking_data, pi.single_head)
         self.assertEqual("Hybrid grasp / feedback pose mean shift" in agent.tracking_data,
                          pi.execution_feedback != "off")
+        self.assertEqual("Hybrid grasp / policy scale gap" in agent.tracking_data, pi.speed_mode != "off")
+        if pi.speed_mode != "off":
+            gap = agent.tracking_data["Hybrid grasp / policy scale gap"][-1]
+            self.assertAlmostEqual(gap, .1 if pi.speed_mode in ("position", "rotation") else 0., places=5)
+            for phase in ("pre", "post"):
+                p = agent.tracking_data[f"Hybrid grasp / {phase} close position scale"][-1]
+                r = agent.tracking_data[f"Hybrid grasp / {phase} close rotation scale"][-1]
+                self.assertTrue(0. < min(p, r) <= max(p, r) <= 1.)
+                if pi.speed_mode == "shared":
+                    self.assertEqual(p, r)
+                if pi.speed_mode in ("position", "rotation"):
+                    self.assertEqual(r if pi.speed_mode == "position" else p, 1.)
         # A singleton vectorized environment must not produce NaN variance.
         scale.observe_rollout(torch.zeros(4, 1, 2172))
         self.assertTrue(torch.isfinite(scale.running_variance).all())

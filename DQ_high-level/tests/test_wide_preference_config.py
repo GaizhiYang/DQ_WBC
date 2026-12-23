@@ -39,6 +39,63 @@ def flags(key):
 
 
 class WideLimitConfigTests(unittest.TestCase):
+    def test_speed_mode_default_yaml_and_cli(self):
+        cfg = recipe()
+        wide = config.get_params(["--hybrid_grasp", "wide"])
+        self.assertIsNone(wide.hybrid_speed_mode)
+        self.assertEqual(config.apply_hybrid_grasp_config(cfg, wide)["speedMode"], "off")
+        cfg["env"]["hybridGrasp"]["speedMode"] = "independent"
+        self.assertEqual(config.apply_hybrid_grasp_config(cfg, wide)["speedMode"], "independent")
+        for head in ("single", "dual"):
+            for mode in ("independent", "shared", "position", "rotation", "off"):
+                with self.subTest(head=head, mode=mode):
+                    args = config.get_params(["--hybrid_grasp", "wide", "--hybrid_action_head", head,
+                                              "--hybrid_speed_mode", mode, "--execution_feedback", "both"])
+                    expected = dict(config.HYBRID_GRASP_WIDE, actionHead=head, speedMode=mode,
+                                    executionFeedback="both")
+                    self.assertEqual(config.apply_hybrid_grasp_config(cfg, args), expected)
+                    self.assertEqual(config.apply_hybrid_grasp_config(cfg, config.get_params([])), expected)
+        cfg["env"]["hybridGrasp"]["speedMode"] = yaml.safe_load("off")
+        self.assertEqual(config.apply_hybrid_grasp_config(cfg, wide)["speedMode"], "off")
+        for invalid in (True, "unknown"):
+            cfg["env"]["hybridGrasp"]["speedMode"] = invalid
+            with self.assertRaisesRegex(ValueError, "speedMode"):
+                config.apply_hybrid_grasp_config(cfg, wide)
+        with self.assertRaisesRegex(ValueError, "--hybrid_speed_mode requires hybrid"):
+            config.apply_hybrid_grasp_config(recipe(), config.get_params(["--hybrid_speed_mode", "shared"]))
+
+    def test_speed_mode_restores_on_eval_and_resume_and_rejects_mismatches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            ckpt = ["--checkpoint", str(run / "checkpoints/agent_30000.pt")]
+            # Saved YAML, saved argument fallback, missing legacy option and unquoted YAML off.
+            for mode, arg_mode in (("independent", None), ("shared", None), ("position", None),
+                                   (None, "rotation"), (None, None), (False, None)):
+                saved = dict(config.HYBRID_GRASP_WIDE, actionHead="single", executionFeedback="both")
+                if mode is None:
+                    del saved["speedMode"]
+                else:
+                    saved["speedMode"] = mode
+                metadata = {"config_file": "saved.yaml", "arguments": {"hybrid_speed_mode": arg_mode}}
+                (run / "teacher_run.json").write_text(json.dumps(metadata))
+                (run / "saved.yaml").write_text(yaml.safe_dump(
+                    {"env": {"compactTeacherObs": True, "hybridGrasp": saved}}))
+                expected = mode or arg_mode or "off"
+                conflict = "position" if expected == "shared" else "shared"
+                for is_eval in (True, False):
+                    with self.subTest(mode=mode, arg_mode=arg_mode, is_eval=is_eval):
+                        argv = ckpt + ([] if is_eval else ["--resume", "--hybrid_grasp", "wide"])
+                        for explicit in ([], ["--hybrid_speed_mode", expected]):
+                            cfg = recipe()
+                            cfg["env"]["hybridGrasp"]["speedMode"] = conflict
+                            args = config.get_params(argv + explicit)
+                            config.configure_teacher_experiment(cfg, args, is_eval=is_eval)
+                            self.assertEqual(config.apply_hybrid_grasp_config(cfg, args),
+                                             dict(saved, speedMode=expected))
+                        args = config.get_params(argv + ["--hybrid_speed_mode", conflict])
+                        with self.assertRaisesRegex(ValueError, "--hybrid_speed_mode conflicts"):
+                            config.configure_teacher_experiment(recipe(), args, is_eval=is_eval)
+
     def test_action_head_defaults_yaml_and_cli(self):
         cfg = recipe()
         args = config.get_params(["--hybrid_grasp", "wide"])
