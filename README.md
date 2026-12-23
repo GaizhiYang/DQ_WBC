@@ -6,12 +6,41 @@ Level01 桌面为 20 × 20 cm，桌高 50～60 cm。物体初始偏航角相对�
 
 默认使用 V4 候选库、45 件物体、单头 Wide、五维执行反馈和关节贴限惩罚 −0.1。关闭调速。Level01 没有传送带侧桌，不启用侧桌轮碰惩罚，底盘撞桌仍会终止回合。
 
+### Level01 对比与消融训练命令
+
+在仓库根目录执行 `conda activate dqwbc`，每条命令独立训练到 30,000 步。所有组统一使用 V4、45 件物体、seed 44、±180° 初始偏航和 1.5 秒夹稳判据，均关闭调速。每组单独保存。
+
+**优先跑这 5 组**，分别看完整效果、ESRA 基线、候选选择、局部修正和执行反馈。
+
 ```bash
-conda activate dqwbc
-# 从头训练到 30,000 步
-OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh wide
-# 评估 30,000 步检查点，每件物体 100 回合
-OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh eval
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh wide         # 完整单头 Wide
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh esra         # ESRA 直接输出连续动作
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh nearest      # 选最近抓姿，仍学习选时
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh no_pose      # 同时关闭位置和旋转修正，保留退距
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh no_feedback  # 去掉全部五维执行反馈
+```
+
+ESRA 沿用 `aligned_t`，观测归一化统计的更新时机、训练奖励、预测时刻和 Wide 一致。单头 Wide 的修正在闭爪后继续生效，所以 `no_pose`、`no_pos`、`no_rot` 均影响整个动作过程。
+
+**分项消融**，各组都从完整 Wide 单独改一项。
+
+```bash
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh no_pos        # 关闭位置修正
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh no_rot        # 关闭旋转修正
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh current       # 只选当前时刻的候选，保留 EKF 预测观测
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh no_lock       # 全程允许重新选择抓姿
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh rot_feedback  # 仅保留三维旋转误差反馈
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh j5_feedback   # 仅保留两维 J5 限位反馈
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh no_margin     # 去掉 current_time 势函数奖励
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh no_limit      # 去掉关节贴限惩罚
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh dual          # 换回双头，近距闭爪后直接输出动作
+```
+
+**评估**时在 `eval` 后写组名，省略组名默认评估 `wide`。下面评估第 30,000 步的检查点，每件物体 100 回合。前面的 `SEED` 选择训练目录，末尾的 `--seed` 设置评估随机种子。
+
+```bash
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh eval wide --seed 44
+OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh eval esra --seed 44
 ```
 
 在 `episodes.csv` 中，`table_vy_mps` 为带方向的桌面速度指令，`grip_best_s` 为双指夹持且物体离桌达标的最长连续时间。

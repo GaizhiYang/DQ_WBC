@@ -23,9 +23,9 @@ control = source_method("b1z1_base.py", "B1Z1Base", "floating_table_control")
 
 
 class Level01TableTests(unittest.TestCase):
-    def test_wide_launcher(self):
+    def launch(self, group):
         out = subprocess.check_output(
-            ["bash", str(HIGH / "level01.sh"), "wide", "--dry-run"], cwd="/tmp", text=True,
+            ["bash", str(HIGH / "level01.sh"), group, "--dry-run"], cwd="/tmp", text=True,
             env=dict(os.environ, OBJECTS="shapes", SEED="44", RUN_NAME=""))
         args = config.get_params(shlex.split(out.split("train_multistate_DQ_teacher.py ", 1)[1]))
         cfg = config.configure_teacher_experiment(config.load_cfg(HIGH / args.cfg_file), args)
@@ -33,6 +33,10 @@ class Level01TableTests(unittest.TestCase):
         config.apply_esra_config(cfg, args)
         config.apply_action_scaling_config(cfg, args)
         hybrid = config.apply_hybrid_grasp_config(cfg, args)
+        return args, cfg, hybrid
+
+    def test_wide_launcher(self):
+        args, cfg, hybrid = self.launch("wide")
         env = cfg["env"]
         self.assertEqual(env["D1_bench_task_level"], "Level01")
         self.assertEqual(env["level01Motion"], {"minSpeed": .3, "maxSpeed": .5, "objectYawLimitDeg": 180.})
@@ -45,6 +49,51 @@ class Level01TableTests(unittest.TestCase):
         self.assertFalse(cfg["reward"]["scales"].get("wheel_table"))
         self.assertEqual(args.stop_after, 30000)
         self.assertTrue(args.wandb_name.endswith("_level01_shapes45_s44"))
+
+    def test_comparison_and_ablations_share_one_task_and_distinct_directories(self):
+        choices = ("nearest", "no_pose", "no_pos", "no_rot", "current", "no_lock")
+        feedback = {"no_feedback": "off", "rot_feedback": "rotation", "j5_feedback": "j5"}
+        groups = ("wide", "esra", *choices, *feedback, "dual", "no_limit", "no_margin")
+        names = set()
+        _, baseline, _ = self.launch("wide")
+        for group in groups:
+            with self.subTest(group=group):
+                args, cfg, hybrid = self.launch(group)
+                names.add(args.wandb_name)
+                self.assertEqual((args.seed, args.stop_after, args.motion_level), (44, 30000, "Level01"))
+                self.assertEqual(hybrid["speedMode"], "off")
+                self.assertEqual(hybrid["enabled"], group != "esra")
+                self.assertEqual(hybrid["actionHead"], "dual" if group in ("esra", "dual") else "single")
+                self.assertEqual(hybrid["executionFeedback"],
+                                 "off" if group == "esra" else feedback.get(group, "both"))
+                e = cfg["env"]
+                self.assertEqual(e["stableGrip"], dict(config.STABLE_GRIP_DEFAULTS, enabled=True))
+                self.assertTrue(e["esra"]["enabled"])
+                self.assertEqual(e["asset"], baseline["env"]["asset"])
+                variant = "aligned_t" if group == "esra" else group if group in choices else None
+                self.assertEqual(e.get("graspAblation"), variant)
+                scales = dict(baseline["reward"]["scales"])
+                if group == "no_limit":
+                    scales["arm_limit"] = 0.
+                if group == "no_margin":
+                    scales["margin_shaping"] = 0.
+                self.assertEqual(cfg["reward"]["scales"], scales)
+        self.assertEqual(len(names), len(groups))
+
+    def test_ablation_restored_from_saved_config_and_mismatch_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            (run / "teacher_run.json").write_text(json.dumps({"config_file": "run.yaml"}))
+            _, saved, _ = self.launch("no_pose")
+            (run / "run.yaml").write_text(yaml.safe_dump(saved))
+            checkpoint = ["--checkpoint", str(run / "checkpoints/agent_24.pt")]
+            for extra in ([], ["--resume"]):
+                args = config.get_params(checkpoint + extra)
+                cfg = config.configure_teacher_experiment(config.load_cfg(SPEC), args, is_eval=not extra)
+                self.assertEqual(cfg["env"]["graspAblation"], "no_pose")
+                args.grasp_ablation = "nearest"
+                with self.assertRaisesRegex(ValueError, "grasp_ablation"):
+                    config.configure_teacher_experiment(config.load_cfg(SPEC), args, is_eval=not extra)
 
     def test_speed_settings_and_checkpoint_restore(self):
         for bad in (None, {"minSpeed": -.1}, {"maxSpeed": .2}, {"minSpeed": True},

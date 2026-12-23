@@ -24,7 +24,15 @@ class RolloutScaler(ESRAStateScaler):
         self._parallel_variance(mean, variance, raw.size(0) * raw.size(1))
 
 
-class HybridPPO(ESRAPPO):
+class AlignedESRAPPO(ESRAPPO):
+    """Direct-action ESRA with the same observation update timing as Wide."""
+
+    def _update(self, timestep, timesteps):
+        super()._update(timestep, timesteps)
+        self._state_preprocessor.observe_rollout(self.memory.get_tensor_by_name("states"))
+
+
+class HybridPPO(AlignedESRAPPO):
     """Use one joint likelihood ratio in the existing ESRAPPO update."""
 
     def __init__(self, *args, **kwargs):
@@ -205,4 +213,3 @@ class HybridPPO(ESRAPPO):
         self._track_grasps()
         self._track_geometry()
         super()._update(timestep, timesteps)
-        self._state_preprocessor.observe_rollout(self.memory.get_tensor_by_name("states"))

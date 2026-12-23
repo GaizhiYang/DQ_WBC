@@ -12,10 +12,7 @@ import tempfile
 
 SCRIPT = Path(__file__).resolve()
 HIGH = next(p for p in SCRIPT.parents if p.name == "DQ_high-level")
-# Gaussian slots kept before close. The post-close head is never ablated.
-KEEP = {"no_pose": [6, 7, 8, 9], "no_pos": list(range(3, 10)),
-        "no_rot": [0, 1, 2, 6, 7, 8, 9]}
-VARIANTS = (*KEEP, "nearest", "current", "no_lock", "aligned_t")
+VARIANTS = ("no_pose", "no_pos", "no_rot", "nearest", "current", "no_lock", "aligned_t")
 BANK_FILES = {
     "_v2": "inputs_v2_45.npz", "_v3": "inputs_v3_45.npz",
     "_v3_tcp": "inputs_v3_45_tcp.npz", "_v3_xdown": "inputs_v3_45_xdown.npz",
@@ -34,59 +31,15 @@ def install(variant):
     """Install only for the current process, before importing the teacher."""
     if variant == "aligned_t":
         from utils import esra_ppo
-        from utils.hybrid_ppo import RolloutScaler
-
-        class AlignedPPO(esra_ppo.ESRAPPO):
-            def _update(self, timestep, timesteps):
-                super()._update(timestep, timesteps)
-                self._state_preprocessor.observe_rollout(self.memory.get_tensor_by_name("states"))
+        from utils.hybrid_ppo import AlignedESRAPPO, RolloutScaler
 
         esra_ppo.ESRAStateScaler = RolloutScaler
-        esra_ppo.ESRAPPO = AlignedPPO
+        esra_ppo.ESRAPPO = AlignedESRAPPO
         return
 
-    import torch
     from modules import hybrid_grasp as h
-
-    class AblatedGrasp(h.HybridGraspMixin):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            # A mismatched evaluator must fail strict checkpoint loading.
-            self.register_buffer("ablation_" + variant, torch.tensor(1))
-            if variant in ("no_pos", "no_pose"):
-                self.hybrid_settings["positionLimit"] = 0.
-            if variant in ("no_rot", "no_pose"):
-                self.hybrid_settings["rotationLimitDeg"] = 0.
-            if variant == "no_lock":
-                self.hybrid_settings["lockDistance"] = 0.
-
-        def _select(self, tokens, query, valid, mode, saved_choice):
-            if variant == "current":
-                valid = valid & (mode == self.post_mode)
-            if variant == "nearest":
-                # token_features: p(3), R(6), horizon(1), TCP-relative p(3).
-                # During replay the original index is already in the action.
-                near = (tokens[:, 0, :, 10:13].norm(dim=-1).argmin(1)
-                        if saved_choice is None else saved_choice % self.grasp_count)
-                mode = torch.where(mode == h.FREE, near + 1, mode)
-            return super()._select(tokens, query, valid, mode, saved_choice)
-
-        def act(self, inputs, role="policy"):
-            controls, logp, info = super().act(inputs, role)
-            if variant in KEEP:
-                # Zero limits remove the physical effect. Marginalize the same
-                # slots in both rollout and replay so they cannot change PPO ratios.
-                keep = KEEP[variant] + list(range(h.SAMPLE_WIDTH, self.sample_width))
-                mu = info["mean"][:, keep]
-                std = self.pre_log_std[keep].clamp(-20., 0.).exp()
-                raw = info["packed"][:, 2:][:, keep].detach()
-                lp = torch.distributions.Normal(mu, std, validate_args=False).log_prob(raw)
-                info["log_c"] = torch.where(info["mode"] == self.post_mode,
-                                            info["log_c"], lp.sum(1))
-                logp = (info["log_d"] + info["log_c"])[:, None]
-            return controls, logp, info
-
-    h.HybridGraspMixin = AblatedGrasp
+    from modules.grasp_ablation import ablated_grasp
+    h.HybridGraspMixin = ablated_grasp(h.HybridGraspMixin, variant)
 
 
 def angles(run, variant, dry_run):

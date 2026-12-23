@@ -643,6 +643,10 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     ee_limits = apply_ee_delta_limits(cfg, args.checkpoint if is_eval else None)
     cprint(f"Teacher EE-goal increment limits per step: {ee_limits}", "yellow")
     hybrid_settings = apply_hybrid_grasp_config(cfg, args)
+    args.grasp_ablation = cfg["env"].get("graspAblation")
+    aligned_esra = args.grasp_ablation == "aligned_t"
+    if args.grasp_ablation:
+        cprint(f"Teacher grasp ablation: {args.grasp_ablation}", "yellow")
     args.hybrid_grasp = hybrid_settings["enabled"]
     args.hybrid_action_head = hybrid_settings["actionHead"]
     args.hybrid_speed_mode = hybrid_settings["speedMode"]
@@ -658,6 +662,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         if metadata_path.is_file():
             metadata = json.loads(metadata_path.read_text())
             previous = metadata.get("arguments", {})
+            if previous.get("grasp_ablation") != args.grasp_ablation:
+                raise ValueError("RUN_NAME already uses a different grasp ablation. Use a new run name.")
             if bool(previous.get("hybrid_grasp")) != args.hybrid_grasp:
                 raise ValueError("RUN_NAME already belongs to a different hybrid_grasp setting. "
                                  "Use a new run name for the other policy.")
@@ -732,6 +738,9 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     models_ppo = {}
     gfm_kwargs = teacher_gfm_kwargs(env)
     policy_cls = HybridGraspPolicy if args.hybrid_grasp else Policy
+    if args.hybrid_grasp and args.grasp_ablation:
+        from modules.grasp_ablation import ablated_grasp
+        policy_cls = ablated_grasp(policy_cls, args.grasp_ablation)
     policy_kwargs = dict(hybrid_settings=hybrid_settings, ee_limits=ee_limits,
                          tcp_x_down=env._env.tcp_x_down) if args.hybrid_grasp else {}
     if args.execution_feedback != "off":
@@ -778,7 +787,7 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         from utils.esra_ppo import ESRAStateScaler
         cfg_ppo["state_preprocessor"] = ESRAStateScaler
         cfg_ppo["state_preprocessor_kwargs"]["unclipped"] = models_ppo["policy"].stacked_geometry_channels()
-        if args.hybrid_grasp:
+        if args.hybrid_grasp or aligned_esra:
             from utils.hybrid_ppo import RolloutScaler
             cfg_ppo["state_preprocessor"] = RolloutScaler
     cfg_ppo["value_preprocessor"] = RunningStandardScaler
@@ -820,6 +829,9 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         # (utils/esra_ppo.py); without supervision it trains exactly like PPO.
         from utils.esra_ppo import ESRAPPO
         agent_class, agent_kwargs = ESRAPPO, {"esra_env": env._env}
+        if aligned_esra:
+            from utils.hybrid_ppo import AlignedESRAPPO
+            agent_class = AlignedESRAPPO
     agent = agent_class(models=models_ppo,
             memory=memory,
             cfg=cfg_ppo,
@@ -829,8 +841,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     if esra_layout is not None:
         # Evaluation (plain PPO) needs it too; the scaler's statistics load with the checkpoint.
         models_ppo["policy"].attach_state_scaler(agent._state_preprocessor)
-    if is_eval and args.hybrid_grasp:
-        # HybridPPO inherits ESRAPPO's checkpoint format, including this schedule.
+    if is_eval and (args.hybrid_grasp or aligned_esra):
+        # Aligned ESRA and Wide inherit ESRAPPO's checkpoint format.
         from utils.esra_ppo import ESRASchedule
         agent.checkpoint_modules["esra_schedule"] = ESRASchedule(device)
     if cfg["env"]["tsil"]["enabled"]:
@@ -883,6 +895,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         if args.hybrid_grasp:
             for source in ('modules/hybrid_grasp.py', 'utils/hybrid_ppo.py'):
                 wandb.save(source, policy='now')
+        if args.grasp_ablation:
+            wandb.save('utils/hybrid_ppo.py' if aligned_esra else 'modules/grasp_ablation.py', policy='now')
         if args.stable_grip:
             for source in ('utils/stable_grip.py', 'utils/grip_clearance.py'):
                 wandb.save(source, policy='now')

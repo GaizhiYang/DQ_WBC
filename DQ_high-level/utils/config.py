@@ -582,6 +582,22 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
                 env_cfg["hybridGrasp"] = dict(hybrid, enabled=enabled)
         if not isinstance(env_cfg.setdefault("compactTeacherObs", False), bool):
             raise ValueError("env.compactTeacherObs must be a boolean")
+    # Ablations must be reconstructed before building a policy, including when
+    # evaluating outside the launcher or resuming with a fresh base YAML.
+    variant = getattr(args, "grasp_ablation", None)
+    if saved is not None and (is_eval or args.resume):
+        stored = saved[1].get("graspAblation", saved[0].get("grasp_ablation"))
+        if variant is not None and variant != stored:
+            raise ValueError("--grasp_ablation conflicts with the saved policy")
+        variant = stored
+    elif variant is None:
+        variant = env_cfg.get("graspAblation")
+    if variant is not None:
+        if variant not in GRASP_ABLATIONS:
+            raise ValueError(f"Unknown env.graspAblation: {variant}")
+        env_cfg["graspAblation"] = variant
+    else:
+        env_cfg.pop("graspAblation", None)
     apply_arm_limit_config(cfg, args, saved, is_eval=is_eval)
     if getattr(args, "motion_level", None) is not None:
         env_cfg["D1_bench_task_level"] = args.motion_level
@@ -1363,6 +1379,7 @@ HYBRID_WIDE_PROFILE = dict(enabled=True, positionLimit=.06, rotationLimitDeg=60.
 HYBRID_GRASP_WIDE = {**HYBRID_GRASP_DEFAULTS, **HYBRID_WIDE_PROFILE}
 EXECUTION_FEEDBACK_MODES = ("off", "rotation", "j5", "both")
 HYBRID_ACTION_HEADS = ("dual", "single")
+GRASP_ABLATIONS = ("aligned_t", "nearest", "current", "no_lock", "no_pose", "no_pos", "no_rot")
 HYBRID_SPEED_WIDTHS = {"off": 0, "independent": 2, "shared": 1, "position": 1, "rotation": 1}
 HYBRID_OPTION_ARGS = {"swingLimitDeg": "swing_limit_deg", "executionFeedback": "execution_feedback",
                       "actionHead": "hybrid_action_head", "speedMode": "hybrid_speed_mode"}
@@ -1436,6 +1453,12 @@ def apply_hybrid_grasp_config(cfg, args):
     env_cfg = cfg["env"]
     enabled = getattr(args, "hybrid_grasp", None)
     settings = validate_hybrid_grasp_config(env_cfg, enabled, args=args)
+    variant = env_cfg.get("graspAblation")
+    if variant == "aligned_t":
+        if settings["enabled"] or not env_cfg.get("esra", {}).get("enabled"):
+            raise ValueError("aligned_t requires --esra and --hybrid_grasp off")
+    elif variant is not None and not settings["enabled"]:
+        raise ValueError(f"{variant} requires hybrid grasp")
     if settings["enabled"] and getattr(args, "no_feature", False):
         raise ValueError("hybrid grasp requires object features; remove --no_feature")
     if "hybridGrasp" in env_cfg or enabled is not None:
@@ -1614,6 +1637,8 @@ def get_parser():
                              "wide selects 6 cm / 60 degrees with earlier grasp lock. Default follows YAML (off).")
     parser.add_argument("--no_hybrid_grasp", dest="hybrid_grasp", action="store_false")
     parser.set_defaults(hybrid_grasp=None)
+    parser.add_argument("--grasp_ablation", choices=GRASP_ABLATIONS, default=None,
+                        help="Select a Wide ablation or align direct-action ESRA with Wide's rollout scaler.")
     parser.add_argument("--hybrid_action_head", choices=HYBRID_ACTION_HEADS, default=None,
                         help="Use separate pre/post-close action heads (dual, default) or one shared head (single).")
     parser.add_argument("--hybrid_speed_mode", choices=tuple(HYBRID_SPEED_WIDTHS), default=None,
