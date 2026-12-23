@@ -2107,7 +2107,6 @@ class B1Z1Base(RewardVecTask):
             actions = self.dr_randomizations['actions']['noise_lambda'](actions)
 
         action_tensor = torch.clamp(actions, -self.clip_actions, self.clip_actions)
-        self._record_action_saturation(action_tensor)
 
         # apply actions
         ee_goal_cart, ee_goal_orn_quat = self.pre_physics_step(action_tensor)
@@ -2174,6 +2173,9 @@ class B1Z1Base(RewardVecTask):
         # compute observations, rewards, resets, ...
         ################ !!!!!!!!!!!!!!!!!!!!!!!! IMPORTANT !!!!!!!!!!!!!!!!!!!!!!! ########################
         self.post_physics_step()
+        # Margin updates rebuild diagnostics in post_physics_step. Log the
+        # original command here so the two arm summaries survive that update.
+        self._record_action_saturation(action_tensor)
         #### obs , rew , reset and so on all can find in this func
 
         # check_termination already distinguishes the actual time limit from
@@ -2193,22 +2195,24 @@ class B1Z1Base(RewardVecTask):
         return self.obs_dict, self.rew_buf.to(self.rl_device), self.reset_buf.to(self.rl_device), self.extras
     
     def _record_action_saturation(self, raw_actions):
-        """Per-dimension fraction of environments whose raw output lies outside the executed range.
-
-        legacy compares with the physical clip limits; normalized compares with 1.
-        Tanh outputs never saturate by construction, so that path is not reported.
-        """
+        """Fraction of commands at full scale, per axis and per arm action group."""
         if self.cfg["env"].get("useTanh", False) or raw_actions.shape[-1] != len(ACTION_DIMENSION_NAMES):
             return
         if self.action_scaling == "normalized":
-            limits = raw_actions.new_ones(len(ACTION_DIMENSION_NAMES))
+            limits = 1.0
         else:
             base_vx = self.cfg['env'].get('baseCommandVelocityLimit',
                                            0.45 if self.commands_curriculum else 0.4)
             position, rotation = ee_delta_limits(self.cfg["env"])
             limits = raw_actions.new_tensor([position] * 3 + [rotation] * 3 + [1.0, base_vx, 0.6])
-        saturated = (raw_actions.abs() > limits).float().mean(0)
-        self.extras["action_saturation"] = dict(zip(ACTION_DIMENSION_NAMES, saturated.unbind()))
+        # Wide's _toward returns exactly +/-1 on the limiting axis. Allow
+        # 0.01% relative tolerance for roundoff in either action convention.
+        full = raw_actions.abs() >= limits * 0.9999
+        self.extras["action_saturation"] = dict(zip(ACTION_DIMENSION_NAMES, full.float().mean(0).unbind()))
+        # Keep the nine axis names aligned with the policy's action std.
+        diagnostics = self.extras.setdefault("diagnostics", {})
+        diagnostics["Action saturation / ee_position_any"] = full[:, :3].any(dim=1).float().mean()
+        diagnostics["Action saturation / ee_rotation_any"] = full[:, 3:6].any(dim=1).float().mean()
 
     def pre_physics_step(self, action_tensor):
         if (not self.stu_distill) and self.global_step_counter <= (self.total_timesteps/5):

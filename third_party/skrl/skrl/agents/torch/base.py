@@ -334,7 +334,7 @@ class Agent:
                 for name, value in zip(reward_components, values):
                     self.track_data(f"Reward components / {name} (mean)", value)
 
-            # Per-dimension fraction of raw actions outside the executed range,
+            # Per-dimension fraction of actions at or beyond full scale,
             # with the policy's state-independent std, in one GPU transfer.
             action_saturation = infos.get("action_saturation", {})
             if action_saturation:

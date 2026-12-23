@@ -6,6 +6,10 @@ Level01 桌面为 20 × 20 cm，桌高 50～60 cm。物体初始偏航角相对�
 
 默认使用 V4 候选库、45 件物体、单头 Wide、五维执行反馈和关节贴限惩罚 −0.1。关闭调速。Level01 没有传送带侧桌，不启用侧桌轮碰惩罚，底盘撞桌仍会终止回合。
 
+ESRA、Wide 和各消融组共用[机械臂动作限幅](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml)。每个高层步的平移每轴最多 **2 cm**，旋转向量每个分量最多 **0.06 rad**。评估旧模型时沿用该模型训练时保存的限幅。
+
+TensorBoard 的 `Action saturation` 按动作绝对值达到对应上限的 99.99% 统计，包含恰好打满的指令。`ee_position_any` 和 `ee_rotation_any` 分别统计平移和旋转至少一轴打满的比例，同一组三轴同时打满也只计一次。
+
 ### Level01 对比与消融训练命令
 
 在仓库根目录执行 `conda activate dqwbc`，每条命令独立训练到 30,000 步。所有组统一使用 V4、45 件物体、seed 44、±180° 初始偏航和 1.5 秒夹稳判据，均关闭调速。每组单独保存。
@@ -118,7 +122,7 @@ OBJECTS=shapes26 SEED=44 RUN_NAME=hybrid_wide_current_time_level02_shapes26_s44 
 | `--hybrid_grasp on`（按 YAML） | 1 cm、10° | 20 cm | 20 cm | 0.5 |
 | `--hybrid_grasp off`（默认） | 使用原策略 | — | — | — |
 
-- [wide 参数](DQ_high-level/utils/config.py) 和 [on 的 YAML 参数](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml) 都保留 8 cm 退距。当前每个高层步的位置和旋转向量各分量上限为 5 cm 和 0.1 rad。锁定后可继续选预测时刻和修正位姿。负开度指令仍直接控制夹爪，20 cm 只约束切换到抬升头的时机。
+- [wide 参数](DQ_high-level/utils/config.py) 和 [on 的 YAML 参数](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml) 都保留 8 cm 退距。每个高层步的位置和旋转向量各分量上限为 2 cm 和 0.06 rad。锁定后可继续选预测时刻和修正位姿。负开度指令仍直接控制夹爪，20 cm 只约束切换到抬升头的时机。
 - 新配置使用独立的 `RUN_NAME` 从头训练。评估和续训从保存的 YAML 读取修正范围。保留 `--esra`，关闭 ESRA 辅助监督和特权 Actor。
 - TensorBoard 的 `Hybrid grasp` 下记录锁定比例、闭爪后比例、预测时刻、平移和旋转修正、退距及探索标准差。抓取抬升成功率看 `SuccessRate`。
 - **小规模检查**。默认 8,192 个环境。先在小显存设备上检查时，可在命令开头加 `NUM_ENVS=52`，改用独立的 `RUN_NAME`，把 `--stop_after` 改为 `240` 并加 `--no-wandb`。

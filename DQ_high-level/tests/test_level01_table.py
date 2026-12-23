@@ -67,6 +67,7 @@ class Level01TableTests(unittest.TestCase):
                 self.assertEqual(hybrid["executionFeedback"],
                                  "off" if group == "esra" else feedback.get(group, "both"))
                 e = cfg["env"]
+                self.assertEqual(config.ee_delta_limits(e), (.02, .06))
                 self.assertEqual(e["stableGrip"], dict(config.STABLE_GRIP_DEFAULTS, enabled=True))
                 self.assertTrue(e["esra"]["enabled"])
                 self.assertEqual(e["asset"], baseline["env"]["asset"])

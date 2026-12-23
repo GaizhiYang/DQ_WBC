@@ -247,18 +247,42 @@ class SaturationMetricTests(unittest.TestCase):
         env.extras = {}
         return env
 
-    def test_fraction_outside_the_executed_range_per_dimension(self):
+    def test_fraction_at_or_above_the_executed_limit_per_dimension(self):
         legacy = torch.tensor([LIMITS, [2 * value for value in LIMITS],
                                [0.0] * ACTIONS, [-3 * value for value in LIMITS]])
         env = self.environment("legacy")
         env._record_action_saturation(legacy)
         self.assertEqual(tuple(env.extras["action_saturation"]), DIMENSION_NAMES)
         for value in env.extras["action_saturation"].values():
-            self.assertAlmostEqual(float(value), 0.5)  # equal to the limit is not saturated
+            self.assertAlmostEqual(float(value), 0.75)
         env = self.environment("normalized")
         env._record_action_saturation(legacy)  # |0.02| < 1: nothing saturates in unit space
         self.assertEqual(float(env.extras["action_saturation"]["ee_dx"]), 0.0)
-        self.assertEqual(float(env.extras["action_saturation"]["gripper"]), 0.5)
+        self.assertEqual(float(env.extras["action_saturation"]["gripper"]), 0.75)
+
+    def test_arm_groups_count_each_environment_once_and_ignore_other_actions(self):
+        for mode in ("normalized", "legacy"):
+            with self.subTest(mode=mode):
+                env = self.environment(mode)
+                env.extras["diagnostics"] = {"other": 42}
+                raw = torch.tensor([
+                    [1., -1., 0., 0., 0., 0., 0., 0., 0.],
+                    [0., 0., -.9999, -.9999, 0., 0., 0., 0., 0.],
+                    [.9998, 0., 0., 0., -1., 1., 0., 0., 0.],
+                    [0., 0., 0., 1.2, 0., 0., 0., 0., 0.],
+                    [0., 0., 0., 0., 0., -.9998, 1., -1., 1.],
+                ])
+                if mode == "legacy":
+                    raw *= torch.tensor(LIMITS)
+                env._record_action_saturation(raw)
+                axes = env.extras["action_saturation"]
+                self.assertEqual(tuple(axes), DIMENSION_NAMES)
+                torch.testing.assert_close(torch.stack(list(axes.values())),
+                                           torch.tensor([.2, .2, .2, .4, .2, .2, .2, .2, .2]))
+                metrics = env.extras["diagnostics"]
+                self.assertEqual(metrics["other"], 42)
+                self.assertAlmostEqual(float(metrics["Action saturation / ee_position_any"]), .4)
+                self.assertAlmostEqual(float(metrics["Action saturation / ee_rotation_any"]), .6)
 
     def test_tanh_and_other_action_widths_are_not_reported(self):
         env = self.environment("legacy", use_tanh=True)
