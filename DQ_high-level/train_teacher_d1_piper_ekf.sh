@@ -10,7 +10,7 @@ Train the D1 + Piper-L pose/EKF teacher with the exported ONNX low policy, on
 sugar_box (default) or on several objects.
 Defaults: 8192 environments, Level03, 120000 steps, seed 44, CUDA 0, headless.
   --motion_level Level02   straight conveyor, constant +/-Y, 0.30-0.50 m/s per episode
-                          0.30 x 4 m belt, 0.05 m gaps and 0.05 m fixed side tables, open ends
+                          0.30 x 4 m belt, 0.02 m gaps and 0.03 m fixed side tables, open ends
                           Side tables sit 0.05 m below the belt. The power drill starts on its side.
                           Contact between either side table and a chassis body, end panel
                           or connector ends the episode as a failure.
@@ -56,7 +56,7 @@ Loss weights: --esra_aux_weight, --esra_sel_weight, --esra_tau_weight,
 If the PPO update runs out of GPU memory, add --esra_checkpoint_tokens.
 
 Level02 wheel contact (off by default).
-  --wheel_table_penalty 0.1   deduct 0.1 once per control step with wheel-to-side-table contact
+  --wheel_table_penalty 0.05  deduct 0.05 once per control step with wheel-to-side-table contact
 
 Hybrid grasp (off by default, env.hybridGrasp in the D1 YAML).
   --hybrid_grasp wide  6 cm / 60 deg, lock at 30 cm

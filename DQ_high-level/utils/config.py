@@ -65,7 +65,7 @@ def level02_conveyor_config(env_cfg):
     """D1 Level02, including evaluation of checkpoints predating the belt."""
     settings = {"minSpeed": 0.30, "maxSpeed": 0.50, "minHeight": 0.30, "maxHeight": 0.60,
                 "objectYawLimitDeg": 180.0, "width": 0.30, "length": 4.0, "entryInset": 0.50,
-                "tableGap": 0.05, "tableSideWidth": 0.05, "tableDrop": 0.05,
+                "tableGap": 0.02, "tableSideWidth": 0.03, "tableDrop": 0.05,
                 "maxDepenetrationVelocity": 10.0}
     supplied = env_cfg.get("level02Conveyor", {})
     if not isinstance(supplied, dict) or set(supplied) - set(settings):
@@ -76,7 +76,7 @@ def level02_conveyor_config(env_cfg):
     old_sides = (supplied.get("width"), supplied.get("tableGap"), supplied.get("tableSideWidth")) == (
         0.35, 0.05, 0.10)
     if bare or old_sides:
-        supplied = {k: v for k, v in supplied.items() if k not in ("width", "tableSideWidth")}
+        supplied = {k: v for k, v in supplied.items() if k not in ("width", "tableGap", "tableSideWidth")}
     settings.update(supplied)
     for name, value in settings.items():
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):

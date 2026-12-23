@@ -50,8 +50,8 @@ env:
     objectYawLimitDeg: 180.0  # uniform +/- offset about world Z from the resting pose
     width: 0.30     # moving belt, m along X
     length: 4.0     # m along Y
-    tableGap: 0.05  # clearance along each long edge
-    tableSideWidth: 0.05  # solid sides, chassis contact triggers reset, open at both Y ends
+    tableGap: 0.02  # clearance along each long edge
+    tableSideWidth: 0.03  # solid sides, chassis contact triggers reset, open at both Y ends
     tableDrop: 0.05  # fixed side tops below the belt surface (m)
     entryInset: 0.50  # object starts this far from the upstream edge
     # Limit separation impulses for penetrating contacts in the Level02 scene.

@@ -146,7 +146,7 @@ if [[ $profile == wide_single_* ]]; then
     args+=(--hybrid_action_head single)
 fi
 if [[ $profile == *_wheel_limit_v4 ]]; then
-    args+=(--wheel_table_penalty 0.1)
+    args+=(--wheel_table_penalty 0.05)
 fi
 if [[ -n $feedback ]]; then
     args+=(--execution_feedback "$feedback")
