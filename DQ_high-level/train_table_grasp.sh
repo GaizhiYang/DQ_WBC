@@ -27,6 +27,19 @@ limit=0.1
 variant=()
 wheel=()
 method=$group
+# Preserve the original ESRA run names. These comparisons share all task,
+# observation and action settings and differ only in the training reward.
+declare -A prior_modes=(
+    [esra_base]=off [esra_pose]=full [esra_pose_pos]=position
+    [esra_pose_uncond]=unconditional [esra_geo]=geometry
+    [esra_pose_sigmoid]=full [esra_pose_pos_sigmoid]=position [esra_pose_uncond_sigmoid]=unconditional
+)
+prior=${prior_modes[$group]:-}
+if [[ -n $prior ]]; then
+    method=esra
+    # Keep training and eval on the same bundled skrl (including track_data_latest).
+    export PYTHONPATH="$PWD/../third_party/skrl${PYTHONPATH:+:$PYTHONPATH}"
+fi
 if [[ $level == Level02 ]]; then
     contact=0.05
     prediction=--wheel_prediction
@@ -51,7 +64,13 @@ case "$method" in
     esra|aligned_t)
         prefix=esra_aligned_limit
         hybrid=off
-        variant=(--grasp_ablation aligned_t) ;;
+        variant=(--grasp_ablation aligned_t)
+        if [[ -n $prior ]]; then
+            prefix=${group}_aligned_limit
+            variant+=(--pose_prior "$prior")
+            # The original groups continue to accept the YAML or an explicit CLI mapping.
+            if [[ $group == *_sigmoid ]]; then variant+=(--pose_prior_mapping sigmoid); fi
+        fi ;;
     nearest|current|no_lock|no_pose|no_pos|no_rot) variant=(--grasp_ablation "$group") ;;
     no_feedback) feedback=off ;;
     rot_feedback) feedback=rotation ;;
@@ -61,6 +80,8 @@ case "$method" in
     dual) head=dual ;;
     *)
         echo "$level groups: wide esra nearest current no_lock no_pose no_pos no_rot no_feedback rot_feedback j5_feedback no_margin no_limit dual" >&2
+        echo "ESRA pose comparisons: esra_base esra_pose esra_pose_pos esra_pose_uncond esra_geo" >&2
+        echo "Sigmoid rewards: esra_pose_sigmoid esra_pose_pos_sigmoid esra_pose_uncond_sigmoid" >&2
         if [[ $level == Level02 ]]; then echo "Level02 also supports no_prediction esra_no_prediction no_contact" >&2; fi
         exit 2 ;;
 esac
@@ -80,9 +101,16 @@ if [[ $action == eval ]]; then
     exec bash eval_level03_multi.sh --run_dir "$run" --motion_level "$level" --checkpoint 30000 \
         --seed 2026 --envs_per_object 20 --episodes_per_object 100 "$@"
 fi
-if [[ -d $run && " $* " != *" --dry-run "* ]]; then
-    echo "已存在 $run，请更换 RUN_NAME 或 SEED。" >&2
-    exit 1
+if [[ " $* " != *" --dry-run "* ]]; then
+    if [[ -n $prior && " $* " == *" --resume "* ]]; then
+        if [[ ! -f $run/teacher_run.json ]] || ! compgen -G "$run/checkpoints/agent_[0-9]*.pt" >/dev/null; then
+            echo "未找到可续训的实验和检查点 $run" >&2
+            exit 1
+        fi
+    elif [[ -d $run ]]; then
+        echo "已存在 $run，请更换 RUN_NAME 或 SEED。" >&2
+        exit 1
+    fi
 fi
 exec bash train_teacher_d1_piper_ekf.sh \
     --motion_level "$level" --stop_after 30000 --stable_grip \

@@ -56,6 +56,20 @@ Loss weights: --esra_aux_weight, --esra_sel_weight, --esra_tau_weight,
 --esra_pos_weight, --esra_cons_weight (0 removes a term); --esra_gate_mae.
 If the PPO update runs out of GPU memory, add --esra_checkpoint_tokens.
 
+Training-only pose prior (direct ESRA with --stable_grip and --hybrid_grasp off).
+  --pose_prior full          object-conditioned discriminator on position and rotation
+  --pose_prior position      omit rotation from the discriminator
+  --pose_prior unconditional omit object features from the discriminator
+  --pose_prior geometry      fixed geometric comparison without a discriminator
+  --pose_prior off           original ESRA (default)
+  --pose_prior_mapping amp      original AMP reward mapping (YAML default)
+  --pose_prior_mapping sigmoid  sigmoid(10 * D - ln(4)) for the same discriminator
+Mapping applies only to full, position and unconditional. For separate run directories
+use level02.sh v4 esra_pose_sigmoid, esra_pose_pos_sigmoid or esra_pose_uncond_sigmoid.
+Resume with the same mapping. A saved config without the mapping key uses amp.
+The reward ramps from 0 to full weight as the TCP approaches a candidate from
+0.20 m to 0.10 m. Weight defaults to 0.5 and the total is capped at 5 per episode.
+
 Level02 wheel contact (off by default).
   --wheel_table_penalty 0.05  deduct 0.05 once per control step with wheel-to-side-table contact
   --wheel_prediction         predict 0.60 s of straight travel, deduct up to 0.10 per control step

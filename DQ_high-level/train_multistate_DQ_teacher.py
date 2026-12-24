@@ -28,7 +28,7 @@ from utils.config import (load_cfg, get_params, copy_cfg, configure_teacher_expe
                           teacher_robot_start_pose, validate_teacher_robot_config, apply_esra_config,
                           select_objects, apply_velocity_obs_config, apply_perception_config, validate_shape_bank,
                           apply_hybrid_grasp_config, validate_hybrid_grasp_config,
-                          stable_grip_config)
+                          stable_grip_config, pose_prior_config)
 import utils.wrapper as wrapper
 import time
 from legged_gym.envs.manip_loco.b1z1_config import B1Z1RoughCfg
@@ -653,6 +653,15 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     args.execution_feedback = hybrid_settings["executionFeedback"]
     grip_settings = stable_grip_config(cfg["env"])
     args.stable_grip = grip_settings["enabled"]
+    prior = cfg["env"]["posePrior"]
+    args.pose_prior = prior["mode"]
+    args.pose_prior_mapping = prior["mapping"]
+    if args.pose_prior != "off":
+        if not esra_settings["enabled"] or args.hybrid_grasp or margin_settings["hits"] == "replay":
+            raise ValueError("--pose_prior requires direct-action ESRA without Hybrid or HITS replay")
+        if not asset.get("shapeBank") or args.no_feature:
+            raise ValueError("--pose_prior requires a Piper TCP shape bank and object features")
+        cprint(f"ESRA pose prior: {prior}", "yellow")
     if args.stable_grip:
         cprint(f"{cfg['env']['D1_bench_task_level']} stable grip: {grip_settings}", "yellow")
     if not is_eval:
@@ -669,6 +678,9 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
                                  "Use a new run name for the other policy.")
             if args.hybrid_grasp or asset.get("shapeBank") or args.stable_grip or previous.get("stable_grip"):
                 saved_cfg = load_cfg(metadata_path.parent / Path(metadata["config_file"]).name)
+                saved_prior = pose_prior_config(saved_cfg["env"])
+                if (prior["mode"] != "off" or saved_prior["mode"] != "off") and prior != saved_prior:
+                    raise ValueError("RUN_NAME already uses a different pose prior. Use a new run name.")
                 saved_grip = stable_grip_config(saved_cfg["env"])
                 if (args.stable_grip or saved_grip["enabled"]) and (
                         saved_grip != grip_settings or any(
@@ -892,6 +904,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         if esra_settings["enabled"] or esra_layout is not None:
             for source in ('modules/esra.py', 'utils/esra_ppo.py', 'utils/margin_task.py'):
                 wandb.save(source, policy='now')
+        if args.pose_prior != "off":
+            wandb.save("utils/pose_prior.py", policy="now")
         if args.hybrid_grasp:
             for source in ('modules/hybrid_grasp.py', 'utils/hybrid_ppo.py'):
                 wandb.save(source, policy='now')

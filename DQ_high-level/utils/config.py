@@ -538,6 +538,73 @@ def apply_stable_grip_config(cfg, args, saved=None, *, is_eval=False):
         scales[key] = saved_scales.get(key, default)
 
 
+POSE_PRIOR_MODES = ("off", "full", "position", "unconditional", "geometry")
+POSE_PRIOR_MAPPINGS = ("amp", "sigmoid")
+POSE_PRIOR_DEFAULTS = {
+    "mode": "off", "mapping": "amp", "weight": 0.5, "startDistance": 0.20, "fullDistance": 0.10,
+    "episodeCap": 5.0, "batchSize": 1024, "updates": 4, "learningRate": 1.e-4,
+    "gradientPenalty": 10.0,
+}
+POSE_PRIOR_ARGS = {
+    "mapping": "pose_prior_mapping",
+    "mode": "pose_prior", "weight": "pose_prior_weight", "startDistance": "pose_prior_start_distance",
+    "fullDistance": "pose_prior_full_distance", "episodeCap": "pose_prior_episode_cap",
+    "batchSize": "pose_prior_batch_size", "updates": "pose_prior_updates",
+    "learningRate": "pose_prior_lr", "gradientPenalty": "pose_prior_gradient_penalty",
+}
+
+
+def pose_prior_config(env_cfg, overrides=None):
+    """Resolve training-only settings. Pre-prior checkpoints default to plain ESRA."""
+    supplied = env_cfg.get("posePrior", {})
+    if not isinstance(supplied, dict) or supplied.keys() - POSE_PRIOR_DEFAULTS.keys():
+        raise ValueError(f"env.posePrior expects a mapping with keys from {sorted(POSE_PRIOR_DEFAULTS)}")
+    settings = {**POSE_PRIOR_DEFAULTS, **supplied, **(overrides or {})}
+    if settings["mode"] is False:  # PyYAML treats an unquoted off as a boolean.
+        settings["mode"] = "off"
+    if settings["mode"] not in POSE_PRIOR_MODES:
+        raise ValueError(f"env.posePrior.mode must be one of {POSE_PRIOR_MODES}")
+    if settings["mapping"] not in POSE_PRIOR_MAPPINGS:
+        raise ValueError(f"env.posePrior.mapping must be one of {POSE_PRIOR_MAPPINGS}")
+    for name in ("batchSize", "updates"):
+        if type(settings[name]) is not int or settings[name] <= 0:
+            raise ValueError(f"env.posePrior.{name} must be a positive integer")
+    for name in ("weight", "startDistance", "fullDistance", "episodeCap", "learningRate", "gradientPenalty"):
+        value = settings[name]
+        positive = name in ("startDistance", "episodeCap", "learningRate")
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (positive and value == 0):
+            sign = "positive" if positive else "nonnegative"
+            raise ValueError(f"env.posePrior.{name} must be {sign} and finite")
+    if settings["fullDistance"] >= settings["startDistance"]:
+        raise ValueError("env.posePrior.fullDistance must be smaller than env.posePrior.startDistance")
+    return settings
+
+
+def apply_pose_prior_config(cfg, args, saved=None, *, is_eval=False):
+    env = cfg["env"]
+    if is_eval:
+        # A saved training YAML can enable the discriminator. Playback never needs it.
+        env["posePrior"] = dict(POSE_PRIOR_DEFAULTS)
+        return
+    overrides = {key: getattr(args, flag) for key, flag in POSE_PRIOR_ARGS.items()
+                 if getattr(args, flag, None) is not None}
+    if args.resume and saved is not None:
+        metadata, saved_env, _ = saved
+        if "posePrior" not in saved_env:
+            saved_env = {"posePrior": {key: metadata[flag] for key, flag in POSE_PRIOR_ARGS.items()
+                                       if metadata.get(flag) is not None}}
+        settings = pose_prior_config(saved_env)
+        for key, value in overrides.items():
+            if value != settings[key]:
+                raise ValueError(f"--{POSE_PRIOR_ARGS[key]} conflicts with the saved pose prior")
+    else:
+        settings = pose_prior_config(env, overrides)
+    if settings["mode"] != "off":
+        if env.get("robotProfile") != "d1_piper_l" or not env.get("stableGrip", {}).get("enabled"):
+            raise ValueError("--pose_prior requires --robot_profile d1_piper_l and --stable_grip")
+    env["posePrior"] = settings
+
+
 def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     """Apply entrypoint overrides without changing the planned reward horizon."""
     if args.timesteps <= 0:
@@ -632,6 +699,7 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
                 env_cfg["level01Motion"] = level01_motion_config(saved[1])
     apply_wheel_table_config(cfg, args, saved, is_eval=is_eval)
     apply_stable_grip_config(cfg, args, saved, is_eval=is_eval)
+    apply_pose_prior_config(cfg, args, saved, is_eval=is_eval)
     if getattr(args, "level03_preset", None) is not None:
         apply_level03_preset(env_cfg, args.level03_preset)
     env_cfg["level03Motion"] = level03_motion_config(env_cfg)
@@ -1654,6 +1722,17 @@ def get_parser():
                              "(<= 0.9 s), an embodied query and a nonlinear readout replace the GFM.")
     parser.add_argument("--no_esra", dest="esra", action="store_false")
     parser.set_defaults(esra=None)
+    parser.add_argument("--pose_prior", choices=POSE_PRIOR_MODES, default=None,
+                        help="Direct ESRA with stable grip. Train with an object-conditioned pose discriminator "
+                             "(full), ignore orientation (position), omit object features (unconditional), "
+                             "or use a fixed geometric reward (geometry). Default follows YAML (off).")
+    parser.add_argument("--pose_prior_mapping", choices=POSE_PRIOR_MAPPINGS, default=None,
+                        help="Convert discriminator scores to rewards using AMP (default) or "
+                             "sigmoid(10 * score - ln(4)). Ignored for off and geometry.")
+    for key, option in POSE_PRIOR_ARGS.items():
+        if key not in ("mode", "mapping"):
+            parser.add_argument("--" + option, type=type(POSE_PRIOR_DEFAULTS[key]), default=None,
+                                help=f"Override env.posePrior.{key} during training.")
     parser.add_argument("--hybrid_grasp", nargs="?", const=True, type=_hybrid_grasp_mode, metavar="on|wide|off",
                         help="Select an ESRA grasp and horizon, then predict a local correction. "
                              "wide selects 6 cm / 60 degrees with earlier grasp lock. Default follows YAML (off).")

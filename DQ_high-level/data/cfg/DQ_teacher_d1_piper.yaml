@@ -227,6 +227,19 @@ env:
     gateMae: 0.3
     annealEndFraction: 0.8
     tauClip: 4.5
+  # Training-only pose reward for direct-action ESRA with stableGrip.
+  # Gate by the measured TCP distance to the nearest candidate center.
+  posePrior:
+    mode: "off"            # off, full, position, unconditional, geometry
+    mapping: amp           # discriminator only: amp (original) or sigmoid
+    weight: 0.5
+    startDistance: 0.20    # m, reward begins inside this distance
+    fullDistance: 0.10     # m, full weight at this distance or closer
+    episodeCap: 5.0        # maximum total weighted pose reward
+    batchSize: 1024
+    updates: 4
+    learningRate: 1.0e-4
+    gradientPenalty: 10.0
   # Optional ESRA categorical grasp/horizon and conditional Gaussian corrections.
   # on uses these values. wide uses the Level02 preset in utils/config.py.
   hybridGrasp:

@@ -70,6 +70,12 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self._source_body_properties = read_urdf_body_properties(ASSET_PATH)
         cfg = kwargs['cfg']
         settings = cfg['env']
+        self.pose_prior = None
+        prior = settings.get('posePrior', {})
+        use_prior = prior.get('mode', 'off') != 'off' and not kwargs.get('eval', False)
+        if use_prior:
+            # The per-episode limit applies AFTER weighting, inside PosePrior.step.
+            cfg['reward']['scales']['pose_prior'] = 1.
         self.stable_grip_enabled = settings.get('stableGrip', {}).get('enabled', False)
         if self.stable_grip_enabled:
             validate_stable_grip_task(settings)
@@ -104,6 +110,11 @@ class D1PiperPickMulti(B1Z1PickMulti):
         kwargs['observe_gait_commands'] = False
         kwargs['mask_arm'] = False
         super().__init__(*args, **kwargs)
+        if use_prior:
+            from utils.pose_prior import PosePrior
+            if not self.stable_grip_enabled or not self.grasps_in_tcp_frame or self.no_feature:
+                raise ValueError('Pose prior needs stable grip and a Piper TCP shape bank with features')
+            self.pose_prior = PosePrior(prior, self.features, self.T_grasp_in_obj)
         if abs(self.dt - .02) > 1e-8:
             raise ValueError('D1 ONNX policy requires a 0.02 s low-level period')
 
@@ -226,6 +237,8 @@ class D1PiperPickMulti(B1Z1PickMulti):
         super()._reset_pick_state(env_ids)
         if self.stable_grip_enabled:
             self._grip.reset(env_ids)
+        if getattr(self, 'pose_prior', None) is not None:
+            self.pose_prior.reset(env_ids)
 
     def _advance_stable_grip(self):
         """Use the end-of-action contact sample, once after all hard failure checks."""
@@ -243,6 +256,13 @@ class D1PiperPickMulti(B1Z1PickMulti):
         # Preserve the generic consecutive-sample counters for diagnostics only.
         count = torch.where(self._grip.valid, self.pick_counter + 1, 0)
         return count, torch.maximum(count, self.best_pick_counter), count > self.best_pick_counter, success
+
+    def _reward_pose_prior(self):
+        # check_termination has already updated bilateral contact for this frame.
+        reward = self.pose_prior.step(self._cube_root_states, self.ee_pos, self.ee_orn,
+                                      self._grip.pinched, self.reset_buf,
+                                      self.extras.setdefault('diagnostics', {}))
+        return reward, reward
 
     def _reward_grip(self):
         # compute_reward scales the first return value in place.

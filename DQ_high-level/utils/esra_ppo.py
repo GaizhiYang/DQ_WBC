@@ -131,6 +131,10 @@ class ESRAPPO(PPO):
         self.esra_total = int(getattr(esra_env, "total_timesteps", 0) or 0)
         self.esra_schedule = ESRASchedule(self.device)
         self.checkpoint_modules["esra_schedule"] = self.esra_schedule
+        prior = getattr(esra_env, "pose_prior", None)
+        if prior is not None and prior.discriminator is not None:
+            prior.attach(self._rollouts)
+            self.checkpoint_modules["pose_prior"] = prior
         if self.esra_supervision and policy.esra_label_channels is None:
             raise ValueError("ESRA supervision needs the privileged block (env.margin.reachModel)")
 
@@ -373,3 +377,10 @@ class ESRAPPO(PPO):
         if metric_updates:
             for name, total in metric_totals.items():
                 self.track_data("ESRA / " + name, (total / metric_updates).item())
+
+        # Rewards in memory were computed with fixed discriminator parameters.
+        # Train once per rollout, independently of the number of PPO epochs.
+        prior = self.checkpoint_modules.get("pose_prior")
+        if prior is not None:
+            for name, value in prior.update().items():
+                self.track_data("Pose prior / " + name, value)
