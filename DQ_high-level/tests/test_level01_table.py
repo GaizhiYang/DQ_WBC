@@ -23,9 +23,9 @@ control = source_method("b1z1_base.py", "B1Z1Base", "floating_table_control")
 
 
 class Level01TableTests(unittest.TestCase):
-    def launch(self, group):
+    def launch(self, group, level="level01"):
         out = subprocess.check_output(
-            ["bash", str(HIGH / "level01.sh"), group, "--dry-run"], cwd="/tmp", text=True,
+            ["bash", str(HIGH / f"{level}.sh"), group, "--dry-run"], cwd="/tmp", text=True,
             env=dict(os.environ, OBJECTS="shapes", SEED="44", RUN_NAME=""))
         args = config.get_params(shlex.split(out.split("train_multistate_DQ_teacher.py ", 1)[1]))
         cfg = config.configure_teacher_experiment(config.load_cfg(HIGH / args.cfg_file), args)
@@ -79,7 +79,16 @@ class Level01TableTests(unittest.TestCase):
                 if group == "no_margin":
                     scales["margin_shaping"] = 0.
                 self.assertEqual(cfg["reward"]["scales"], scales)
-        self.assertEqual(len(names), len(groups))
+                # Both moving-table launchers use one recipe and distinct run names.
+                args03, cfg03, hybrid03 = self.launch(group, "level03")
+                name03 = args.wandb_name.replace("_level01_", "_level03_")
+                self.assertEqual(vars(args03), dict(vars(args), motion_level="Level03", wandb_name=name03))
+                self.assertEqual(cfg03["env"]["D1_bench_task_level"], "Level03")
+                self.assertEqual(cfg03["env"]["stableGrip"], e["stableGrip"])
+                self.assertEqual(hybrid03, hybrid)
+                self.assertEqual(cfg03["reward"]["scales"], scales)
+                names.add(args03.wandb_name)
+        self.assertEqual(len(names), 2 * len(groups))
 
     def test_ablation_restored_from_saved_config_and_mismatch_rejected(self):
         with tempfile.TemporaryDirectory() as directory:

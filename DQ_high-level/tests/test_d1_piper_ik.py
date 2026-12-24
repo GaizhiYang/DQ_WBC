@@ -42,6 +42,20 @@ class PiperIKTests(unittest.TestCase):
         self.assertGreater(q[0, 3].item(), .7)
         self.assertLess(q[0, 5].abs().item(), .1)
 
+    def test_j6_reaches_both_sides_beyond_120_degrees(self):
+        self.assertAlmostEqual(self.ik.lower[5].item(), -math.radians(170))
+        self.assertAlmostEqual(self.ik.upper[5].item(), math.radians(170))
+        target = self.home.repeat(2, 1)
+        target[:, 5] = target.new_tensor([-math.radians(160), math.radians(160)])
+        poses = [arm_forward_kinematics(row) for row in target.numpy()]
+        xyz = torch.tensor([p for p, _ in poses], dtype=torch.float64)
+        quat = torch.tensor(Rotation.from_euler('xyz', [r for _, r in poses]).as_quat())
+        reference = target.clone()
+        reference[:, 5] *= 119 / 160
+        actual = self.ik.solve(xyz, quat, reference)
+        self.assert_pose(actual, xyz, quat)
+        torch.testing.assert_close(actual[:, 5], target[:, 5], atol=2e-6, rtol=0)
+
     def test_reachable_random_poses_preserve_limits_and_solve_all_branches(self):
         rng = np.random.default_rng(20261201)
         source = rng.uniform(self.ik.lower.numpy()+.005, self.ik.upper.numpy()-.005, (160, 6))

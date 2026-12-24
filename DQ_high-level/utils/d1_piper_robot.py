@@ -1,8 +1,8 @@
 """D1/Piper-L robot contract for the Isaac Gym walking teacher.
 
 The locomotion/arm actuator values and reset posture follow the exported run
-2026-11-29_21-36-36_fixed_stand_forward. The gripper uses one aperture drive
-with two mechanically coupled finger coordinates, rather than three motors.
+2026-11-29_21-36-36_fixed_stand_forward, except for J4 motor damping (Kd=3).
+One aperture drive controls both mechanically coupled finger coordinates.
 This module uses only the standard library so asset validation and FK checks
 can run without importing either Isaac Gym or Isaac Lab.
 """
@@ -214,7 +214,7 @@ def load_d1_piper_spec(urdf_path=None):
         # their force pair. Per-joint effort metadata bounds that applied pair;
         # solver-generated passive coupling reactions are not motor efforts.
         stiffness=(60., 60., 60., 0.) * 4 + (80., 80., 80., 40., 25., 25.) + (0.,) * 2,
-        damping=(3., 3., 3., 0.5) * 4 + (5., 5., 5., 5., 1.5, 1.5) + (0.,) * 2,
+        damping=(3., 3., 3., 0.5) * 4 + (5., 5., 5., 3., 1.5, 1.5) + (0.,) * 2,
         effort=(80., 80., 80., 12.) * 4 + (20., 20., 15., 10., 10., 10.) + (40.,) * 2,
         velocity=(20., 20., 20., 30.) * 4 + (5.,) * 6 + (3.,) * 2,
         source_static_friction_effort=(0.589, 0.589, 0.589, 0.) * 4 + (0.01,) * 8,

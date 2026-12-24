@@ -73,7 +73,7 @@ class PresetConfigTests(unittest.TestCase):
     def test_hard_keeps_the_robot_limit_and_level03_response_time(self):
         base, hard = resolve([]), resolve(["--level03_preset", "hard"])
         # The carrier's per-axis limits are independent of the D1 forward command.
-        self.assertEqual(base["baseCommandVelocityLimit"], .6)
+        self.assertEqual(base["baseCommandVelocityLimit"], .8)
         self.assertEqual(hard["baseCommandVelocityLimit"], base["baseCommandVelocityLimit"])
 
         def steering_tau(motion):

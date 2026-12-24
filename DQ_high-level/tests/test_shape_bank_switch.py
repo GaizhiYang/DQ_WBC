@@ -36,13 +36,60 @@ SPEED = {"wide_speed_v4": "independent", "wide_speed_off_v4": "off",
 
 
 def level02_flags(key, objects="", *extra):
-    text = subprocess.check_output(["bash", str(ROOT / "level02.sh"), key, "--dry-run", *extra],
+    text = subprocess.check_output(["bash", str(ROOT / "level02.sh"), *key.split(), "--dry-run", *extra],
                                    cwd="/tmp", env=dict(os.environ, OBJECTS=objects, SEED="44"), text=True)
     line = next(line for line in text.splitlines() if "train_multistate_DQ_teacher.py" in line)
     return config.get_params(shlex.split(line.split("train_multistate_DQ_teacher.py", 1)[1]))
 
 
 class ShapeBankSwitchTests(unittest.TestCase):
+    def test_level02_stable_v4_comparisons(self):
+        choices = ("nearest", "current", "no_lock", "no_pose", "no_pos", "no_rot")
+        feedback = {"no_feedback": "off", "rot_feedback": "rotation", "j5_feedback": "j5"}
+        groups = ("wide", "esra", "no_prediction", "esra_no_prediction", "no_contact",
+                  *choices, *feedback, "no_margin", "no_limit", "dual")
+        runs = set()
+        for group in groups:
+            with self.subTest(group=group):
+                args = level02_flags("v4 " + group, "shapes")
+                cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
+                config.apply_margin_config(cfg, args)
+                config.apply_esra_config(cfg, args)
+                config.apply_action_scaling_config(cfg, args)
+                hybrid = config.apply_hybrid_grasp_config(cfg, args)
+                env = cfg["env"]
+                self.assertEqual((args.motion_level, args.seed, args.stop_after), ("Level02", 44, 30000))
+                self.assertEqual(args.object_name, "all")
+                self.assertEqual(len(env["asset"]["asset_multi"]), 45)
+                self.assertEqual(env["asset"]["shapeBank"], V4)
+                self.assertEqual(env["stableGrip"], dict(config.STABLE_GRIP_DEFAULTS, enabled=True))
+                self.assertEqual(env["level02Conveyor"]["width"], .20)
+                self.assertEqual(env["baseCommandVelocityLimit"], .8)
+                self.assertEqual(config.ee_delta_limits(env), (.02, .06))
+                self.assertEqual(env["armMaxJointTargetVelocity"], 1.)
+                esra = group.startswith("esra")
+                self.assertEqual(hybrid["enabled"], not esra)
+                self.assertEqual(hybrid["speedMode"], "off")
+                self.assertEqual(hybrid["actionHead"], "dual" if esra or group == "dual" else "single")
+                self.assertEqual(hybrid["executionFeedback"], "off" if esra else feedback.get(group, "both"))
+                self.assertEqual(env.get("graspAblation"), "aligned_t" if esra else group if group in choices else None)
+                if group == "wide":
+                    base = dict(cfg["reward"]["scales"])
+                    self.assertEqual((base["wheel_table"], base["wheel_prediction"], base["arm_limit"]),
+                                     (-.05, -.1, -.1))
+                expected = base.copy()
+                if group.endswith("no_prediction"):
+                    expected["wheel_prediction"] = 0.
+                if group == "no_contact":
+                    expected["wheel_table"] = 0.
+                if group == "no_limit":
+                    expected["arm_limit"] = 0.
+                if group == "no_margin":
+                    expected["margin_shaping"] = 0.
+                self.assertEqual(cfg["reward"]["scales"], expected)
+                runs.add(args.wandb_name)
+        self.assertEqual(len(runs), len(groups))
+
     def test_stable_grip_uses_separate_names_and_keeps_the_same_recipes(self):
         for key in ("wide_speed_v4", "wide_speed_off_v4", "aligned_t_v4", "no_pose_limit_v4"):
             with self.subTest(group=key):

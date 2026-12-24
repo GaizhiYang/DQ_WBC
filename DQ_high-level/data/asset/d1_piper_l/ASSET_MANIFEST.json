@@ -4,6 +4,7 @@
   "mesh_source": "DQ_low-level/resources/robots/d1_piper_l (existing robot geometry matching all source URDF references)",
   "control_source_run": "2026-11-29_21-36-36_fixed_stand_forward/params/env.yaml",
   "modifications": [
+    "Expanded joint6 limits from +/-120 to +/-170 degrees in the adapted URDF and runtime MJCF. The teacher PD controller uses J4 damping 3 instead of 5.",
     "Added mass=0.0001kg and diagonal inertia=1e-8kg*m^2 to empty helper links base_link, imu_link, end_effector, gripper_link to avoid importer fallback payloads.",
     "Marked all fixed joints dont_collapse=true; asset import also requires collapse_fixed_joints=False to retain named TCP.",
     "Made virtual gripper joint fixed; 24 physical DOFs remain. Runtime MJCF adds one native fixed tendon q_gripper_joint1 + q_gripper_joint2 = 0. A single aperture-coordinate effort maps to (F,-F), replacing three independent PD controllers. The previous master observation is derived from measured q1-q2.",
@@ -85,8 +86,8 @@
   "runtime_asset": "d1_piper_l.xml",
   "runtime_source": "d1_piper_l.urdf",
   "runtime_sha256": {
-    "d1_piper_l.urdf": "be0359d873fa47399e079f8a8dbfaab1c50462870c3d146b944c314e3c5c24fc",
-    "d1_piper_l.xml": "f3151061bcf7b0863f7c940a9b3e741060a9aeae7ce70d4103d5a5f2fd49eaa5"
+    "d1_piper_l.urdf": "0c3ad6a8f6b376106b7bbd97943acfeb734b7faea2e7a33877e5f8f75b5407d7",
+    "d1_piper_l.xml": "eed25c04b20a6de0aa2be6ff2989e1ed838e00f915ce9c068eba295577f42634"
   },
   "gripper_control": {
     "physical_dofs": 2,

@@ -121,7 +121,8 @@ from utils.camera_model import (FRONT_CAMERA_DEFAULTS, WRIST_CAMERA_DEFAULTS,  #
                                 camera_coordinates, camera_settings, cameras_from_perception, in_frustum,
                                 make_camera, perception_config, rotate, rpy_matrix)
 from utils.config import (LEVEL03_PRESETS, apply_level03_preset, level01_motion_config, level02_conveyor_config,
-                          level03_motion_config, level03_reset_config, select_objects, stable_grip_config)
+                          level03_motion_config, level03_reset_config, select_objects, stable_grip_config,
+                          validate_stable_grip_task)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
@@ -448,23 +449,24 @@ def evaluation_task(env_cfg, level03_preset=None, motion_level=None):
     level = env_cfg.get("D1_bench_task_level", "Level03")
     grip = stable_grip_config(env_cfg)
     d1 = env_cfg.get("robotProfile") == "d1_piper_l"
-    if grip["enabled"] and (level not in ("Level01", "Level02") or not d1):
-        raise ValueError("stableGrip requires D1/Piper Level01 or Level02")
+    if grip["enabled"]:
+        validate_stable_grip_task(env_cfg)
     if level != "Level03":
         task = {"task_level": level, "preset": None, "applied_at_evaluation": motion_level is not None}
         if d1 and level == "Level01":
             task["level01Motion"] = level01_motion_config(env_cfg)
         elif d1 and level == "Level02":
             task["level02Conveyor"] = level02_conveyor_config(env_cfg)
-        if grip["enabled"]:
-            task["stableGrip"] = grip
-        return task
-    motion, reset = level03_motion_config(env_cfg), level03_reset_config(env_cfg)
-    keys = ("rollingStart", "minSpeed", "maxSpeed", "maxYawRate", "yawAcceleration", "linearAcceleration",
-            "straightProbability", "turnHoldTime", "driveDuration", "stopProbability", "reverseProbability")
-    return {"preset": env_cfg.get("level03Preset"),
-            "applied_at_evaluation": level03_preset is not None or motion_level is not None,
-            "level03Motion": {key: motion[key] for key in keys}, "level03Reset": reset}
+    else:
+        motion, reset = level03_motion_config(env_cfg), level03_reset_config(env_cfg)
+        keys = ("rollingStart", "minSpeed", "maxSpeed", "maxYawRate", "yawAcceleration", "linearAcceleration",
+                "straightProbability", "turnHoldTime", "driveDuration", "stopProbability", "reverseProbability")
+        task = {"preset": env_cfg.get("level03Preset"),
+                "applied_at_evaluation": level03_preset is not None or motion_level is not None,
+                "level03Motion": {key: motion[key] for key in keys}, "level03Reset": reset}
+    if grip["enabled"]:
+        task["stableGrip"] = grip
+    return task
 
 
 def describe_task(task):
@@ -488,7 +490,8 @@ def describe_task(task):
         name = "Level03-H (preset {})".format(task["preset"]) if task["preset"] == "hard" else (
             "Level03 (preset {})".format(task["preset"]) if task["preset"] else "Level03")
         distance = "start {:g}-{:g} m".format(*reset["distanceRange"]) if reset else "no visible-start reset"
-        return "{}, {}: {} start, carrier <= {:g} m/s per axis and {:g} rad/s, stop/reverse {:g}/{:g}, {}".format(
+        surface = "table"
+        description = "{}, {}: {} start, carrier <= {:g} m/s per axis and {:g} rad/s, stop/reverse {:g}/{:g}, {}".format(
             name, where, "rolling" if motion["rollingStart"] else "standstill", motion["maxSpeed"],
             motion["maxYawRate"], motion["stopProbability"], motion["reverseProbability"], distance)
     else:
@@ -832,7 +835,7 @@ def build_parser():
                         help="Print the resolved run, objects and waves without loading Isaac Gym")
     task = parser.add_mutually_exclusive_group()
     task.add_argument("--motion_level", choices=("Level01", "Level02", "Level03"),
-                      help="Override a D1 run's saved task level (Level01 moving table, Level02 conveyor)")
+                      help="Override a D1 run's saved task level (Level01 moving table, Level02 conveyor, Level03 carrier)")
     task.add_argument("--level03_preset", choices=tuple(LEVEL03_PRESETS), default=None,
                       help="Evaluate on a named Level03 variant instead of the run's saved Level03 "
                            "(hard = Level03-H; see train_teacher_d1_piper_ekf.sh --help)")

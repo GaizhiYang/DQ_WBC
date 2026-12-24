@@ -259,9 +259,46 @@ class WideLimitConfigTests(unittest.TestCase):
                 cfg = config.configure_teacher_experiment(recipe(), fresh)
                 self.assertEqual(cfg["reward"]["scales"]["wheel_table"], -.3)
 
+    def test_prediction_switch_is_independent_and_restored_only_on_level02(self):
+        level = ["--motion_level", "Level02"]
+        def resolve(flags, evaluation=False):
+            return config.configure_teacher_experiment(recipe(), config.get_params(flags), is_eval=evaluation)
+
+        base = resolve(level)
+        on = resolve(level + ["--wheel_prediction"])
+        self.assertEqual(on["env"], base["env"])
+        self.assertFalse(base["reward"]["scales"].get("wheel_prediction"))
+        self.assertEqual(on["reward"]["scales"], dict(base["reward"]["scales"], wheel_prediction=-.1))
+        off = resolve(level + ["--wheel_table_penalty", ".05", "--no_wheel_prediction"])
+        self.assertEqual(off["reward"]["scales"]["wheel_table"], -.05)
+        self.assertEqual(off["reward"]["scales"]["wheel_prediction"], 0.)
+        for flags in (["--motion_level", "Level01"], [*level, "--robot_profile", "b1z1"]):
+            with self.assertRaisesRegex(ValueError, "d1_piper_l.*Level02"):
+                resolve(flags + ["--wheel_prediction"])
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            ckpt = ["--checkpoint", str(run / "checkpoints/agent_24.pt")]
+            (run / "teacher_run.json").write_text(json.dumps({"config_file": "saved.yaml"}))
+            on["env"]["baseCommandVelocityLimit"] = .6
+            on["env"]["level02Conveyor"]["width"] = .30
+            (run / "saved.yaml").write_text(yaml.safe_dump(on))
+            for evaluation in (True, False):
+                args = ckpt if evaluation else ckpt + ["--resume"]
+                loaded = resolve(args, evaluation)
+                self.assertEqual(loaded["reward"]["scales"]["wheel_prediction"], -.1)
+                self.assertEqual(loaded["env"]["baseCommandVelocityLimit"], .6)
+                self.assertEqual(loaded["env"]["level02Conveyor"]["width"], .30)
+                with self.assertRaisesRegex(ValueError, "wheel_prediction_penalty conflicts"):
+                    resolve(args + ["--no_wheel_prediction"], evaluation)
+            self.assertNotIn("wheel_prediction", resolve(ckpt + ["--motion_level", "Level03"], True)["reward"]["scales"])
+            on["reward"]["scales"].pop("wheel_prediction")
+            (run / "saved.yaml").write_text(yaml.safe_dump(on))
+            self.assertNotIn("wheel_prediction", resolve(ckpt, True)["reward"]["scales"])
+
     def test_reward_validation(self):
         for key, invalid in (("--arm_limit_penalty", ["-1", "inf", "nan"]),
                              ("--wheel_table_penalty", ["-1", "inf", "nan"]),
+                             ("--wheel_prediction_penalty", ["-1", "inf", "nan"]),
                              ("--arm_limit_start_deg", ["0", "-1", "inf", "nan"])):
             for value in invalid:
                 with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):

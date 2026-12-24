@@ -11,8 +11,8 @@
 env:
   robotStartHeight: 0.45
   robotFrictionRange: [0.8, 0.8]
-  # Normalized base commands have limits of 0.6 m/s forward and 0.6 rad/s in yaw.
-  baseCommandVelocityLimit: 0.6
+  # Normalized base commands have limits of 0.8 m/s forward and 0.6 rad/s in yaw.
+  baseCommandVelocityLimit: 0.8
   # EE measured/goal rotations use 6D features; rotation actions are local
   # axis-angle increments. Old RPY teacher weights require their saved YAML.
   armOrientationRepresentation: rotation6d
@@ -53,7 +53,7 @@ env:
     maxHeight: 0.60
     # On this belt power_drill rests on its side (local X -90 deg, origin 0.027043 m above the belt).
     objectYawLimitDeg: 180.0  # uniform +/- offset about world Z from the resting pose
-    width: 0.30     # moving belt, m along X
+    width: 0.20     # moving belt, m along X (0.30 m including both gaps and sides)
     length: 4.0     # m along Y
     tableGap: 0.02  # clearance along each long edge
     tableSideWidth: 0.03  # solid sides, chassis contact triggers reset, open at both Y ends
@@ -113,7 +113,7 @@ env:
   # Horizontal arm-mount to object distance (m) at peak base_approaching reward.
   baseObjectDisThreshold: 0.55
   holdSteps: 10
-  # Level01/02. Require both fingers to grip while the object clears the support surface.
+  # Level01/02/03. Require both fingers to grip while the object clears the support surface.
   # Enabled reward scales: grip 5, lifting 2, pick_up 50.
   stableGrip:
     enabled: false
@@ -376,6 +376,7 @@ reward:
     rad_penalty: 0.0
     base_ang_pen: 0.0
     base_approaching: 0.01
+    wheel_prediction: 0.0  # Level02 only. 0 disables it, --wheel_prediction sets -0.10.
     grasp_base_height: 0.0
     gripper_rate: 0.0
     limit_yaw_rotation_penalty: 0.0

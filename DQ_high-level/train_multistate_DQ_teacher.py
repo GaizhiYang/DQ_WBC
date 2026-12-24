@@ -654,7 +654,7 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     grip_settings = stable_grip_config(cfg["env"])
     args.stable_grip = grip_settings["enabled"]
     if args.stable_grip:
-        cprint(f"Level02 stable grip: {grip_settings}", "yellow")
+        cprint(f"{cfg['env']['D1_bench_task_level']} stable grip: {grip_settings}", "yellow")
     if not is_eval:
         # The run writer intentionally keeps an existing YAML and metadata.
         # Mixing two architectures under the same name would make it unloadable.

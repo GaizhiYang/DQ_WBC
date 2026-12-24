@@ -49,22 +49,95 @@ OBJECTS=shapes SEED=44 bash DQ_high-level/level01.sh eval esra --seed 44
 
 在 `episodes.csv` 中，`table_vy_mps` 为带方向的桌面速度指令，`grip_best_s` 为双指夹持且物体离桌达标的最长连续时间。
 
+## Level03 移动桌面抓取实验（D1 + Piper-L）
+
+[Level03 入口](DQ_high-level/level03.sh)默认使用 V4、45 种物体、seed 44，训练到第 30,000 步。**双指沿夹持轴的相向力各超过 0.5 N、物体最低点离桌至少 2 cm，两项连续满足 1.5 秒即成功。** 任一项中断就重新计时。旧模型评估沿用各自保存的成功判据。
+
+保留标准 Level03 的运动和重置。桌面从静止起步，在平面内变速、转向，单轴速度上限 0.45 m/s，偏航角速度上限 0.4 rad/s。桌面初始偏航 ±180°，物体相对自身初始姿态额外随机偏航 ±15°。机械臂每步每轴限幅 2 cm、0.06 rad，关节目标限速 1 rad/s，关闭独立调速。
+
+在仓库根目录执行 `conda activate dqwbc`。以下训练命令每次选一条，日志名称带 `stable_grip_level03`。
+
+**主实验、对比与核心消融**
+
+```bash
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh wide         # 完整单头 Wide
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh esra         # ESRA 对比
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh nearest      # 改选最近抓姿，保留选时
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh no_pose      # 关闭位置和旋转修正，保留退距
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh no_feedback  # 去掉全部五维执行反馈
+```
+
+**分项消融**
+
+```bash
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh no_pos        # 关闭位置修正
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh no_rot        # 关闭旋转修正
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh current       # 只选当前时刻，保留 EKF 预测观测
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh no_lock       # 关闭抓姿锁定
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh rot_feedback  # 仅保留旋转误差反馈
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh j5_feedback   # 仅保留关节 5 限位反馈
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh no_margin     # 去掉 current_time 势函数奖励
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh no_limit      # 去掉关节贴限惩罚，保留关节限速
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh dual          # 换回双头
+```
+
+**评估第 30,000 步的模型**，每种物体 100 回合。评估其他组时替换 `eval` 后的组名。
+
+```bash
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh eval wide --seed 44
+OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh eval esra --seed 44
+```
+
 ## Level02 传送带抓取实验（D1 + Piper-L）
 
 在仓库根目录执行 `conda activate dqwbc`。训练默认启用 W&B，如需关闭，在命令末尾加 `--no-wandb`。
 
-种子 44，训练到 30,000 步。传送带沿 ±Y 直线运动，速度 0.30～0.50 m/s，带面宽 0.30 m，高 0.30～0.60 m，物体初始偏航角随机偏移 ±180°。[场景与动作限幅配置](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml)
+### Level02 主实验与对比
 
-### V4 候选库，45 件物体，单头 Wide 夹稳任务（关闭调速）
+所有 `level02.sh v4` 组默认使用 V4、45 件物体、seed 44、1.5 秒夹稳判据，关闭调速。训练到 30,000 步，各组目录独立。ESRA 使用 `aligned_t` 直接输出动作。Wide 使用单头和五维执行反馈。
 
-**双指持续夹持，物体最低点离带至少 2 cm，两项同时保持 1.5 秒即成功。** 第一次同时满足时从 0 开始计时，按每步实际经过的 0.14 或 0.16 秒累加。任一项中断就重新计时。
+[当前配置](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml)的移动带面宽 **20 cm**，两侧各留 2 cm 间隙和 3 cm 固定桌体，总宽 30 cm。带速沿 ±Y 为 0.30～0.50 m/s，带面高度 0.30～0.60 m，物体初始偏航 ±180°。D1 共用底盘前后指令上限为 ±0.8 m/s，转向 ±0.6 rad/s。末端每轴平移 2 cm、旋转 0.06 rad，关节目标限速保持 1 rad/s。
 
 ```bash
-# 单头 Wide，五维执行反馈，关节贴限惩罚 −0.1，轮碰惩罚 −0.05
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh wide_single_feedback_wheel_limit_v4 --stable_grip
-# 评估夹稳任务的 30,000 步检查点
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh eval --stable_grip
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 wide                # 完整 Wide
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra                # ESRA，同一套奖励
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_prediction       # Wide 关闭预测惩罚
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_no_prediction  # ESRA 关闭预测惩罚
 ```
+
+主实验保留关节贴限 −0.1 和实际轮碰 −0.05。新增预测惩罚只在仿真环境里计算，Actor、Critic 和历史帧都不增加桌边观测。按动作前最近轮缘到固定侧桌的净空 `g`（米）和朝桌指令分量 `v`（米/秒），每个控制步计算一次 `−0.10 × clamp((v − max(g, 0) / 0.60) / 0.12, 0, 1)`。直线外推不计转向扫掠，平行行驶和向外撤离不扣预测分。两项可以同时生效，均不强制刹车。车身碰桌仍会终止回合。
+
+`--wheel_prediction` 开启，`--no_wheel_prediction` 关闭，仅影响预测项。原有入口默认关闭，底层启动脚本也接受 `--wheel_prediction_penalty 0.10` 自定义扣分上限。YAML 中 `reward.scales.wheel_prediction` 用负数，0 表示关闭。日志看 `wheel_prediction`、`wheel_table` 两项奖励和 `Wheel table` 下的触发步占比。
+
+### Level02 Wide 消融
+
+各组在完整 Wide 基础上单独修改一项。优先比较候选选择、位姿修正、执行反馈和两种轮碰惩罚。
+
+```bash
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 nearest       # 选最近抓姿，保留选时
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_pose       # 关闭局部位置和旋转修正，保留退距
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_feedback   # 去掉五维执行反馈
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_contact    # 保留预测惩罚，去掉实际轮碰扣分
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_pos        # 关闭位置修正
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_rot        # 关闭旋转修正
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 current       # 只选当前时刻的候选
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_lock       # 关闭抓姿锁定
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 rot_feedback  # 只用三维旋转反馈
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 j5_feedback   # 只用两维 J5 反馈
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_margin     # 关闭 current_time 势函数奖励
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_limit      # 关闭机械臂贴限奖励
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 dual          # 换成双头
+```
+
+评估第 30,000 步的检查点时，把末尾的 `wide` 换成对应组名。前面的 `SEED` 选择训练目录，评估使用固定种子 2026。
+
+```bash
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 eval wide
+```
+
+### 夹稳判据
+
+**双指持续夹持，物体最低点离带至少 2 cm，两项同时保持 1.5 秒即成功。** 第一次同时满足时从 0 开始计时，按每步实际经过的 0.14 或 0.16 秒累加。任一项中断就重新计时。
 
 | 奖励 | 何时给分 | 每回合最多 |
 | --- | --- | ---: |
@@ -74,12 +147,12 @@ OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh eval --stable_grip
 
 夹持用双指净接触力在夹爪坐标系 Y 轴的分量估计，第一指小于 −0.5 N，第二指大于 +0.5 N。离带高度取物体当前姿态下碰撞网格的最低点到带面的垂直距离。阈值见 [env.stableGrip](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml)。评估表中的 `grip_best_s` 为本回合两项同时满足的最长时间，`ever_lifted` 仍记录旧的 20 cm 抬升指标。
 
-加 `--stable_grip` 的训练、评估结果单独保存。省略该参数沿用原来的抬升任务。比较策略时请使用相同成功判据。
+新入口 `level02.sh v4` 自动开启 `--stable_grip`。旧入口仍需显式加此参数，否则沿用原抬升任务。
 
 <details>
 <summary>历史实验命令（旧抬升任务，单头 Wide 调速对照）</summary>
 
-传送带宽 30 cm，每侧间隙 2 cm，左右桌体各宽 3 cm，总宽 40 cm。五组均使用五维执行反馈、关节贴限惩罚（−0.1）和轮碰惩罚（−0.05）。每组有独立的实验目录。
+历史设置为 30 cm 带面、40 cm 总宽。用当前配置重新训练时使用 20 cm 带面、30 cm 总宽。五组均使用五维执行反馈、关节贴限惩罚（−0.1）和轮碰惩罚（−0.05）。每组有独立的实验目录。
 
 ```bash
 # 平移和旋转独立调速

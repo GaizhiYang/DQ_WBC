@@ -1,4 +1,4 @@
-"""CPU coverage of Level02 stable-grip task selection and checkpoint compatibility."""
+"""CPU coverage of stable-grip task selection and checkpoint compatibility."""
 import json
 from pathlib import Path
 import tempfile
@@ -50,7 +50,7 @@ class StableGripConfigTests(unittest.TestCase):
                     {"holdSeconds": float("nan")}, {"forceThreshold": 0}, {"clearanceThreshold": -.1}]:
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "stableGrip"):
                 config.stable_grip_config({"stableGrip": bad})
-        for extra in [["--motion_level", "Level03"], LEVEL02 + ["--robot_profile", "b1z1"],
+        for extra in [["--motion_level", "Level00"], LEVEL02 + ["--robot_profile", "b1z1"],
                       LEVEL02 + ["--approach_shaping", "potential"]]:
             with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "--stable_grip"):
                 resolve(extra + ["--stable_grip"])
@@ -74,10 +74,35 @@ class StableGripConfigTests(unittest.TestCase):
                     self.assertEqual(cfg["reward"]["scales"][key], value)
                 with self.assertRaisesRegex(ValueError, "--no_stable_grip conflicts"):
                     resolve(argv + ["--no_stable_grip"], is_eval=is_eval)
-                with self.assertRaisesRegex(ValueError, "Level02"):
-                    resolve(argv + ["--motion_level", "Level03"], is_eval=is_eval)
+                with self.assertRaisesRegex(ValueError, "--stable_grip"):
+                    resolve(argv + ["--motion_level", "Level00"], is_eval=is_eval)
+            cross_level = resolve(checkpoint + ["--motion_level", "Level03"], is_eval=True)
+            self.assertEqual(cross_level["env"]["D1_bench_task_level"], "Level03")
+            self.assertEqual(cross_level["env"]["stableGrip"], settings)
             fresh = resolve(checkpoint + LEVEL02 + ["--no_stable_grip"])
             self.assertFalse(fresh["env"]["stableGrip"]["enabled"])
+
+    def test_level03_opt_in_and_saved_task_restore(self):
+        level03 = ["--motion_level", "Level03"]
+        legacy = resolve(level03)
+        self.assertFalse(legacy["env"]["stableGrip"]["enabled"])
+        cfg = resolve(level03 + ["--stable_grip"])
+        for key in ("level03Motion", "level03Reset"):
+            self.assertEqual(cfg["env"][key], legacy["env"][key])
+        self.assertEqual(cfg["env"]["stableGrip"], dict(config.STABLE_GRIP_DEFAULTS, enabled=True))
+        self.assertEqual(cfg["reward"]["scales"], dict(legacy["reward"]["scales"],
+                                                       grip=5., lifting=2., pick_up=50.))
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            checkpoint = ["--checkpoint", str(run / "checkpoints/agent_200.pt")]
+            (run / "teacher_run.json").write_text(json.dumps({"config_file": "saved.yaml"}))
+            (run / "saved.yaml").write_text(yaml.safe_dump(cfg))
+            for evaluation in (True, False):
+                argv = checkpoint + ([] if evaluation else ["--resume"])
+                loaded = resolve(argv, resolve(LEVEL02), is_eval=evaluation)
+                self.assertEqual(loaded["env"]["D1_bench_task_level"], "Level03")
+                self.assertEqual(loaded["env"]["stableGrip"], cfg["env"]["stableGrip"])
+                self.assertEqual(loaded["reward"]["scales"], cfg["reward"]["scales"])
 
     def test_legacy_checkpoints_ignore_changed_launcher_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:

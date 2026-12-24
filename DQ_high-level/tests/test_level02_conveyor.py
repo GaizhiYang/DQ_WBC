@@ -54,7 +54,7 @@ def conveyor(n):
 class ConveyorTests(unittest.TestCase):
     def test_settings(self):
         self.assertEqual(level02_conveyor_config({}), {
-            "minSpeed": .30, "maxSpeed": .5, "width": .30, "length": 4., "entryInset": .5,
+            "minSpeed": .30, "maxSpeed": .5, "width": .20, "length": 4., "entryInset": .5,
             "tableGap": .02, "tableSideWidth": .03, "tableDrop": .05,
             "minHeight": .3, "maxHeight": .6, "objectYawLimitDeg": 180., "maxDepenetrationVelocity": 10.})
         for invalid in ({"minSpeed": .51}, {"minSpeed": 0}, {"maxSpeed": float("nan")},
@@ -87,9 +87,9 @@ class ConveyorTests(unittest.TestCase):
         centers = env._wall_centers
         lo, hi = centers - env._wall_half_extents, centers + env._wall_half_extents
         torch.testing.assert_close(lo[0, :, :2], torch.tensor([
-            [-.20, -2.], [.17, -2.]]))
+            [-.15, -2.], [.12, -2.]]))
         torch.testing.assert_close(hi[0, :, :2], torch.tensor([
-            [-.17, 2.], [.20, 2.]]))
+            [-.12, 2.], [.15, 2.]]))
         self.assertTrue((lo[:, :, 2] <= 0.).all())
         torch.testing.assert_close(hi[:, :, 2], env.table_heights[:, None].expand(-1, 2) - .05)
         saved = centers.clone()

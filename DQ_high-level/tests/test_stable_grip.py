@@ -1,4 +1,4 @@
-"""Level02 simultaneous grip/clearance and non-repeatable progress rewards."""
+"""D1/Piper simultaneous grip/clearance and non-repeatable progress rewards."""
 import unittest
 
 import torch
@@ -24,6 +24,13 @@ class StableGripTests(unittest.TestCase):
             for i in range(valid_intervals):
                 self.assertEqual(self.step(ticks=ticks), i == valid_intervals - 1)
             self.assertAlmostEqual(self.grip.hold_seconds.item(), ticks * valid_intervals * .02, places=6)
+
+    def test_mixed_controller_periods_reach_exactly_one_and_a_half_seconds(self):
+        self.assertFalse(self.step())  # first valid measurement starts the clock
+        for ticks in [7, 8] * 4 + [7]:
+            self.assertFalse(self.step(ticks=ticks))
+        self.assertTrue(self.step(ticks=8))
+        self.assertAlmostEqual(self.grip.hold_seconds.item(), 1.5)
 
     def test_exact_custom_threshold_counts_controller_ticks(self):
         self.grip = StableGrip(1, "cpu", dict(STABLE_GRIP_DEFAULTS, holdSeconds=1.6),

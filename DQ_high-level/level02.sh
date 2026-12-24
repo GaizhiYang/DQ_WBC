@@ -3,6 +3,12 @@
 # Feedback and single-head runs default to 45 objects. Other groups default to 26.
 set -euo pipefail
 cd "$(dirname "$0")"
+# Stable-grip V4 comparisons use the same single-head recipe as Levels 01 and 03.
+# Keep the existing group names, defaults and saved-run lookup below intact.
+if [[ ${1:-} == v4 ]]; then
+    shift
+    exec bash train_table_grasp.sh Level02 "$@"
+fi
 helper="$PWD/tools/level02/ablation.py"
 group=${1:?Usage: bash level02.sh wide|wide_v1|wide_limit_v4|wide_feedback_limit_v4|wide_single_feedback_limit_v4|wide_single_limit_v4|wide_single_feedback_wheel_limit_v4|wide_single_wheel_limit_v4|wide_speed_v4|wide_speed_off_v4|wide_speed_shared_v4|wide_speed_pos_v4|wide_speed_rot_v4|wide_rotfb_limit_v4|wide_j5fb_limit_v4|wide_limit_v3_xdown|wide_local_v4|aligned_t|nearest|no_pose|no_rot|no_pos|current|no_lock|no_margin|gfm_t|gfm|dqnet|eval|angles. Append _v2, _v3, _v3_tcp, _v3_xdown or _v4 to select a bank. Use _limit_v4 for V4 ablations with the arm penalty.}
 shift

@@ -103,7 +103,7 @@ class BaselineLauncherTests(unittest.TestCase):
                     self.assertEqual(len(env["asset"]["asset_multi"]), 45)
                     self.assertEqual(env["level02Conveyor"], config.level02_conveyor_config({}))
                     self.assertEqual(config.ee_delta_limits(env), (.02, .06))
-                    self.assertEqual(env["baseCommandVelocityLimit"], .6)
+                    self.assertEqual(env["baseCommandVelocityLimit"], .8)
                     self.assertEqual(env["actionScaling"], "normalized")
 
     def test_defaults_are_one_frame_without_velocities_and_every_method_off(self):

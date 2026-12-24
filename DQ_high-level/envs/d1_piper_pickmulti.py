@@ -13,9 +13,11 @@ from isaacgym.torch_utils import (quat_apply, quat_rotate_inverse, quat_mul,
 
 from .b1z1_pickmulti import B1Z1PickMulti
 from modules.esra import validate_esra_layout
+from utils.config import validate_stable_grip_task
 from utils.object_pose import object_pose_in_arm_frame, pose_to_rpy_observation
 from utils.table_collision import (read_chassis_boxes, table_chassis_contact,
-                                   conveyor_chassis_contact, conveyor_wheel_contact)
+                                   conveyor_chassis_contact, conveyor_wheel_contact,
+                                   conveyor_wheel_prediction)
 from utils.conveyor import set_conveyor_robot_filters
 from utils.d1_piper_robot import ASSET_PATH, load_d1_piper_spec
 from utils.d1_piper_asset import (read_urdf_body_properties, read_wheel_cylinders, restore_urdf_body_properties,
@@ -69,18 +71,19 @@ class D1PiperPickMulti(B1Z1PickMulti):
         cfg = kwargs['cfg']
         settings = cfg['env']
         self.stable_grip_enabled = settings.get('stableGrip', {}).get('enabled', False)
-        if self.stable_grip_enabled and settings.get('D1_bench_task_level') not in ('Level01', 'Level02'):
-            raise ValueError('stableGrip requires the Level01 moving table or Level02 conveyor')
+        if self.stable_grip_enabled:
+            validate_stable_grip_task(settings)
         self.arm_limit_start_rad = math.radians(cfg['reward'].get('armLimitStartDeg', 10.))
         if not math.isfinite(self.arm_limit_start_rad) or self.arm_limit_start_rad <= 0:
             raise ValueError('reward.armLimitStartDeg must be finite and positive')
         if not cfg['reward']['scales'].get('arm_limit', 0.) <= 0.:
             raise ValueError('reward.scales.arm_limit must be non-positive')
-        wheel_scale = cfg['reward']['scales'].get('wheel_table', 0.)
-        if not math.isfinite(wheel_scale) or wheel_scale > 0.:
-            raise ValueError('reward.scales.wheel_table must be non-positive and finite')
-        if wheel_scale and settings.get('D1_bench_task_level') != 'Level02':
-            raise ValueError('reward.scales.wheel_table requires the Level02 conveyor')
+        for key in ('wheel_table', 'wheel_prediction'):
+            scale = cfg['reward']['scales'].get(key, 0.)
+            if not math.isfinite(scale) or scale > 0.:
+                raise ValueError(f'reward.scales.{key} must be non-positive and finite')
+            if scale and settings.get('D1_bench_task_level') != 'Level02':
+                raise ValueError(f'reward.scales.{key} requires the Level02 conveyor')
         self.arm_orientation_representation = settings.get('armOrientationRepresentation', 'rpy')
         if self.arm_orientation_representation not in ('rpy', 'rotation6d'):
             raise ValueError('armOrientationRepresentation must be rpy or rotation6d')
@@ -450,6 +453,15 @@ class D1PiperPickMulti(B1Z1PickMulti):
         # Keep the shared translation, aperture, velocity and action-history
         # contract. Replace only Euler-angle accumulation for the new D1 actor.
         position, orientation = super().pre_physics_step(action_tensor)
+        if hasattr(self, '_wheel_prediction'):
+            # Commands now include clipping, the small-command dead zone and any stop.
+            # Capture the initial gap once, before the first physics substep.
+            wheels = self._wheel_body_ids
+            self._wheel_prediction = conveyor_wheel_prediction(
+                self._rigid_body_pos.index_select(1, wheels),
+                self._rigid_body_rot.index_select(1, wheels),
+                self._wheel_cylinders, self._wall_centers, self._wall_half_extents,
+                self._robot_root_states[:, 3:7], self.commands[:, 0])
         self._arm_ik_cache_step = None
         if self.arm_orientation_representation == 'rotation6d':
             self.set_ee_orientation_goal(integrate_rotation_vector(
@@ -465,6 +477,8 @@ class D1PiperPickMulti(B1Z1PickMulti):
     def _reset_actors(self, env_ids):
         if hasattr(self, 'wheel_table_collision'):
             self.wheel_table_collision[env_ids] = False
+        if hasattr(self, '_wheel_prediction'):
+            self._wheel_prediction[env_ids] = 0.
         if hasattr(self, 'physics_failed'):
             self.physics_failed[env_ids] = False
         super()._reset_actors(env_ids)
@@ -633,7 +647,12 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self._d1_chassis_half_extents = torch.stack(halves)
         self._table_half_extents = self._table_root_states.new_tensor([self.table_dims.x / 2, self.table_dims.y / 2, self.table_dims.z / 2])
         self._table_chassis_rest_offset = 0.
-        if hasattr(self, '_wall_centers') and self.reward_scales.get('wheel_table', 0.):
+        if not hasattr(self, '_wall_centers'):
+            return
+        prediction = self.reward_scales.get('wheel_prediction', 0.)
+        if self.reward_scales.get('wheel_table', 0.) or prediction:
+            if prediction:
+                self._wheel_prediction = self._table_root_states.new_zeros(self.num_envs)
             names = self.robot_spec.foot_links
             self._wheel_body_ids = torch.tensor([self.body_names_to_idx[name] for name in names],
                                                 device=self.device, dtype=torch.long)
@@ -686,6 +705,15 @@ class D1PiperPickMulti(B1Z1PickMulti):
         hit = self.wheel_table_collision.float()
         self.extras.setdefault("diagnostics", {})["Wheel table / contact step fraction"] = hit.mean()
         return hit, self.wheel_table_collision
+
+    def _reward_wheel_prediction(self):
+        # compute_reward multiplies the returned tensor in place. Keep raw cost intact.
+        active = self._wheel_prediction > 0.
+        diagnostics = self.extras.setdefault("diagnostics", {})
+        diagnostics["Wheel table / prediction step fraction"] = active.float().mean()
+        if not self.reward_scales.get("wheel_table", 0.):
+            diagnostics["Wheel table / contact step fraction"] = self.wheel_table_collision.float().mean()
+        return self._wheel_prediction.clone(), active
 
     def _reward_ee_orn(self):
         forward = quat_apply(self.ee_orn, self.ee_orn.new_tensor([0., 0., 1.]).expand(self.num_envs, -1))

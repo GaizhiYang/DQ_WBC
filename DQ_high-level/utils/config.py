@@ -81,7 +81,7 @@ def level01_motion_config(env_cfg):
 def level02_conveyor_config(env_cfg):
     """D1 Level02, including evaluation of checkpoints predating the belt."""
     settings = {"minSpeed": 0.30, "maxSpeed": 0.50, "minHeight": 0.30, "maxHeight": 0.60,
-                "objectYawLimitDeg": 180.0, "width": 0.30, "length": 4.0, "entryInset": 0.50,
+                "objectYawLimitDeg": 180.0, "width": 0.20, "length": 4.0, "entryInset": 0.50,
                 "tableGap": 0.02, "tableSideWidth": 0.03, "tableDrop": 0.05,
                 "maxDepenetrationVelocity": 10.0}
     supplied = env_cfg.get("level02Conveyor", {})
@@ -424,18 +424,24 @@ def apply_arm_limit_config(cfg, args, saved=None, *, is_eval=False):
 
 
 def apply_wheel_table_config(cfg, args, saved=None, *, is_eval=False):
-    """Restore a saved Level02 wheel penalty without enabling it for legacy runs."""
+    """Restore the two independent Level02 costs, including old contact-only runs."""
+    for name in ("wheel_table", "wheel_prediction"):
+        _apply_wheel_penalty(cfg, args, name, saved, is_eval)
+
+
+def _apply_wheel_penalty(cfg, args, name, saved, is_eval):
     env = cfg["env"]
-    penalty = getattr(args, "wheel_table_penalty", None)
+    option = name + "_penalty"
+    penalty = getattr(args, option, None)
     scales = cfg.get("reward", {}).get("scales", {})
     if saved is not None:
         metadata, saved_env, reward = saved
-        saved_scale = reward.get("scales", {}).get("wheel_table")
-        saved_penalty = -saved_scale if saved_scale is not None else metadata.get("wheel_table_penalty")
+        saved_scale = reward.get("scales", {}).get(name)
+        saved_penalty = -saved_scale if saved_scale is not None else metadata.get(option)
         if is_eval or args.resume:
             if penalty is not None and penalty != (saved_penalty or 0.):
-                raise ValueError("--wheel_table_penalty conflicts with the saved reward")
-            scales.pop("wheel_table", None)
+                raise ValueError(f"--{option} conflicts with the saved reward")
+            scales.pop(name, None)
             # An explicit cross-level evaluation has no conveyor side tables.
             if is_eval and penalty is None and getattr(args, "motion_level", None) in ("Level01", "Level03"):
                 return
@@ -446,24 +452,32 @@ def apply_wheel_table_config(cfg, args, saved=None, *, is_eval=False):
                     env["D1_bench_task_level"] = level
         if penalty is None:
             penalty = saved_penalty
-    if penalty is None and "wheel_table" not in scales:
+    if penalty is None and name not in scales:
         return
     if penalty is not None:
         if not math.isfinite(penalty) or penalty < 0:
-            raise ValueError("--wheel_table_penalty must be nonnegative and finite")
+            raise ValueError(f"--{option} must be nonnegative and finite")
         scales = cfg.setdefault("reward", {}).setdefault("scales", {})
-        scales["wheel_table"] = -penalty
-    scale = scales["wheel_table"]
+        scales[name] = -penalty
+    scale = scales[name]
     if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale > 0:
-        raise ValueError("reward.scales.wheel_table must be nonpositive and finite")
+        raise ValueError(f"reward.scales.{name} must be nonpositive and finite")
     if scale and (env.get("robotProfile") != "d1_piper_l" or env.get("D1_bench_task_level") != "Level02"):
-        raise ValueError("--wheel_table_penalty requires --robot_profile d1_piper_l and --motion_level Level02")
+        raise ValueError(f"--{option} requires --robot_profile d1_piper_l and --motion_level Level02")
 
 
 STABLE_GRIP_DEFAULTS = {
     "enabled": False, "forceThreshold": 0.5, "clearanceThreshold": 0.02, "holdSeconds": 1.5,
 }
 STABLE_GRIP_SCALES = {"grip": 5.0, "lifting": 2.0, "pick_up": 50.0}
+
+
+def validate_stable_grip_task(env_cfg):
+    """Keep the D1 grip task consistent across training, simulation and evaluation."""
+    if (env_cfg.get("robotProfile") != "d1_piper_l" or
+            env_cfg.get("D1_bench_task_level") not in ("Level01", "Level02", "Level03")):
+        raise ValueError("--stable_grip requires --robot_profile d1_piper_l "
+                         "and --motion_level Level01, Level02 or Level03")
 
 
 def stable_grip_config(env_cfg):
@@ -515,8 +529,7 @@ def apply_stable_grip_config(cfg, args, saved=None, *, is_eval=False):
             if key in saved_scales:
                 scales[key] = saved_scales[key]
         return
-    if env.get("robotProfile") != "d1_piper_l" or env.get("D1_bench_task_level") not in ("Level01", "Level02"):
-        raise ValueError("--stable_grip requires --robot_profile d1_piper_l and --motion_level Level01 or Level02")
+    validate_stable_grip_task(env)
     reward = cfg.setdefault("reward", {})
     if (getattr(args, "approach_shaping", None) or reward.get("approachShaping", "record")) != "record":
         raise ValueError("--stable_grip replaces the lift reward and requires --approach_shaping record")
@@ -603,6 +616,15 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
         env_cfg["D1_bench_task_level"] = args.motion_level
     if saved is not None and (args.resume or is_eval):
         saved_level = saved[1].get("D1_bench_task_level") or saved[0].get("motion_level")
+        # A normalized action's physical speed and the conveyor geometry are part
+        # of the saved experiment, even if a launcher passes today's base YAML.
+        if "baseCommandVelocityLimit" in saved[1]:
+            env_cfg["baseCommandVelocityLimit"] = saved[1]["baseCommandVelocityLimit"]
+        if saved_level == "Level02":
+            if args.motion_level is None:
+                env_cfg["D1_bench_task_level"] = saved_level
+            if env_cfg["D1_bench_task_level"] == "Level02" and "level02Conveyor" in saved[1]:
+                env_cfg["level02Conveyor"] = dict(saved[1]["level02Conveyor"])
         if saved_level == "Level01":
             if args.motion_level is None:
                 env_cfg["D1_bench_task_level"] = saved_level
@@ -1515,7 +1537,7 @@ def get_parser():
                         help="Compatibility option: legacy and hold use the same 633_test_pro success rule.")
     grip = parser.add_mutually_exclusive_group()
     grip.add_argument("--stable_grip", action="store_true",
-                      help="D1 Level01/02: reward bilateral grip, surface clearance and sustained holding.")
+                      help="D1 Level01/02/03: reward bilateral grip, surface clearance and sustained holding.")
     grip.add_argument("--no_stable_grip", dest="stable_grip", action="store_false",
                       help="Use the original height-based lift and hold task.")
     parser.set_defaults(stable_grip=None)
@@ -1652,6 +1674,12 @@ def get_parser():
     parser.add_argument("--wheel_table_penalty", type=float, default=None,
                         help="D1/Piper Level02 wheel-to-table collision penalty per control step "
                              "(nonnegative magnitude, disabled by default).")
+    parser.add_argument("--wheel_prediction", dest="wheel_prediction_penalty", action="store_const",
+                        const=0.10, default=None, help="Level02: penalize predicted wheel approach to a side table.")
+    parser.add_argument("--no_wheel_prediction", dest="wheel_prediction_penalty", action="store_const",
+                        const=0., help="Disable the Level02 prediction penalty without changing the contact penalty.")
+    parser.add_argument("--wheel_prediction_penalty", type=float, default=None,
+                        help="Level02 wheel approach penalty magnitude (0 disables it, --wheel_prediction uses 0.10).")
     parser.add_argument("--arm_limit_start_deg", type=float, default=None,
                         help="D1/Piper joint clearance in degrees where the penalty starts (default 10).")
     parser.add_argument("--swing_limit_deg", type=float, default=None,

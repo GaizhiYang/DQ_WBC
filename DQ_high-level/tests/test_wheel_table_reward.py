@@ -8,7 +8,7 @@ import torch
 from test_d1_table_chassis_collision import ASSET, environment
 from test_sgs_env import source_method
 from utils.d1_piper_asset import read_wheel_cylinders
-from utils.table_collision import conveyor_chassis_contact, conveyor_wheel_contact
+from utils.table_collision import conveyor_chassis_contact, conveyor_wheel_contact, conveyor_wheel_prediction
 
 
 class WheelTableTests(unittest.TestCase):
@@ -56,6 +56,45 @@ class WheelTableTests(unittest.TestCase):
         hits = conveyor_wheel_contact(pos, rot, self.cylinders[:1], self.walls.expand(2, -1, -1),
                                       self.half, wheels, walls)
         self.assertEqual(hits.tolist(), [False, True])
+
+    def test_prediction_is_signed_bounded_and_uses_nearest_rim(self):
+        # Wheel axle along Y. Gap on the left = .23 - .10 - .10 = .03 m.
+        cylinder = torch.tensor([[0., 0., 0., 0., 1., 0., .10, .02]]).repeat(2, 1)
+        v = torch.tensor([.11, .05, -.8, .8, -.11, .11, .11, .11, .11, -.11, .11, .11])
+        n = len(v)
+        pos = torch.zeros(n, 2, 3)
+        pos[:, :, 0] = torch.tensor([-.8, -.23])
+        pos[4:6, 1, 0] = 1.23  # approaching from the right
+        pos[6, :, 1] = 1.05  # open end
+        pos[7, :, 2] = .55   # above the table
+        pos[10, 1, 0] = -.199  # touching, clearance clamped to zero
+        pos[11, 1, 0] = -.30   # 10 cm is enough at this speed
+        q = torch.zeros(n, 2, 4)
+        q[..., 3] = 1.
+        base = q[:, 0].clone()
+        base[8, 2:] = .5 ** .5  # drive parallel
+        base[9, 2:] = torch.tensor([1., 0.])  # reversing toward table
+        cost = conveyor_wheel_prediction(pos, q, cylinder, self.walls.expand(n, -1, -1), self.half, base, v)
+        torch.testing.assert_close(cost, torch.tensor([.5, 0., 0., 1., .5, 0., 0., 0., 0., .5, 11./12, 0.]))
+
+    def test_prediction_and_contact_costs_add_once_and_leave_raw_score_unchanged(self):
+        env = environment()
+        env._wheel_prediction = torch.tensor([.5, 1., 0., 0.])
+        env.wheel_table_collision = torch.tensor([False, True, True, False])
+        env.extras = {}
+        env.cfg = {"reward": {"only_positive_rewards": False}}
+        env.rew_buf = torch.zeros(4)
+        env.reward_scales = {"wheel_prediction": -.10, "wheel_table": -.05}
+        env.reward_component_names = env.reward_names = list(env.reward_scales)
+        env.reward_functions = [MethodType(source_method(
+            "d1_piper_pickmulti.py", "D1PiperPickMulti", "_reward_" + name), env)
+            for name in env.reward_names]
+        env.episode_sums = {k: torch.zeros(4) for k in env.reward_scales}
+        env.episode_metric_sums = {k: torch.zeros(4) for k in env.reward_scales}
+        source_method("b1z1_base.py", "B1Z1Base", "compute_reward")(env)
+        torch.testing.assert_close(env.rew_buf, torch.tensor([-.05, -.15, -.05, 0.]))
+        torch.testing.assert_close(env._wheel_prediction, torch.tensor([.5, 1., 0., 0.]))
+        self.assertEqual(env.extras["diagnostics"]["Wheel table / prediction step fraction"].item(), .5)
 
     def test_substep_latch_and_single_penalty_on_terminal_step(self):
         env = environment()

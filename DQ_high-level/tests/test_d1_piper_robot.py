@@ -76,11 +76,12 @@ class D1PiperAssetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.spec.joint_indices(names)
 
-    def test_actuator_values_and_reset_use_saved_policy_run(self):
+    def test_actuator_values_and_reset_with_j4_damping_override(self):
         self.assertEqual(self.spec.default_q[16:22], (0., 1., -1.5, 0., .5, 0.))
         self.assertEqual(self.spec.default_q[9], 1.)  # Rear thigh differs from front.
         self.assertEqual(self.spec.effort[:4], (80., 80., 80., 12.))
         self.assertEqual(self.spec.stiffness[16:22], (80., 80., 80., 40., 25., 25.))
+        self.assertEqual(self.spec.damping[16:22], (5., 5., 5., 3., 1.5, 1.5))
         self.assertEqual(self.spec.effort[16:22], (20., 20., 15., 10., 10., 10.))
         for q, lower, upper in zip(self.spec.default_q, self.spec.lower, self.spec.upper):
             self.assertLessEqual(lower, q)

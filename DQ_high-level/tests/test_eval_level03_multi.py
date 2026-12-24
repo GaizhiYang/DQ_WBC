@@ -381,7 +381,7 @@ class CommandLineTests(unittest.TestCase):
             text = self.dry_run("--run_dir", str(run))
             self.assertIn("Task: Level02 conveyor, the run's saved settings", text)
             self.assertIn("world +/-Y, 0.3-0.5 m/s", text)
-            self.assertIn("width 0.3 m, length 4 m, entry inset 0.5 m", text)
+            self.assertIn("width 0.2 m, length 4 m, entry inset 0.5 m", text)
             self.assertIn("table gap 0.02 m, side tables 0.03 m wide, open ends", text)
             self.assertIn("side tops 0.05 m below the belt, power_drill on its side", text)
             self.assertIn("surface height 0.3-0.6 m, object yaw +/-180 deg", text)
@@ -419,8 +419,27 @@ class CommandLineTests(unittest.TestCase):
             self.assertIn("Success: stable grip", text)
             self.assertIn("0.7 N each", text)
             self.assertIn("0.03 m above the belt for 2 s continuously", text)
-            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-                self.dry_run("--run_dir", str(run), "--motion_level", "Level03")
+            text = self.dry_run("--run_dir", str(run), "--motion_level", "Level03")
+            self.assertIn("Task: Level03, applied at evaluation", text)
+            self.assertIn("0.03 m above the table for 2 s continuously", text)
+
+    def test_level03_reports_grip_separately_from_legacy_lift(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = self.make_run(root, level="Level03")
+            path = run / "DQ_teacher_d1_piper.yaml"
+            cfg = yaml.safe_load(path.read_text())
+            cfg["env"]["holdSteps"] = 10
+            path.write_text(yaml.safe_dump(cfg))
+            self.assertEqual(E.load_run(run, 25000)["hold_steps"], 10)
+            cfg["env"]["stableGrip"] = {"enabled": True}
+            path.write_text(yaml.safe_dump(cfg))
+            info = E.load_run(run, 25000)
+            self.assertIsNone(info["hold_steps"])
+            self.assertEqual(info["task"]["stableGrip"]["holdSeconds"], 1.5)
+            self.assertIn("level03Motion", info["task"])
+            text = self.dry_run("--run_dir", str(run))
+            self.assertIn("Task: Level03, the run's saved settings", text)
+            self.assertIn("0.02 m above the table for 1.5 s continuously", text)
 
     def test_level02_override_reaches_teacher_and_does_not_mutate_the_run(self):
         with tempfile.TemporaryDirectory() as root:

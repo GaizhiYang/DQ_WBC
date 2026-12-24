@@ -1,4 +1,4 @@
-"""Batched Level01/02 grip timers and per-episode reward records."""
+"""Batched D1/Piper grip timers and per-episode reward records."""
 import torch
 
 

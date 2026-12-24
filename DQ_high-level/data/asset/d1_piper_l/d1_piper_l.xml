@@ -1,6 +1,6 @@
 <?xml version="1.0" ?>
 <mujoco model="d1_piper_l">
-  <!--d1_piper_asset version=1 urdf_sha256=be0359d873fa47399e079f8a8dbfaab1c50462870c3d146b944c314e3c5c24fc-->
+  <!--d1_piper_asset version=1 urdf_sha256=0c3ad6a8f6b376106b7bbd97943acfeb734b7faea2e7a33877e5f8f75b5407d7-->
   <compiler angle="radian" coordinate="local" inertiafromgeom="false"/>
   <asset>
     <mesh name="mesh0" file="d1_description/meshes/base_link.STL" scale="1 1 1"/>
@@ -188,7 +188,7 @@
                   <geom name="link5_visual0" contype="0" conaffinity="0" pos="0 0 0" quat="1 0 0 0" rgba="0.117647 0.117647 0.117647 1" type="mesh" mesh="mesh16"/>
                   <geom name="link5_collision0" contype="1" conaffinity="1" pos="0 0 0" quat="1 0 0 0" rgba="0 0 0 0" type="mesh" mesh="mesh16"/>
                   <body name="link6" pos="0 -0.091 0" quat="0.70710679066 0.707106771713 0 0">
-                    <joint name="joint6" type="hinge" pos="0 0 0" axis="0 0 1" limited="true" range="-2.0943951 2.0943951"/>
+                    <joint name="joint6" type="hinge" pos="0 0 0" axis="0 0 1" limited="true" range="-2.9670597 2.9670597"/>
                     <inertial mass="0.007" pos="-3e-05 6e-05 -0.002" diaginertia="0.000311514368102 0.00138622975056 0.00152115588134" quat="0.00529451366602 0.707849431367 0.00529338156501 -0.706323672795"/>
                     <geom name="link6_visual0" contype="0" conaffinity="0" pos="0 0 0" quat="1 0 0 0" rgba="0.117647 0.117647 0.117647 1" type="mesh" mesh="mesh17"/>
                     <geom name="link6_collision0" contype="1" conaffinity="1" pos="0 0 0" quat="1 0 0 0" rgba="0 0 0 0" type="mesh" mesh="mesh17"/>

@@ -158,6 +158,41 @@ def conveyor_chassis_contact(
 
 
 @torch.jit.script
+def _wheel_bounds(positions: torch.Tensor, orientations: torch.Tensor, cylinders: torch.Tensor):
+    """World centers and projected half extents of the URDF wheel cylinders."""
+    n, wheels = positions.size(0), positions.size(1)
+    axes = quaternion_box_axes(orientations.reshape(-1, 4)).view(n, wheels, 3, 3)
+    world = torch.matmul(cylinders[:, :6].reshape(wheels, 2, 3), axes)
+    centers = positions + world[:, :, 0]
+    axis = world[:, :, 1].abs()
+    extent = cylinders[:, 6:7] * (1. - axis.square()).clamp_min(0.).sqrt() + cylinders[:, 7:8] * axis
+    return centers, extent
+
+
+@torch.jit.script
+def conveyor_wheel_prediction(
+    positions: torch.Tensor, orientations: torch.Tensor, cylinders: torch.Tensor,
+    wall_centers: torch.Tensor, wall_half_extents: torch.Tensor,
+    base_orientation: torch.Tensor, forward_command: torch.Tensor,
+) -> torch.Tensor:
+    """Unweighted cost per action, before physics. The fixed sides run along world Y."""
+    centers, extent = _wheel_bounds(positions, orientations, cylinders)
+    delta = wall_centers[:, None, :, :] - centers[:, :, None, :]
+    gaps = delta.abs() - wall_half_extents - extent[:, :, None, :]
+    # Only consider a wheel alongside the finite side panel and at its height.
+    # Select one nearest face, so retreat cannot be charged against the far panel.
+    adjacent = (gaps[..., 1] <= 0.) & (gaps[..., 2] <= 0.)
+    gap_x = gaps[..., 0].masked_fill(~adjacent, float("inf")).flatten(1)
+    clearance, nearest = gap_x.min(dim=1, keepdim=True)
+    normal = delta[..., 0].flatten(1).gather(1, nearest).squeeze(1).sign()
+    heading_x = quaternion_box_axes(base_orientation)[:, 0, 0]
+    inward = forward_command * heading_x * normal
+    # 0.60 s of straight travel, saturating at 0.12 m/s of excess speed.
+    allowed = clearance.squeeze(1).clamp_min(0.) / 0.60
+    return ((inward - allowed) / 0.12).clamp(0., 1.)
+
+
+@torch.jit.script
 def conveyor_wheel_contact(
     positions: torch.Tensor, orientations: torch.Tensor, cylinders: torch.Tensor,
     wall_centers: torch.Tensor, wall_half_extents: torch.Tensor,
@@ -168,14 +203,8 @@ def conveyor_wheel_contact(
     Gym reports body resultants, including ground support and traction. Check
     each wheel against both fixed tables, along the nearest separating face.
     """
-    n, wheels = positions.size(0), positions.size(1)
-    # quaternion_box_axes stores the world directions of the local axes as rows.
-    axes = quaternion_box_axes(orientations.reshape(-1, 4)).view(n, wheels, 3, 3)
-    local = cylinders[:, :6].reshape(wheels, 2, 3)
-    world = torch.matmul(local, axes)
-    centers = positions + world[:, :, 0]
-    axis = world[:, :, 1].abs()
-    extent = cylinders[:, 6:7] * (1. - axis.square()).clamp_min(0.).sqrt() + cylinders[:, 7:8] * axis
+    n = positions.size(0)
+    centers, extent = _wheel_bounds(positions, orientations, cylinders)
     # [environment, wheel, table, world axis]. A tangential miss at a
     # table end must not be counted just because the X coordinates line up.
     delta = centers[:, :, None, :] - wall_centers[:, None, :, :]

@@ -11,7 +11,7 @@ sugar_box (default) or on several objects.
 Defaults: 8192 environments, Level03, 120000 steps, seed 44, CUDA 0, headless.
   --motion_level Level01   small moving table, constant +/-Y, 0.30-0.50 m/s per episode
   --motion_level Level02   straight conveyor, constant +/-Y, 0.30-0.50 m/s per episode
-                          0.30 x 4 m belt, 0.02 m gaps and 0.03 m fixed side tables, open ends
+                          0.20 x 4 m belt, 0.02 m gaps and 0.03 m fixed side tables, open ends
                           Side tables sit 0.05 m below the belt. The power drill starts on its side.
                           Contact between either side table and a chassis body, end panel
                           or connector ends the episode as a failure.
@@ -58,6 +58,9 @@ If the PPO update runs out of GPU memory, add --esra_checkpoint_tokens.
 
 Level02 wheel contact (off by default).
   --wheel_table_penalty 0.05  deduct 0.05 once per control step with wheel-to-side-table contact
+  --wheel_prediction         predict 0.60 s of straight travel, deduct up to 0.10 per control step
+  --no_wheel_prediction      switch off prediction only, keeping the contact setting
+  --wheel_prediction_penalty P  set a nonnegative prediction penalty magnitude (0 disables it)
 
 Hybrid grasp (off by default, env.hybridGrasp in the D1 YAML).
   --hybrid_grasp wide  6 cm / 60 deg, lock at 30 cm
@@ -78,7 +81,7 @@ Example for the Level02 shape bank with the current-time reward:
     --reach_goal position --esra_privileged_critic --margin_reward --margin_potential current_time \
     --hybrid_grasp wide --esra_checkpoint_tokens
 
-Level01/02 grip task (optional):
+Level01/02/03 grip task (optional):
   --stable_grip  Both fingers exert opposing forces above 0.5 N and the bottom of
                  the object stays at least 2 cm above the table or belt for 1.5 s.
 
