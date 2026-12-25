@@ -19,6 +19,7 @@ from envs.b1z1_pickmulti import B1Z1PickMulti
 from envs.d1_piper_pickmulti import D1PiperPickMulti
 from utils.pick_success import RollingEpisodeSuccess
 from utils.stable_grip import StableGrip
+from utils.pose_metrics import GraspPoseMetrics
 from utils.config import STABLE_GRIP_DEFAULTS, STABLE_GRIP_SCALES
 
 
@@ -120,6 +121,7 @@ class PickTaskTests(unittest.TestCase):
             task = make_task(eval_mode, STABLE_GRIP_SCALES, 4, task_type=D1PiperPickMulti)
             task.stable_grip_enabled = True
             task._grip = StableGrip(4, "cpu", STABLE_GRIP_DEFAULTS, .02)
+            task.pose_metrics = GraspPoseMetrics(torch.eye(4).repeat(4, 30, 1, 1), task.obj_list, 1000)
             task.grip_hold_seconds = task._grip.hold_seconds
             task.grip_best_seconds = task._grip.best_seconds
             task._grip_fingers = torch.tensor([2, 0])
@@ -132,6 +134,8 @@ class PickTaskTests(unittest.TestCase):
             task._contact_forces[2] *= -1.
             task._cube_root_states[:2, 2] = .575  # Clear by 3 cm, legacy lift false.
             task._cube_root_states[3, 2] = .555   # Pinched, but only 1 cm clear.
+            task.ee_pos[:] = task._cube_root_states[:, :3]
+            task.ee_pos[:, 0] += .04
             task.actions[:, 6] = 1.
             task.progress_buf.fill_(89)
             task.dt = .02
@@ -149,8 +153,15 @@ class PickTaskTests(unittest.TestCase):
             self.assertTrue(torch.allclose(total, torch.tensor([57., 2.+5.*1.34/1.5, 0., 6.])))
             self.assertFalse(step_task(task).any())
             self.assertEqual(task.success_counter.tolist(), [1, 0, 0, 0])
+            metrics = task.pose_metrics.metrics()
+            self.assertEqual(task.pose_metrics.size, 4)
+            self.assertEqual(metrics["Grasp pose / total / pinched episodes"], 3)
+            self.assertEqual(metrics["Grasp pose / total / success after pinch"], 1/3)
+            self.assertAlmostEqual(metrics["Grasp pose / total / jaw error 5cm (deg)"], 90., places=4)
             task.curr_height = task.highest_object = torch.zeros(4)
             task._reset_pick_state(torch.tensor([0]))
+            self.assertTrue(task.pose_metrics.angles[0].isnan().all())
+            self.assertTrue(task.pose_metrics.ever_pinched[1])
             self.assertEqual(task.grip_best_seconds[0], 0.)
             self.assertGreater(task.grip_best_seconds[1], 1.3)
             self.assertEqual(task._grip.best_lift[0], 0.)

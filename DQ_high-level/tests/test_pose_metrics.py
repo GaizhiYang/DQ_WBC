@@ -1,0 +1,94 @@
+"""First-entry geometry, terminal episode counts and TensorBoard snapshots."""
+import math
+import unittest
+
+import torch
+
+from test_esra import TinyEnv, make_agent
+from test_success_logging import MemoryWriter
+from utils.esra_ppo import ESRAPPO
+from utils.pose_metrics import GraspPoseMetrics
+
+
+def tracker(n=4, size=5):
+    return GraspPoseMetrics(torch.eye(4).repeat(n, 2, 1, 1), ['sugar_box', 'can'], size)
+
+
+def observe(t, distance, degrees, grip):
+    obj = torch.zeros(len(distance), 13)
+    obj[:, 6] = 1.
+    pos = torch.zeros_like(obj[:, :3])
+    pos[:, 2] = -torch.tensor(distance)
+    quat = torch.zeros_like(obj[:, 3:7])
+    half = torch.tensor(degrees) * (math.pi / 360.)
+    quat[:, 2], quat[:, 3] = half.sin(), half.cos()
+    t.observe(obj, pos, quat, torch.tensor(grip).bool())
+
+
+class GraspPoseTests(unittest.TestCase):
+    def test_first_entries_simultaneous_pinch_slip_and_partial_reset(self):
+        t = tracker()
+        observe(t, [.10, .05, .16, .11], [60, 30, 0, 90], [0, 1, 1, 0])
+        observe(t, [.07, .03, .04, .08], [45, 45, 0, 150], [0, 0, 0, 0])
+        observe(t, [.04, .12, .02, .03], [0, 90, 30, 90], [1, 1, 1, 0])
+        nan = float('nan')
+        expected = torch.tensor([[60., 0.], [30., 30.], [nan, nan], [30., 90.]])
+        torch.testing.assert_close(t.angles, expected, equal_nan=True, atol=.001, rtol=0.)
+        self.assertEqual(t.ever_pinched.tolist(), [True, True, True, False])
+        t.reset(torch.tensor([0]))
+        self.assertTrue(t.angles[0].isnan().all())
+        self.assertFalse(t.ever_pinched[0])
+        torch.testing.assert_close(t.angles[1:], expected[1:], equal_nan=True, atol=.001, rtol=0.)
+
+    def test_select_by_segment_and_approach_independently_of_closing_axis(self):
+        t = tracker(2)
+        # Perfectly aligned jaws on another line must not mask the 90-degree error.
+        t.candidates[0, 0, :2, :2] = torch.tensor([[0., -1.], [1., 0.]])
+        t.candidates[0, 1, 0, 3] = .03
+        # Both approaches face away. Choose the closest center as fallback.
+        t.candidates[1, :, :3, :3] = torch.diag(torch.tensor([1., -1., -1.]))
+        t.candidates[1, 0, 0, 3] = .02
+        t.candidates[1, 0, :2, :2] = torch.tensor([[0., 1.], [1., 0.]])
+        observe(t, [.04, .04], [0, 180], [0, 0])
+        torch.testing.assert_close(t.angles, torch.tensor([[90., 90.], [0., 0.]]))
+
+    def test_completed_window_and_per_object_denominators(self):
+        t = tracker(size=3)
+        self.assertNotIn('Grasp pose / total / success after pinch', t.metrics())
+        observe(t, [.08, .04, .20, .04], [0, 90, 0, 30], [1, 1, 0, 1])
+        wins = torch.tensor([True, True, False, False])
+        t.finish(torch.tensor([0, 1]), wins)
+        t.finish(torch.tensor([2, 3]), wins)
+        data = t.metrics()
+        self.assertEqual(data['Grasp pose / total / pinched episodes'], 2)
+        self.assertEqual(data['Grasp pose / total / successes after pinch'], 1)
+        self.assertEqual(data['Grasp pose / can / success after pinch'], .5)
+        self.assertEqual(data['Grasp pose / total / entries 5cm'], 2)
+        self.assertAlmostEqual(data['Grasp pose / total / jaw error 5cm (deg)'], 60., places=4)
+        self.assertNotIn('Grasp pose / sugar_box / jaw error 10cm (deg)', data)
+        self.assertNotIn('Grasp pose / sugar_box / success after pinch', data)
+        # A simultaneous batch larger than the window retains the last IDs.
+        t.finish(torch.tensor([3, 2, 1, 0]), wins)
+        data = t.metrics()
+        self.assertEqual(data['Grasp pose / total / success after pinch'], 1.)
+        self.assertEqual(data['Grasp pose / total / entries 5cm'], 1)
+        self.assertEqual(data['Grasp pose / total / jaw error 10cm (deg)'], 45.)
+
+    def test_ppo_logs_only_defined_snapshots_even_when_prior_is_off(self):
+        env = TinyEnv({})
+        t = env.pose_metrics = tracker(2, 2)
+        agent = make_agent(ESRAPPO, env=env)
+        agent.writer = MemoryWriter()
+        observe(t, [.05, .04], [90, 90], [1, 1])
+        t.finish(torch.arange(2), torch.tensor([True, False]))
+        agent.write_tracking_data(240, 250)
+        t.reset(torch.arange(2))
+        t.finish(torch.arange(2), torch.tensor([False, False]))
+        agent.write_tracking_data(250, 250)
+        self.assertEqual(agent.writer.values('Grasp pose / total / success after pinch'), [(.5, 240)])
+        self.assertEqual(agent.writer.values('Grasp pose / can / jaw error 5cm (deg)'), [(90., 240)])
+        self.assertEqual(agent.writer.values('Grasp pose / total / entries 5cm'), [(2., 240), (0., 250)])
+
+
+if __name__ == '__main__':
+    unittest.main()

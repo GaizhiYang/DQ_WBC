@@ -33,6 +33,8 @@ declare -A prior_modes=(
     [esra_base]=off [esra_pose]=full [esra_pose_pos]=position
     [esra_pose_uncond]=unconditional [esra_geo]=geometry
     [esra_pose_sigmoid]=full [esra_pose_pos_sigmoid]=position [esra_pose_uncond_sigmoid]=unconditional
+    [esra_axis]=axis [esra_axis_no_lateral]=axis_no_lateral [esra_axis_no_approach]=axis_no_approach
+    [esra_axis_no_closing]=axis_no_closing [esra_axis_endpoint]=axis_endpoint
 )
 prior=${prior_modes[$group]:-}
 if [[ -n $prior ]]; then
@@ -82,6 +84,7 @@ case "$method" in
         echo "$level groups: wide esra nearest current no_lock no_pose no_pos no_rot no_feedback rot_feedback j5_feedback no_margin no_limit dual" >&2
         echo "ESRA pose comparisons: esra_base esra_pose esra_pose_pos esra_pose_uncond esra_geo" >&2
         echo "Sigmoid rewards: esra_pose_sigmoid esra_pose_pos_sigmoid esra_pose_uncond_sigmoid" >&2
+        echo "Approach scoring: esra_axis esra_axis_no_lateral esra_axis_no_approach esra_axis_no_closing esra_axis_endpoint" >&2
         if [[ $level == Level02 ]]; then echo "Level02 also supports no_prediction esra_no_prediction no_contact" >&2; fi
         exit 2 ;;
 esac

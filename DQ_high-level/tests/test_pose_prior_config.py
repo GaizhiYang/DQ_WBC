@@ -19,7 +19,10 @@ COMMON = ["--motion_level", "Level02", "--esra", "--stable_grip"]
 GROUPS = {"esra_base": "off", "esra_pose": "full", "esra_pose_pos": "position",
           "esra_pose_uncond": "unconditional", "esra_geo": "geometry",
           "esra_pose_sigmoid": "full", "esra_pose_pos_sigmoid": "position",
-          "esra_pose_uncond_sigmoid": "unconditional"}
+          "esra_pose_uncond_sigmoid": "unconditional",
+          "esra_axis": "axis", "esra_axis_no_lateral": "axis_no_lateral",
+          "esra_axis_no_approach": "axis_no_approach", "esra_axis_no_closing": "axis_no_closing",
+          "esra_axis_endpoint": "axis_endpoint"}
 
 
 def resolve(argv, cfg=None, *, is_eval=False):
@@ -49,17 +52,37 @@ class PosePriorConfigTests(unittest.TestCase):
                 "--pose_prior_gradient_penalty", "0"]
         self.assertEqual(resolve(COMMON + opts, cfg),
                          dict(mode="full", mapping="amp", weight=.3, startDistance=.25, fullDistance=.07, episodeCap=3.,
-                              batchSize=512, updates=2, learningRate=.0003, gradientPenalty=0.))
+                              batchSize=512, updates=2, learningRate=.0003, gradientPenalty=0., axisSigma=.05))
         self.assertEqual(resolve(COMMON + ["--pose_prior", "off"], cfg)["mode"], "off")
 
     def test_invalid_prior_parameters_and_task(self):
         for invalid in (None, {"extra": True}, {"mode": "invalid"}, {"mapping": "invalid"}, {"weight": -1.},
                         {"startDistance": .1}, {"fullDistance": -.01}, {"batchSize": True}, {"updates": 0},
+                        {"axisSigma": 0}, {"axisSigma": -0.2}, {"axisSigma": float("nan")},
                         {"learningRate": float("nan")}, {"episodeCap": 0}, {"gradientPenalty": float("inf")}):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "posePrior"):
                 config.pose_prior_config({"posePrior": invalid})
         with self.assertRaisesRegex(ValueError, "--stable_grip"):
             resolve(["--esra", "--pose_prior", "full"])
+
+    def test_axis_yaml_cli_and_resume(self):
+        cfg = config.load_cfg(SPEC)
+        cfg["env"]["posePrior"] = {"mode": "axis", "axisSigma": .04}
+        self.assertEqual(resolve(COMMON, cfg), dict(config.POSE_PRIOR_DEFAULTS, mode="axis", axisSigma=.04))
+        args = launch("esra_axis", "--pose_prior_axis_sigma", ".06", "--pose_prior_start_distance", ".25")
+        config.configure_teacher_experiment(cfg, args)
+        expected = dict(config.POSE_PRIOR_DEFAULTS, mode="axis", axisSigma=.06, startDistance=.25)
+        self.assertEqual(cfg["env"]["posePrior"], expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "teacher_run.json").write_text(json.dumps({"config_file": "saved.yaml"}))
+            (run / "saved.yaml").write_text(yaml.safe_dump(cfg))
+            checkpoint = ["--checkpoint", str(run / "checkpoints/agent_24.pt")]
+            self.assertEqual(resolve(COMMON + checkpoint + ["--resume"]), expected)
+            for flags in (["--pose_prior_axis_sigma", ".05"], ["--pose_prior", "axis_no_closing"]):
+                with self.assertRaisesRegex(ValueError, "conflicts"):
+                    resolve(COMMON + checkpoint + ["--resume"] + flags)
+            self.assertEqual(resolve(checkpoint, cfg, is_eval=True)["mode"], "off")
 
     def test_mapping_from_yaml_and_cli_on_original_presets(self):
         self.assertEqual(config.pose_prior_config({"posePrior": {"mode": "full"}})["mapping"], "amp")
@@ -89,8 +112,10 @@ class PosePriorConfigTests(unittest.TestCase):
                     resolve(resume + cli)
             # Legacy AMP runs saved only the mode and hyperparameters.
             del cfg["env"]["posePrior"]["mapping"]
+            del cfg["env"]["posePrior"]["axisSigma"]
             (run / "saved.yaml").write_text(yaml.safe_dump(cfg))
             self.assertEqual(resolve(resume)["mapping"], "amp")
+            self.assertEqual(resolve(resume)["axisSigma"], .05)
             with self.assertRaisesRegex(ValueError, "pose_prior_mapping.*conflicts"):
                 resolve(resume + ["--pose_prior_mapping", "sigmoid"])
             self.assertEqual(resolve(checkpoint, cfg, is_eval=True)["mode"], "off")
@@ -137,7 +162,7 @@ class PosePriorConfigTests(unittest.TestCase):
                                       capture_output=True, text=True, cwd="/tmp")
 
             expected = f"{ROOT}/../third_party/skrl:/unrelated/checkout"
-            for group in ("esra_pose", "esra_pose_sigmoid", "esra_pose_pos_sigmoid", "esra_pose_uncond_sigmoid"):
+            for group in GROUPS:
                 out = run("eval", group)
                 self.assertEqual(out.returncode, 0, out.stderr)
                 self.assertIn(expected, out.stdout.splitlines())

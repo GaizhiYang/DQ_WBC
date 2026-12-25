@@ -61,6 +61,12 @@ Training-only pose prior (direct ESRA with --stable_grip and --hybrid_grasp off)
   --pose_prior position      omit rotation from the discriminator
   --pose_prior unconditional omit object features from the discriminator
   --pose_prior geometry      fixed geometric comparison without a discriminator
+  --pose_prior axis          score distance to the approach segment and both TCP axes
+  --pose_prior axis_no_lateral   omit segment distance, retaining the distance gate
+  --pose_prior axis_no_approach  omit the approach-axis alignment term
+  --pose_prior axis_no_closing   omit the closing-axis alignment term
+  --pose_prior axis_endpoint     use distance to the grasp center instead of the segment
+  --pose_prior_axis_sigma M  distance scale for axis modes in metres (default 0.05)
   --pose_prior off           original ESRA (default)
   --pose_prior_mapping amp      original AMP reward mapping (YAML default)
   --pose_prior_mapping sigmoid  sigmoid(10 * D - ln(4)) for the same discriminator
@@ -69,6 +75,8 @@ use level02.sh v4 esra_pose_sigmoid, esra_pose_pos_sigmoid or esra_pose_uncond_s
 Resume with the same mapping. A saved config without the mapping key uses amp.
 The reward ramps from 0 to full weight as the TCP approaches a candidate from
 0.20 m to 0.10 m. Weight defaults to 0.5 and the total is capped at 5 per episode.
+Axis modes use --pose_prior_start_distance for segment length as well (default 0.20 m).
+Run with OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_axis.
 
 Level02 wheel contact (off by default).
   --wheel_table_penalty 0.05  deduct 0.05 once per control step with wheel-to-side-table contact

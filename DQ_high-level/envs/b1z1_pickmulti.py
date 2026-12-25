@@ -861,6 +861,8 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         outcomes = torch.stack((env_ids % len(self.obj_list),
                                 self.pick_success_recorded[env_ids].long()), dim=1)
         self.success_window.extend(outcomes.cpu().tolist())
+        if getattr(self, 'pose_metrics', None) is not None:
+            self.pose_metrics.finish(env_ids, self.pick_success_recorded)
         # Replace the snapshot so object-specific rates disappear when their
         # last sample leaves the global window. Logging is independent of W&B.
         metrics = self.success_window.metrics(self.obj_list)

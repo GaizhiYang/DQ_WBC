@@ -109,6 +109,50 @@ OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_no_prediction  # ES
 
 `--wheel_prediction` 开启，`--no_wheel_prediction` 关闭，仅影响预测项。原有入口默认关闭，底层启动脚本也接受 `--wheel_prediction_penalty 0.10` 自定义扣分上限。YAML 中 `reward.scales.wheel_prediction` 用负数，0 表示关闭。日志看 `wheel_prediction`、`wheel_table` 两项奖励和 `Wheel table` 下的触发步占比。
 
+### Level02 ESRA 候选接近方向评分
+
+以下命令统一使用 V4、45 种物体、seed 44、1.5 秒夹稳判据和原版 ESRA 直接动作。训练 30,000 步，关闭独立调速。建议先跑完整方法、原版 ESRA、去掉闭合方向和改回端点距离这四组。
+
+**主实验**
+
+```bash
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_axis
+```
+
+**消融实验**，每次只改一项。
+
+```bash
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_axis_no_closing   # 去掉夹爪闭合方向
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_axis_endpoint     # 线段距离换成候选中心距离
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_axis_no_approach  # 去掉接近方向的夹角项
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_axis_no_lateral   # 去掉线段距离项，保留门控
+```
+
+**对比实验**。已有 AMP 和 Sigmoid 训练日志可直接用于成功率对比。需要重新记录训练过程的姿态指标时，用下面的新目录名，避免与已有实验冲突。
+
+```bash
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_base    # 原版 ESRA
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_geo     # 旧版固定几何评分
+OBJECTS=shapes SEED=44 RUN_NAME=esra_pose_metrics_v4_level02_shapes45_s44 bash DQ_high-level/level02.sh v4 esra_pose --pose_prior_mapping amp
+OBJECTS=shapes SEED=44 RUN_NAME=esra_pose_sigmoid_metrics_v4_level02_shapes45_s44 bash DQ_high-level/level02.sh v4 esra_pose_sigmoid
+```
+
+**配置**。在 [env.posePrior](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml#L232) 中，`mode: "off"` 保留原始 ESRA，`full` 启用判别器，`axis` 启用新评分。上面各组会显式指定模式。新评分沿候选接近轴向后延伸 20 cm，用线段距离（`axisSigma` 默认 5 cm）、接近方向和闭合方向计算同一个候选的得分，再取 30 个候选中的最高分。闭合轴允许双指互换。距最近候选中心 20 cm 内逐渐给分，10 cm 内满权重 0.5，每回合最多 5 分。首次双指夹住当步停止，直至重置。
+
+**日志**。TensorBoard 查看 `Grasp pose / total` 或 `Grasp pose / sugar_box` 等物体组，和成功率使用同一批最近完成回合。只统计每回合首次进入对应范围的实测 TCP，含首次夹住当帧，未进入的回合不计角度。各组统一按线段距离与接近方向选参考，接近轴全背向时取最近中心。没有有效样本时仅写计数。
+
+| 指标 | 含义 |
+|---|---|
+| `jaw error 10cm (deg)` | 首次进入 10 cm 的闭合轴误差，0°～90° |
+| `jaw error 5cm (deg)` | 首次进入 5 cm 的闭合轴误差，同时看两个距离的 `entries` 样本数 |
+| `success after pinch` | 曾测到双指夹持的已结束回合中，最终成功夹稳的比例。重抓成功计一次 |
+
+**评估**。评估不启用训练奖励。下列命令读取 30,000 步模型，每种物体 100 回合，三个指标写入 `summary.json`，逐回合数据写入 `episodes.csv`。旧 AMP 模型也可以用新版评估脚本获取评估指标。自定义过 `RUN_NAME` 的组评估时需指定相同名称。
+
+```bash
+OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 eval esra_axis --seed 44
+```
+
 ### Level02 Wide 消融
 
 各组在完整 Wide 基础上单独修改一项。优先比较候选选择、位姿修正、执行反馈和两种轮碰惩罚。

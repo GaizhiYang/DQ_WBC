@@ -230,11 +230,13 @@ env:
   # Training-only pose reward for direct-action ESRA with stableGrip.
   # Gate by the measured TCP distance to the nearest candidate center.
   posePrior:
-    mode: "off"            # off, full, position, unconditional, geometry
+    mode: "off"            # off, full, position, unconditional, geometry, axis
+    # Axis ablations: axis_no_lateral, axis_no_approach, axis_no_closing, axis_endpoint
     mapping: amp           # discriminator only: amp (original) or sigmoid
     weight: 0.5
-    startDistance: 0.20    # m, reward begins inside this distance
+    startDistance: 0.20    # m, reward begins inside this distance, also the approach segment length
     fullDistance: 0.10     # m, full weight at this distance or closer
+    axisSigma: 0.05        # m, distance scale for the axis reward and its ablations
     episodeCap: 5.0        # maximum total weighted pose reward
     batchSize: 1024
     updates: 4

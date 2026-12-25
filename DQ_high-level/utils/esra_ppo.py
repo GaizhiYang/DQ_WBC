@@ -138,6 +138,15 @@ class ESRAPPO(PPO):
         if self.esra_supervision and policy.esra_label_channels is None:
             raise ValueError("ESRA supervision needs the privileged block (env.margin.reachModel)")
 
+    def write_tracking_data(self, timestep, timesteps):
+        # Each snapshot covers the latest completed episodes, not an average of
+        # per-step averages. This also runs on a partial final logging interval.
+        tracker = getattr(self.esra_env, "pose_metrics", None)
+        if tracker is not None:
+            for tag, value in tracker.metrics().items():
+                self.track_data_latest(tag, value)
+        super().write_tracking_data(timestep, timesteps)
+
     # ----------------------------------------------------------------- schedule
     def _esra_gate(self, timestep):
         """Open the gate once (latched, checkpointed) when T is usable."""

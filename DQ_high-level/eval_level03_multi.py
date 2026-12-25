@@ -48,6 +48,9 @@ Per episode (episodes.csv):
             forces and clearance above the support surface. Success follows the saved
             criterion. ever_lifted and first_lift_s still use the legacy lift
             proxy, so a successful low grasp can have ever_lifted=false.
+  jaw_error_10cm_deg, jaw_error_5cm_deg, ever_pinched (stableGrip, TCP bank)
+            unsigned jaw angle on first entry before or at the first pinch,
+            blank if never reached. Pinch uses opposing measured finger forces.
   max_tilt_deg_before_lift
             largest tilt of the object relative to its reset orientation,
             before the first lift. Yaw about the vertical (table turns) does
@@ -145,6 +148,7 @@ RECORD_FIELDS = (
     "vis_fraction", "vis_front_fraction", "vis_wrist_fraction", "visible_at_start",
     "visible_at_closure", "first_lost_s", "max_gap_s", "max_gap_before_closure_s",
     "max_gap_after_closure_s", "max_unmeasured_s", "lost_track")
+JAW_ANGLES = ("jaw_error_10cm_deg", "jaw_error_5cm_deg")
 # The assumed D435 mounts of env.perception (utils/camera_model.py): one on the
 # chassis front face, one beside the Piper gripper. A run trained with
 # --perception is evaluated with its own saved cameras instead (see evaluate()).
@@ -329,6 +333,16 @@ def summarize_episodes(records, lost_thresholds=DEFAULT_LOST_THRESHOLDS):
         best = column(records, "grip_best_s")
         summary["grip_with_clearance_rate"] = sum(seconds > 0 for seconds in best) / episodes
         summary["grip_best_median_s"] = _median(best)
+    if records and "ever_pinched" in records[0]:
+        for key in JAW_ANGLES:
+            angles = _present(column(records, key))
+            summary[key + "_count"] = len(angles)
+            summary[key + "_mean"] = _mean(angles)
+        pinched = [r for r in records if r["ever_pinched"]]
+        summary["pinched_episodes"] = len(pinched)
+        summary["successes_after_pinch"] = sum(bool(r["success"]) for r in pinched)
+        summary["success_after_pinch"] = (summary["successes_after_pinch"] / len(pinched)
+                                          if pinched else None)
     summary.update(visibility_summary(records, lost_thresholds))
     return summary
 
@@ -419,6 +433,8 @@ def write_outputs(output_dir, summary_payload, records):
             fields += tuple(key for key in ("table_vy_mps", "belt_vy_mps") if key in records[0])
         if records and "grip_best_s" in records[0]:
             fields += ("grip_hold_s", "grip_best_s")
+        if records and "ever_pinched" in records[0]:
+            fields += (*JAW_ANGLES, "ever_pinched")
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         for record in records:
@@ -743,6 +759,10 @@ def evaluate(trainer, object_names, plan, args):
                     if stable_grip:
                         columns["grip_hold_s"] = raw.grip_hold_seconds[index]
                         columns["grip_best_s"] = raw.grip_best_seconds[index]
+                    pose_metrics = getattr(raw, "pose_metrics", None)
+                    if pose_metrics is not None:
+                        columns.update(zip(JAW_ANGLES, pose_metrics.angles[index].unbind(1)))
+                        columns["ever_pinched"] = pose_metrics.ever_pinched[index]
                     if hasattr(raw, "physics_failed"):
                         columns["physics_failed"] = raw.physics_failed[index]
                     if front_camera is not None:
@@ -766,7 +786,7 @@ def evaluate(trainer, object_names, plan, args):
                         record.update(wave=wave, env_id=env_id, slot=env_id // num_objects,
                                       object=object_names[env_id % num_objects], steps=int(record["steps"]))
                         for key in ("first_lift_s", "closure_s", "closure_rel_speed_mps", "closure_rel_speed_xy_mps",
-                                    "closure_object_speed_mps", "closure_distance_m", "first_lost_s"):
+                                    "closure_object_speed_mps", "closure_distance_m", "first_lost_s", *JAW_ANGLES):
                             if record.get(key) is not None and math.isnan(record[key]):
                                 record[key] = None
                         for key in RECORD_FIELDS:

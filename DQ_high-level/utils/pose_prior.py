@@ -1,6 +1,7 @@
-"""Training-only, single-frame grasp prior. Inputs are measured poses in the object frame.
+"""Training-only, single-frame grasp priors for measured TCP poses in the object frame.
 
-A reference and a policy sample always come from the same object. Source labels
+The geometric priors score the candidate bank directly. For learned priors,
+a reference and a policy sample always come from the same object. Source labels
 (+1, -1) carry no success or feasibility information. Only the discriminator
 sees these labels. The actor receives its original observations and PPO loss.
 """
@@ -11,6 +12,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from utils.config import POSE_AXIS_MODES
 from utils.d1_piper_ik import quat_to_matrix
 
 
@@ -43,6 +45,37 @@ def geometry_reward(offset_sq, rot, candidates):
     return torch.exp(-.5 * scaled_sq.amin(dim=1))
 
 
+def axis_match(pos, rot, candidates, length=.20, sigma=.05, mode='axis'):
+    """Return [batch, candidate] support and unsigned closing-axis cosine.
+
+    TCP +Z points into the grasp. The segment extends backwards from its center.
+    Support depends only on the approach path and direction, so it can also
+    select a reference for measuring jaw error without using the error itself.
+    """
+    z = candidates[..., :3, 2]
+    approach = (rot[:, None, :, 2] * z).sum(-1).clamp(0., 1.)
+    closing = (rot[:, None, :, 1] * candidates[..., :3, 1]).sum(-1).abs().clamp_max(1.)
+    if mode == 'axis_no_lateral':
+        return approach.square(), closing
+
+    offset = candidates[..., :3, 3] - pos[:, None]
+    if mode != 'axis_endpoint':
+        depth = (offset * z).sum(-1).clamp(0., length)
+        offset = offset - depth[..., None] * z
+    support = torch.exp(-.5 * offset.square().sum(-1) / sigma**2)
+    if mode != 'axis_no_approach':
+        support = support * approach.square()
+    return support, closing
+
+
+def axis_reward(pos, rot, candidates, length=.20, sigma=.05, mode='axis'):
+    """Score the best single grasp, allowing a swap of the two fingers."""
+    support, closing = axis_match(pos, rot, candidates, length, sigma, mode)
+    if mode != 'axis_no_closing':
+        support = support * closing.square()
+    return support.amax(dim=1)
+
+
 class PoseDiscriminator(nn.Module):
     def __init__(self, mode):
         super().__init__()
@@ -61,7 +94,7 @@ class PoseDiscriminator(nn.Module):
 
 
 class PosePrior:
-    """One fixed discriminator per PPO rollout. No simulator tensors in checkpoints."""
+    """Fixed geometry or a discriminator held constant for each PPO rollout."""
 
     def __init__(self, settings, features, candidates):
         self.cfg = settings
@@ -73,7 +106,7 @@ class PosePrior:
         self.stopped = torch.zeros(n, device=device, dtype=torch.bool)
         self.discriminator = None
         self.updates = 0
-        if settings['mode'] == 'geometry':
+        if settings['mode'] == 'geometry' or settings['mode'] in POSE_AXIS_MODES:
             return
 
         # The object loader assigns env i to row i % n_objects (also for subsets).
@@ -106,7 +139,10 @@ class PosePrior:
         reward = torch.zeros_like(distance)
         ids = near.nonzero(as_tuple=True)[0]
         if ids.numel():
-            if self.discriminator is None:
+            if self.cfg['mode'] in POSE_AXIS_MODES:
+                score = axis_reward(p[ids], r[ids], self.candidates[ids], outer,
+                                    self.cfg['axisSigma'], self.cfg['mode'])
+            elif self.discriminator is None:
                 score = geometry_reward(offset_sq[ids], r[ids], self.candidates[ids])
             else:
                 pose = pose_vector(p[ids], r[ids])

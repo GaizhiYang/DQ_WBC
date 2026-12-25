@@ -710,6 +710,9 @@ class EvaluationLoopTests(unittest.TestCase):
         task.stable_grip_enabled = True
         task.grip_hold_seconds = torch.zeros(4)
         task.grip_best_seconds = torch.zeros(4)
+        task.pose_metrics = SimpleNamespace(
+            angles=torch.tensor([[30., 0.], [60., 20.], [90., math.nan], [math.nan, math.nan]]),
+            ever_pinched=torch.tensor([True, True, False, False]))
         original_step = task.step
 
         def step(actions):
@@ -739,6 +742,13 @@ class EvaluationLoopTests(unittest.TestCase):
         self.assertEqual(summary["overall"]["ever_lifted_rate"], 0.)
         self.assertEqual(summary["overall"]["grip_with_clearance_rate"], .5)
         self.assertAlmostEqual(summary["per_object"]["a"]["grip_best_median_s"], .32)
+        self.assertEqual(summary["overall"]["pinched_episodes"], 2)
+        self.assertEqual(summary["overall"]["success_after_pinch"], .5)
+        self.assertEqual(summary["overall"]["jaw_error_10cm_deg_mean"], 60.)
+        self.assertEqual(summary["overall"]["jaw_error_5cm_deg_mean"], 10.)
+        self.assertEqual(summary["overall"]["jaw_error_5cm_deg_count"], 2)
+        self.assertEqual(summary["per_object"]["a"]["success_after_pinch"], 1.)
+        self.assertIsNone(by_env[2]["jaw_error_5cm_deg"])
         self.assertIn("short", E.format_table(summary).splitlines()[0])
         with tempfile.TemporaryDirectory() as root:
             E.write_outputs(root, summary, records)
@@ -746,6 +756,9 @@ class EvaluationLoopTests(unittest.TestCase):
                 rows = {int(row["env_id"]): row for row in csv.DictReader(stream)}
         self.assertAlmostEqual(float(rows[0]["grip_hold_s"]), .64)
         self.assertAlmostEqual(float(rows[1]["grip_best_s"]), .16)
+        self.assertEqual(rows[1]["ever_pinched"], "True")
+        self.assertEqual(rows[3]["jaw_error_10cm_deg"], "")
+        self.assertEqual(float(rows[0]["jaw_error_5cm_deg"]), 0.)
 
     def test_level01_columns_preserve_signed_table_velocity_with_stable_grip(self):
         import torch

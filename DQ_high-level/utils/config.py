@@ -538,15 +538,16 @@ def apply_stable_grip_config(cfg, args, saved=None, *, is_eval=False):
         scales[key] = saved_scales.get(key, default)
 
 
-POSE_PRIOR_MODES = ("off", "full", "position", "unconditional", "geometry")
+POSE_AXIS_MODES = ("axis", "axis_no_lateral", "axis_no_approach", "axis_no_closing", "axis_endpoint")
+POSE_PRIOR_MODES = ("off", "full", "position", "unconditional", "geometry") + POSE_AXIS_MODES
 POSE_PRIOR_MAPPINGS = ("amp", "sigmoid")
 POSE_PRIOR_DEFAULTS = {
     "mode": "off", "mapping": "amp", "weight": 0.5, "startDistance": 0.20, "fullDistance": 0.10,
     "episodeCap": 5.0, "batchSize": 1024, "updates": 4, "learningRate": 1.e-4,
-    "gradientPenalty": 10.0,
+    "gradientPenalty": 10.0, "axisSigma": 0.05,
 }
 POSE_PRIOR_ARGS = {
-    "mapping": "pose_prior_mapping",
+    "mapping": "pose_prior_mapping", "axisSigma": "pose_prior_axis_sigma",
     "mode": "pose_prior", "weight": "pose_prior_weight", "startDistance": "pose_prior_start_distance",
     "fullDistance": "pose_prior_full_distance", "episodeCap": "pose_prior_episode_cap",
     "batchSize": "pose_prior_batch_size", "updates": "pose_prior_updates",
@@ -569,9 +570,10 @@ def pose_prior_config(env_cfg, overrides=None):
     for name in ("batchSize", "updates"):
         if type(settings[name]) is not int or settings[name] <= 0:
             raise ValueError(f"env.posePrior.{name} must be a positive integer")
-    for name in ("weight", "startDistance", "fullDistance", "episodeCap", "learningRate", "gradientPenalty"):
+    for name in ("weight", "startDistance", "fullDistance", "episodeCap", "learningRate", "gradientPenalty",
+                 "axisSigma"):
         value = settings[name]
-        positive = name in ("startDistance", "episodeCap", "learningRate")
+        positive = name in ("startDistance", "episodeCap", "learningRate", "axisSigma")
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (positive and value == 0):
             sign = "positive" if positive else "nonnegative"
             raise ValueError(f"env.posePrior.{name} must be {sign} and finite")
@@ -1725,10 +1727,11 @@ def get_parser():
     parser.add_argument("--pose_prior", choices=POSE_PRIOR_MODES, default=None,
                         help="Direct ESRA with stable grip. Train with an object-conditioned pose discriminator "
                              "(full), ignore orientation (position), omit object features (unconditional), "
-                             "or use a fixed geometric reward (geometry). Default follows YAML (off).")
+                             "or compare with a grasp endpoint (geometry) or approach segment (axis). "
+                             "Default follows YAML (off).")
     parser.add_argument("--pose_prior_mapping", choices=POSE_PRIOR_MAPPINGS, default=None,
                         help="Convert discriminator scores to rewards using AMP (default) or "
-                             "sigmoid(10 * score - ln(4)). Ignored for off and geometry.")
+                             "sigmoid(10 * score - ln(4)). Only used for full, position and unconditional.")
     for key, option in POSE_PRIOR_ARGS.items():
         if key not in ("mode", "mapping"):
             parser.add_argument("--" + option, type=type(POSE_PRIOR_DEFAULTS[key]), default=None,

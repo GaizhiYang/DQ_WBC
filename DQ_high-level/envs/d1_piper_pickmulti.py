@@ -71,6 +71,7 @@ class D1PiperPickMulti(B1Z1PickMulti):
         cfg = kwargs['cfg']
         settings = cfg['env']
         self.pose_prior = None
+        self.pose_metrics = None
         prior = settings.get('posePrior', {})
         use_prior = prior.get('mode', 'off') != 'off' and not kwargs.get('eval', False)
         if use_prior:
@@ -110,6 +111,10 @@ class D1PiperPickMulti(B1Z1PickMulti):
         kwargs['observe_gait_commands'] = False
         kwargs['mask_arm'] = False
         super().__init__(*args, **kwargs)
+        if self.stable_grip_enabled and self.grasps_in_tcp_frame:
+            from utils.pose_metrics import GraspPoseMetrics
+            self.pose_metrics = GraspPoseMetrics(self.T_grasp_in_obj, self.obj_list,
+                                                 self.success_window.window_size)
         if use_prior:
             from utils.pose_prior import PosePrior
             if not self.stable_grip_enabled or not self.grasps_in_tcp_frame or self.no_feature:
@@ -239,6 +244,8 @@ class D1PiperPickMulti(B1Z1PickMulti):
             self._grip.reset(env_ids)
         if getattr(self, 'pose_prior', None) is not None:
             self.pose_prior.reset(env_ids)
+        if getattr(self, 'pose_metrics', None) is not None:
+            self.pose_metrics.reset(env_ids)
 
     def _advance_stable_grip(self):
         """Use the end-of-action contact sample, once after all hard failure checks."""
@@ -249,6 +256,9 @@ class D1PiperPickMulti(B1Z1PickMulti):
         height = clearance(self._cube_root_states, self.table_heights, self._grip_hulls)
         success = self._grip.update(force_y, height, self.control_freq_low,
                                     self._terminate_buf.bool(), self.pick_success_recorded)
+        if getattr(self, 'pose_metrics', None) is not None:
+            self.pose_metrics.observe(self._cube_root_states, self.ee_pos, self.ee_orn,
+                                      self._grip.pinched)
         diagnostics = self.extras.setdefault('diagnostics', {})
         diagnostics['Grip / bilateral fraction'] = self._grip.pinched.float().mean()
         diagnostics['Grip / held clear fraction'] = self._grip.valid.float().mean()
