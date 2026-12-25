@@ -657,11 +657,11 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     # Save the resolved settings in teacher_run.json as well as the experiment YAML.
     for key, flag in POSE_PRIOR_ARGS.items():
         setattr(args, flag, prior[key])
-    if args.pose_prior != "off":
+    if args.pose_prior != "off" or args.joint_approach:
         if not esra_settings["enabled"] or args.hybrid_grasp or margin_settings["hits"] == "replay":
-            raise ValueError("--pose_prior requires direct-action ESRA without Hybrid or HITS replay")
+            raise ValueError("Pose rewards require direct-action ESRA without Hybrid or HITS replay")
         if not asset.get("shapeBank") or args.no_feature:
-            raise ValueError("--pose_prior requires a Piper TCP shape bank and object features")
+            raise ValueError("Pose rewards require a Piper TCP shape bank and object features")
         cprint(f"ESRA pose prior: {prior}", "yellow")
     if args.stable_grip:
         cprint(f"{cfg['env']['D1_bench_task_level']} stable grip: {grip_settings}", "yellow")
@@ -680,7 +680,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
             if args.hybrid_grasp or asset.get("shapeBank") or args.stable_grip or previous.get("stable_grip"):
                 saved_cfg = load_cfg(metadata_path.parent / Path(metadata["config_file"]).name)
                 saved_prior = pose_prior_config(saved_cfg["env"])
-                if (prior["mode"] != "off" or saved_prior["mode"] != "off") and prior != saved_prior:
+                if (prior["jointApproach"] != saved_prior["jointApproach"] or
+                        (prior["mode"] != "off" or saved_prior["mode"] != "off") and prior != saved_prior):
                     raise ValueError("RUN_NAME already uses a different pose prior. Use a new run name.")
                 saved_grip = stable_grip_config(saved_cfg["env"])
                 if (args.stable_grip or saved_grip["enabled"]) and (
@@ -689,6 +690,11 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
                             for k in ("grip", "lifting", "pick_up"))):
                     raise ValueError("RUN_NAME already uses a different grip task. Use a new run name.")
                 saved_asset = saved_cfg["env"]["asset"]
+                # V4 subsets share a bank hash, but environment IDs map to the
+                # selected objects in order. Do not mix their training logs.
+                if asset.get("shapeBank") and list(saved_asset["asset_multi"]) != list(multi_obj):
+                    raise ValueError("RUN_NAME already uses different objects or a different object order. "
+                                     "Choose the original OBJECTS group or a new RUN_NAME.")
                 if (saved_asset.get("shapeBank") != asset.get("shapeBank")
                         or saved_asset.get("shapeBankSha256") != asset.get("shapeBankSha256")):
                     raise ValueError("RUN_NAME already uses a different shape bank. Use a new run name.")
@@ -905,8 +911,12 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         if esra_settings["enabled"] or esra_layout is not None:
             for source in ('modules/esra.py', 'utils/esra_ppo.py', 'utils/margin_task.py'):
                 wandb.save(source, policy='now')
-        if args.pose_prior != "off":
+        if args.pose_prior != "off" or args.joint_approach:
             wandb.save("utils/pose_prior.py", policy="now")
+            wandb.save("utils/pose_metrics.py", policy="now")
+            if args.pose_prior_reward_mode == "stepwise":
+                wandb.save("utils/pose_samples.py", policy="now")
+                wandb.save("utils/pose_backoff.py", policy="now")
         if args.hybrid_grasp:
             for source in ('modules/hybrid_grasp.py', 'utils/hybrid_ppo.py'):
                 wandb.save(source, policy='now')

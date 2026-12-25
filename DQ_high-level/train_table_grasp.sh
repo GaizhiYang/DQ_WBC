@@ -10,10 +10,13 @@ action=train
 if [[ ${1:-} == eval ]]; then action=eval; shift; fi
 group=wide
 if (( $# )) && [[ $1 != -* ]]; then group=$1; shift; fi
-case "${OBJECTS:-shapes}" in
+default_objects=shapes
+if [[ $level == Level02 ]]; then default_objects=shapes28; fi
+case "${OBJECTS:-$default_objects}" in
     shapes|shapes45) export OBJECTS=shapes; count=45 ;;
+    shapes28) export OBJECTS=shapes28; count=28 ;;
     shapes26) export OBJECTS=shapes26; count=26 ;;
-    *) echo 'Expected OBJECTS=shapes or shapes26.' >&2; exit 2 ;;
+    *) echo 'Expected OBJECTS=shapes28, shapes26, shapes or shapes45.' >&2; exit 2 ;;
 esac
 export SEED=${SEED:-44} TIMESTEPS=120000
 export EXPERIMENT_DIR=${EXPERIMENT_DIR:-DQ_teacher/d1-piper-pick-shapes$count-ekf}
@@ -35,6 +38,7 @@ declare -A prior_modes=(
     [esra_pose_sigmoid]=full [esra_pose_pos_sigmoid]=position [esra_pose_uncond_sigmoid]=unconditional
     [esra_pose_delta]=full [esra_pose_delta_amp]=full [esra_pose_delta_w05]=full
     [esra_pose_delta_uncond]=unconditional
+    [esra_step]=full [esra_joint]=off [esra_step_no_joint]=full [esra_step_no_backoff]=full
     [esra_axis]=axis [esra_axis_no_lateral]=axis_no_lateral [esra_axis_no_approach]=axis_no_approach
     [esra_axis_no_closing]=axis_no_closing [esra_axis_endpoint]=axis_endpoint
 )
@@ -72,6 +76,15 @@ case "$method" in
         if [[ -n $prior ]]; then
             prefix=${group}_aligned_limit
             variant+=(--pose_prior "$prior")
+            if [[ $group == esra_joint ]]; then
+                variant+=(--joint_approach)
+            elif [[ $group == esra_step* ]]; then
+                variant+=(--pose_prior_reward_mode stepwise)
+                if [[ $group == esra_step_no_joint ]]; then variant+=(--no_joint_approach)
+                else variant+=(--joint_approach); fi
+                if [[ $group == esra_step_no_backoff ]]; then variant+=(--no_pose_backoff)
+                else variant+=(--pose_backoff); fi
+            fi
             if [[ $group == esra_pose_delta* ]]; then
                 mapping=sigmoid
                 weight=4.0
@@ -95,6 +108,7 @@ case "$method" in
         echo "ESRA pose comparisons: esra_base esra_pose esra_pose_pos esra_pose_uncond esra_geo" >&2
         echo "Sigmoid rewards: esra_pose_sigmoid esra_pose_pos_sigmoid esra_pose_uncond_sigmoid" >&2
         echo "Rotation deltas: esra_pose_delta esra_pose_delta_amp esra_pose_delta_uncond esra_pose_delta_w05" >&2
+        echo "Stepwise ESRA: esra_step esra_joint esra_step_no_joint esra_step_no_backoff" >&2
         echo "Approach scoring: esra_axis esra_axis_no_lateral esra_axis_no_approach esra_axis_no_closing esra_axis_endpoint" >&2
         if [[ $level == Level02 ]]; then echo "Level02 also supports no_prediction esra_no_prediction no_contact" >&2; fi
         exit 2 ;;

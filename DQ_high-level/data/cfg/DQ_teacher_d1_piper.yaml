@@ -232,13 +232,16 @@ env:
   posePrior:
     mode: "off"            # off, full, position, unconditional, geometry, axis
     # Axis ablations: axis_no_lateral, axis_no_approach, axis_no_closing, axis_endpoint
-    rewardMode: absolute   # rotation_delta requires full or unconditional
-    # Leave mapping and weight unset for the defaults of the chosen rewardMode.
+    jointApproach: false   # replace center approach and pointing with joint TCP pose progress
+    rewardMode: absolute   # absolute, rotation_delta, stepwise (requires full)
+    useBackoff: true       # stepwise only, 40% V4 references up to 20 cm, online successes elsewhere
+    # Leave mapping, weight and startDistance unset to use the defaults of the chosen rewardMode.
     # absolute uses mapping: amp and weight: 0.5
     # rotation_delta uses mapping: sigmoid and weight: 4.0
-    stepRewardClip: 0.3    # symmetric clamp after weighting, rotation_delta only
-    startDistance: 0.20    # m, reward begins inside this distance, also the approach segment length
-    fullDistance: 0.10     # m, full weight at this distance or closer
+    # absolute and rotation_delta start at 0.20 m. Axis modes also use this as segment length.
+    # stepwise uses sigmoid, weight 0.5 and full weight at every step up to and including 0.40 m.
+    stepRewardClip: 0.3    # symmetric clamp after weighting for rotation_delta and stepwise
+    fullDistance: 0.10     # m, full weight at this distance or closer, ignored by stepwise
     axisSigma: 0.05        # m, distance scale for the axis reward and its ablations
     episodeCap: 5.0        # maximum sum of positive weighted pose rewards
     batchSize: 1024

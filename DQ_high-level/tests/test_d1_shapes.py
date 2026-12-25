@@ -28,6 +28,34 @@ BANK = ROOT / ASSET['shapeBank']
 
 
 class ShapeTests(unittest.TestCase):
+    def test_level02_v4_subset_with_added_objects_and_original_frames(self):
+        spec = SPEC.with_name('DQ_teacher_d1_piper_shapes28.yaml')
+        names = yaml.safe_load(spec.read_text())['objects']
+        self.assertEqual(len(set(names)), 28)
+        self.assertEqual((names[0], names[9], names[-1]), ('toothpaste_1', 'sugar_box', 'rubiks_cube'))
+        self.assertIn('suger_2', names)
+        for selection, count in [('', 28), ('shapes28', 28), ('shapes26', 26), ('shapes', 45)]:
+            with self.subTest(selection=selection):
+                text = subprocess.check_output(
+                    ['bash', str(ROOT / 'level02.sh'), 'v4', 'esra_step', '--dry-run'],
+                    cwd='/tmp', text=True, env=dict(os.environ, OBJECTS=selection, SEED='44',
+                                                   EXPERIMENT_DIR='', RUN_NAME=''))
+                args = config.get_params(shlex.split(text.split('train_multistate_DQ_teacher.py ', 1)[1]))
+                cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
+                asset = cfg['env']['asset']
+                selected = config.select_objects(asset['asset_multi'], args.object_name)
+                self.assertEqual(len(selected), count)
+                self.assertTrue(args.wandb_name.endswith(f'_level02_shapes{count}_s44'))
+                self.assertTrue(args.experiment_dir.endswith(f'-shapes{count}-ekf'))
+                if count == 28:
+                    self.assertEqual(list(selected), names)
+                    self.assertEqual(selected, {name: OBJECTS[name] for name in names})
+                    self.assertEqual(asset['shapeBank'], 'data/asset/d1_shapes/inputs_v4_45.npz')
+        with tempfile.TemporaryDirectory() as folder:
+            config.copy_cfg(spec, folder, cfg=config.load_cfg(spec))
+            saved = config.load_cfg(Path(folder) / spec.name)
+            self.assertEqual(list(saved['env']['asset']['asset_multi']), names)
+
     def test_shapes26_keeps_original_grasps_features_and_object_frames(self):
         names = RECIPE['keep']
         self.assertEqual(len(names), 26)

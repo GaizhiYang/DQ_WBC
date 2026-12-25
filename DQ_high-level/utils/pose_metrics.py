@@ -1,36 +1,59 @@
 """Episode diagnostics for stable-grip tasks with Piper TCP candidate banks."""
 import torch
 
+from utils.d1_piper_ik import quat_to_matrix
 from utils.pose_prior import axis_match, object_tcp_pose
 
 
 class GraspPoseMetrics:
     """Keep first entries per environment and the same completed episodes as SuccessRate."""
 
-    def __init__(self, candidates, names, window_size, *, track_delta=False):
+    def __init__(self, candidates, names, window_size, *, track_delta=False,
+                 track_stepwise=False, init_quat=None):
         self.candidates = candidates.float()
         self.names = tuple(names)
         n = len(candidates)
-        self.thresholds = self.candidates.new_tensor([.10, .05]).square()
+        self.init_quat = init_quat
+        self.initial_yaw = self.candidates.new_full((n,), float('nan'))
+        self.thresholds = self.candidates.new_tensor([.40, .20, .10, .05]).square()
         # NaN means the episode has not entered that radius. Zero is a real observation.
-        self.angles = self.candidates.new_full((n, 2), float('nan'))
+        self.steps_from_40 = self.candidates.new_full((n,), float('nan'))
+        self._entry_angles = self.candidates.new_full((n, 3), float('nan'))
+        self.angles = self._entry_angles[:, 1:]  # evaluation expects [10 cm, 5 cm]
         self.ever_pinched = torch.zeros(n, dtype=torch.bool, device=candidates.device)
         self.before = self.candidates.new_zeros((n, 4))
         self.track_delta = track_delta
+        self.track_stepwise = track_stepwise
+        self.positive_before_20 = self.candidates.new_zeros(n)
         self.episode_fields = ('TCP rotation per episode (deg)',)
         if track_delta:
             self.episode_fields += ('positive rotation reward per episode',
                                     'negative rotation reward per episode')
+        if track_stepwise:
+            self.episode_fields += ('positive stepwise reward per episode',
+                                    'negative stepwise reward per episode')
         self.totals = self.candidates.new_zeros((n, len(self.episode_fields)))
         # Keep the ring on the simulation device. Transfer only at a log write.
-        self.history = self.candidates.new_empty((window_size, 5 + len(self.episode_fields)))
+        self.history = self.candidates.new_empty((window_size, 9 + len(self.episode_fields)))
         self.size = self.cursor = 0
 
     def reset(self, ids):
-        self.angles[ids] = float('nan')
+        self.initial_yaw[ids] = float('nan')
+        self.steps_from_40[ids] = float('nan')
+        self._entry_angles[ids] = float('nan')
+        self.positive_before_20[ids] = 0.
         self.ever_pinched[ids] = False
         self.before[ids] = 0.
         self.totals[ids] = 0.
+
+    @torch.no_grad()
+    def set_initial_pose(self, ids, obj):
+        """Undo the asset's resting orientation in R_reset = Rz(yaw) @ R_rest."""
+        if self.init_quat is None or 'sugar_box' not in self.names:
+            return
+        relative = quat_to_matrix(obj[ids, 3:7]) @ quat_to_matrix(self.init_quat[ids]).transpose(1, 2)
+        yaw = torch.atan2(relative[:, 1, 0], relative[:, 0, 0]).rad2deg()
+        self.initial_yaw[ids] = (yaw + 180.).remainder(360.) - 180.
 
     @torch.no_grad()
     def begin_step(self, tcp_quat):
@@ -43,6 +66,13 @@ class GraspPoseMetrics:
         if self.track_delta:
             self.totals[:, 1].add_(reward.clamp_min(0.))
             self.totals[:, 2].add_(reward.clamp_max(0.))
+        if self.track_stepwise:
+            positive = reward.clamp_min(0.)
+            self.totals[:, -2].add_(positive)
+            self.totals[:, -1].add_(reward.clamp_max(0.))
+            # observe() has already run. Exclude the crossing action itself and
+            # all later payouts, even if the hand subsequently leaves the region.
+            self.positive_before_20.add_(positive * self._entry_angles[:, 0].isnan())
 
     @torch.no_grad()
     def observe(self, obj, tcp_pos, tcp_quat, pinched):
@@ -57,7 +87,12 @@ class GraspPoseMetrics:
 
         pos, rot = object_tcp_pose(obj, tcp_pos, tcp_quat)
         dist_sq = (self.candidates[..., :3, 3] - pos[:, None]).square().sum(-1)
-        first = (dist_sq.amin(1, keepdim=True) <= self.thresholds) & self.angles.isnan()
+        nearest = dist_sq.amin(1)
+        # Count elapsed high-level actions between the two first events. Crossing
+        # 40 cm and pinching on the same step is a valid zero-step interval.
+        entered = (nearest <= self.thresholds[0]) & self.steps_from_40.isnan() & ~self.ever_pinched
+        self.steps_from_40.add_(~self.ever_pinched).masked_fill_(entered, 0.)
+        first = (nearest[:, None] <= self.thresholds[1:]) & self._entry_angles.isnan()
         first &= ~self.ever_pinched[:, None]
         self.ever_pinched.logical_or_(pinched)
         ids = first.any(1).nonzero().flatten()
@@ -69,15 +104,17 @@ class GraspPoseMetrics:
         best, index = support.max(1)
         index = torch.where(best > 0, index, dist_sq[ids].argmin(1))
         angle = cos.gather(1, index[:, None]).acos().rad2deg()
-        self.angles[ids] = torch.where(first[ids], angle, self.angles[ids])
+        self._entry_angles[ids] = torch.where(first[ids], angle, self._entry_angles[ids])
 
     @torch.no_grad()
     def finish(self, ids, successes):
         """Called once with the filtered terminal IDs, before any slot is reset."""
         capacity = len(self.history)
         ids = ids[-capacity:]
-        rows = torch.stack((ids % len(self.names), *self.angles[ids].unbind(1),
-                            self.ever_pinched[ids], successes[ids], *self.totals[ids].unbind(1)), dim=1)
+        rows = torch.stack((ids % len(self.names), *self._entry_angles[ids].unbind(1),
+                            self.ever_pinched[ids], successes[ids], self.steps_from_40[ids],
+                            self.positive_before_20[ids], self.initial_yaw[ids],
+                            *self.totals[ids].unbind(1)), dim=1)
         end = self.cursor + len(ids)
         split = min(capacity, end) - self.cursor
         self.history[self.cursor:self.cursor + split] = rows[:split]
@@ -89,26 +126,51 @@ class GraspPoseMetrics:
     def metrics(self):
         """Pool once per episode, including failures. Leave undefined means/rates out."""
         rows = self.history[:self.size].cpu()
-        angles = rows[:, 1:3]
-        pinched, success = rows[:, 3], rows[:, 4]
-        values = torch.cat((angles.nan_to_num(), angles.isfinite(), pinched[:, None],
-                            (pinched * success)[:, None], torch.ones_like(rows[:, :1]), rows[:, 5:]), dim=1)
+        obj, a20, a10, a5, pinched, success, steps, early, yaw = rows[:, :9].unbind(1)
+        counts = {'episodes': torch.ones_like(obj), 'successes': success,
+                  'pinched episodes': pinched, 'successes after pinch': pinched * success,
+                  'entries 40cm': steps.isfinite(), 'successes after 5cm': a5.isfinite() * success}
+        # Pair each numerator with its own denominator. In particular a pinch
+        # outside 5 cm can lead to success without contributing to conversion.
+        means = {'success rate': (success, 'episodes'),
+                 'success after pinch': (counts['successes after pinch'], 'pinched episodes'),
+                 'success after 5cm': (counts['successes after 5cm'], 'entries 5cm'),
+                 'entry rate 40cm': (counts['entries 40cm'], 'episodes')}
+        for radius, angle in zip(('20cm', '10cm', '5cm'), (a20, a10, a5)):
+            count = 'entries ' + radius
+            counts[count] = angle.isfinite()
+            means['entry rate ' + radius] = (counts[count], 'episodes')
+            means['jaw error ' + radius + ' (deg)'] = (angle.nan_to_num(), count)
+        if self.track_stepwise:
+            counts['pinches after 40cm'] = steps.isfinite() * pinched
+            means['steps 40cm to pinch'] = (steps.nan_to_num() * pinched, 'pinches after 40cm')
+            means['positive reward before 20cm'] = (early * counts['entries 20cm'], 'entries 20cm')
+        for field, total in zip(self.episode_fields, rows[:, 9:].unbind(1)):
+            means[field] = (total, 'episodes')
+
+        values = torch.stack((*counts.values(), *(v for v, _ in means.values())), dim=1)
         sums = rows.new_zeros((len(self.names), values.size(1)))
-        sums.index_add_(0, rows[:, 0].long(), values)
+        sums.index_add_(0, obj.long(), values)
         result = {}
         for name, row in zip(('total', *self.names), [sums.sum(0).tolist(), *sums.tolist()]):
             prefix = 'Grasp pose / ' + name + ' / '
-            for i, radius in enumerate(('10cm', '5cm')):
-                count = int(row[2+i])
-                result[prefix + 'entries ' + radius] = count
+            for field, count in zip(counts, row):
+                result[prefix + field] = int(count)
+            for (field, (_, denominator)), total in zip(means.items(), row[len(counts):]):
+                count = result[prefix + denominator]
                 if count:
-                    result[prefix + 'jaw error ' + radius + ' (deg)'] = row[i] / count
-            result[prefix + 'pinched episodes'] = int(row[4])
-            result[prefix + 'successes after pinch'] = int(row[5])
-            if row[4]:
-                result[prefix + 'success after pinch'] = row[5] / row[4]
-            # All completed episodes count, including zero-reward failures.
-            if row[6]:
-                for field, total in zip(self.episode_fields, row[7:]):
-                    result[prefix + field] = total / row[6]
+                    result[prefix + field] = total / count
+
+        if self.init_quat is not None and 'sugar_box' in self.names:
+            sugar = (obj == self.names.index('sugar_box')) & yaw.isfinite()
+            for left in range(-180, 180, 45):
+                selected = sugar & (yaw >= left) & (yaw < left + 45)
+                prefix = f'Grasp pose / sugar_box / initial yaw [{left},{left+45}) deg / '
+                for label, group in (('episodes', selected), ('entries 5cm', selected & a5.isfinite())):
+                    count = result[prefix + label] = int(group.sum())
+                    suffix = '' if label == 'episodes' else ' after 5cm'
+                    wins = result[prefix + 'successes' + suffix] = int(success[group].sum())
+                    if count:
+                        rate = 'success rate' if label == 'episodes' else 'success after 5cm'
+                        result[prefix + rate] = wins / count
         return result

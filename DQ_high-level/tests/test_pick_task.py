@@ -20,7 +20,7 @@ from envs.d1_piper_pickmulti import D1PiperPickMulti
 from utils.pick_success import RollingEpisodeSuccess
 from utils.stable_grip import StableGrip
 from utils.pose_metrics import GraspPoseMetrics
-from utils.pose_prior import PosePrior
+from utils.pose_prior import JointApproach, PosePrior
 from utils.config import STABLE_GRIP_DEFAULTS, STABLE_GRIP_SCALES, pose_prior_config
 
 
@@ -93,6 +93,44 @@ def enable_sgs(task, config_ids, family_ids=(0, 1, 2),
 
 
 class PickTaskTests(unittest.TestCase):
+    def test_stepwise_settlement_uses_grip_result_after_rollout_excluding_physics_errors(self):
+        task = make_task(reward_scales={'approaching': .5, 'pose_prior': 1.},
+                         num_envs=3, task_type=D1PiperPickMulti)
+        task.stable_grip_enabled = True
+        task._grip = StableGrip(3, 'cpu', STABLE_GRIP_DEFAULTS, .02)
+        task.grip_hold_seconds = task._grip.hold_seconds
+        task._grip_fingers = torch.tensor([0, 1])
+        task._grip_hulls = torch.tensor([[[0.], [0.], [-.045]]])
+        task._contact_forces = torch.zeros(3, 2, 3)
+        task.physics_failed = torch.zeros(3, dtype=torch.bool)
+        task.dt = .02
+        task.ee_orn = torch.tensor([[0., 0., 0., 1.]]).repeat(3, 1)
+        bank = torch.eye(4).repeat(3, 30, 1, 1)
+        settings = pose_prior_config({}, dict(mode='full', rewardMode='stepwise',
+                                               useBackoff=False, jointApproach=True))
+        task.pose_prior = PosePrior(settings, torch.zeros(1, 1024), bank)
+        task.pose_metrics = GraspPoseMetrics(bank, task.obj_list, 100, track_stepwise=True)
+        task.joint_approach = JointApproach(bank, .02, .06)
+        task.joint_approach.reset(slice(None), task._cube_root_states, task.ee_pos, task.ee_orn)
+        task.ee_pos[:, 0] -= .02
+        task.progress_buf.fill_(88)
+        task.control_freq_low = 8
+        torch.testing.assert_close(step_task(task), torch.full((3,), .5 * math.tanh(.2)))
+        # The next PPO boundary precedes the result of this attempt.
+        self.assertEqual(task.pose_prior.update()['eligible groups'], 0)
+        task._contact_forces[0, :, 1] = torch.tensor([-1., 1.])
+        task.ee_pos[0, 0] = 0.  # No more progress reward on or after contact.
+        for i in range(11):
+            task.control_freq_low = 7 if i % 2 else 8
+            task.physics_failed[2] = i == 10
+            self.assertFalse(step_task(task).any())
+        self.assertEqual(task.pick_success_recorded.tolist(), [True, False, False])
+        stats = task.pose_prior.update()
+        self.assertEqual(stats['finished pose samples'], 2)
+        self.assertEqual(stats['successful pose samples'], 1)
+        self.assertEqual(task.pose_prior.updates, 4)
+        self.assertAlmostEqual(task.pose_metrics.metrics()['Grasp pose / total / success after 5cm'], 1/3)
+
     def test_rotation_delta_actual_task_rewards_and_terminal_statistics(self):
         task = make_task(reward_scales={'pose_prior': 1.}, task_type=D1PiperPickMulti)
         task.stable_grip_enabled = True

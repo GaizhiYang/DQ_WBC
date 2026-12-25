@@ -94,47 +94,91 @@ OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh eval esra --seed 44
 
 ### Level02 主实验与对比
 
-所有 `level02.sh v4` 组默认使用 V4、45 件物体、seed 44、1.5 秒夹稳判据，关闭调速。训练到 30,000 步，各组目录独立。ESRA 使用 `aligned_t` 直接输出动作。Wide 使用单头和五维执行反馈。
+默认使用 [shapes28 物体名单](DQ_high-level/data/cfg/DQ_teacher_d1_piper_shapes28.yaml)，按列出的顺序从 45 种物体的 V4 库中加载这 28 种。日志保存在 `DQ_high-level/DQ_teacher/d1-piper-pick-shapes28-ekf/`。复现、续训或评估旧的 45 物体实验时显式传 `OBJECTS=shapes`。
+
+所有 `level02.sh v4` 组默认使用 V4、28 件物体、seed 44、1.5 秒夹稳判据，关闭调速。训练到 30,000 步，各组目录独立。ESRA 使用 `aligned_t` 直接输出动作。Wide 使用单头和五维执行反馈。
 
 [当前配置](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml)的移动带面宽 **20 cm**，两侧各留 2 cm 间隙和 3 cm 固定桌体，总宽 30 cm。带速沿 ±Y 为 0.30～0.50 m/s，带面高度 0.30～0.60 m，物体初始偏航 ±180°。D1 共用底盘前后指令上限为 ±0.8 m/s，转向 ±0.6 rad/s。末端每轴平移 2 cm、旋转 0.06 rad，关节目标限速保持 1 rad/s。
 
 ```bash
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 wide                # 完整 Wide
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra                # ESRA，同一套奖励
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_prediction       # Wide 关闭预测惩罚
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_no_prediction  # ESRA 关闭预测惩罚
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 wide                # 完整 Wide
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra                # ESRA，同一套奖励
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 no_prediction       # Wide 关闭预测惩罚
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_no_prediction  # ESRA 关闭预测惩罚
 ```
 
 主实验保留关节贴限 −0.1 和实际轮碰 −0.05。新增预测惩罚只在仿真环境里计算，Actor、Critic 和历史帧都不增加桌边观测。按动作前最近轮缘到固定侧桌的净空 `g`（米）和朝桌指令分量 `v`（米/秒），每个控制步计算一次 `−0.10 × clamp((v − max(g, 0) / 0.60) / 0.12, 0, 1)`。直线外推不计转向扫掠，平行行驶和向外撤离不扣预测分。两项可以同时生效，均不强制刹车。车身碰桌仍会终止回合。
 
 `--wheel_prediction` 开启，`--no_wheel_prediction` 关闭，仅影响预测项。原有入口默认关闭，底层启动脚本也接受 `--wheel_prediction_penalty 0.10` 自定义扣分上限。YAML 中 `reward.scales.wheel_prediction` 用负数，0 表示关闭。日志看 `wheel_prediction`、`wheel_table` 两项奖励和 `Wheel table` 下的触发步占比。
 
+### Level02 ESRA 逐步判别与候选接近
+
+所有命令在仓库根目录运行。每次选一条，各训练 30,000 步。先跑完整方法、仅联合接近和原版 ESRA，可以分别看出两项奖励的作用。
+
+**完整方法**
+
+```bash
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_step
+```
+
+**消融实验**
+
+```bash
+# 去掉判别器，只保留联合接近奖励
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_joint
+
+# 保留逐步判别，恢复原中心接近奖励与 ee_orn
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_step_no_joint
+
+# 保留联合接近和逐步判别，正样本只取在线成功位姿
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_step_no_backoff
+```
+
+**对比实验**。各方法都在同一组 28 种物体上重新训练。
+
+```bash
+# 原版 ESRA
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_base
+
+# 原版 AMP、Sigmoid、姿态差分、无条件姿态差分
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_pose --pose_prior_mapping amp
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_pose_sigmoid
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_pose_delta
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_pose_delta_uncond
+```
+
+配置开关在 `env.posePrior`。默认关闭。完整组用 `jointApproach: true`、`mode: full`、`rewardMode: stepwise`、`useBackoff: true`。联合接近从重置开始，奖励同一候选的位置与旋转联合误差刷新历史最小值，外层 `approaching` 权重 0.5，关闭 `ee_orn`。判别器根据实测 TCP 到最近候选的距离，在 40 cm 内每步满权计分，首次双指夹住后停止。每步按 `clip(0.5 × (Sigmoid映射分 − 0.2), −0.3, 0.3)` 给分，每回合正分累计上限 5。
+
+判别器按物体和距离分组。20 cm 内含边界，每 5 个正样本取 3 个在线成功、2 个 V4 原始或退距参考。20 cm 以外至 40 cm 只用在线成功。对照取所有有效回合，含成功回合。每回合每个距离组均匀保留一帧，跨 PPO 批次等待最终夹稳结果。缺少规定来源的组暂不抽样，首次有效更新前只收集样本。每 24 步更新判别器 4 次，默认每次 1,020 对。续训恢复判别器与优化器，重新收集最近 8 批的样本。
+
+TensorBoard 优先看 `Grasp pose / sugar_box / jaw error 20cm (deg)`、`Grasp pose / sugar_box / success after 5cm` 和 `Pose prior / sugar_box / success failure score gap`。分差使用学习前记录的原始分，在同物体和同距离组内比较成功与失败。没有可比组时不报分差。另有初始偏航分组、各距离进入率、40 cm 到首次夹住的步数及首次进 20 cm 前的正分。缺少判别器奖励时先看 `Pose prior / eligible groups`。用 `Pose prior / V4 fraction within 20cm` 核对近处参考比例，完整方法为 0.4，去掉 V4 参考的消融为 0。
+
 ### Level02 ESRA 候选接近方向评分
 
-以下命令统一使用 V4、45 种物体、seed 44、1.5 秒夹稳判据和原版 ESRA 直接动作。训练 30,000 步，关闭独立调速。建议先跑完整方法、原版 ESRA、去掉闭合方向和改回端点距离这四组。
+以下命令统一使用 V4、28 种物体、seed 44、1.5 秒夹稳判据和原版 ESRA 直接动作。训练 30,000 步，关闭独立调速。建议先跑完整方法、原版 ESRA、去掉闭合方向和改回端点距离这四组。
 
 **主实验**
 
 ```bash
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_axis
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_axis
 ```
 
 **消融实验**，每次只改一项。
 
 ```bash
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_axis_no_closing   # 去掉夹爪闭合方向
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_axis_endpoint     # 线段距离换成候选中心距离
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_axis_no_approach  # 去掉接近方向的夹角项
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_axis_no_lateral   # 去掉线段距离项，保留门控
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_axis_no_closing   # 去掉夹爪闭合方向
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_axis_endpoint     # 线段距离换成候选中心距离
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_axis_no_approach  # 去掉接近方向的夹角项
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_axis_no_lateral   # 去掉线段距离项，保留门控
 ```
 
-**对比实验**。已有 AMP 和 Sigmoid 训练日志可直接用于成功率对比。需要重新记录训练过程的姿态指标时，用下面的新目录名，避免与已有实验冲突。
+**对比实验**。可复用上方在 28 种物体上训练的对应对比组。
 
 ```bash
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_base    # 原版 ESRA
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_geo     # 旧版固定几何评分
-OBJECTS=shapes SEED=44 RUN_NAME=esra_pose_metrics_v4_level02_shapes45_s44 bash DQ_high-level/level02.sh v4 esra_pose --pose_prior_mapping amp
-OBJECTS=shapes SEED=44 RUN_NAME=esra_pose_sigmoid_metrics_v4_level02_shapes45_s44 bash DQ_high-level/level02.sh v4 esra_pose_sigmoid
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_base    # 原版 ESRA
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_geo     # 旧版固定几何评分
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_pose --pose_prior_mapping amp
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_pose_sigmoid
 ```
 
 **配置**。在 [env.posePrior](DQ_high-level/data/cfg/DQ_teacher_d1_piper.yaml#L232) 中，`mode: "off"` 保留原始 ESRA，`full` 启用判别器，`axis` 启用新评分。上面各组会显式指定模式。新评分沿候选接近轴向后延伸 20 cm，用线段距离（`axisSigma` 默认 5 cm）、接近方向和闭合方向计算同一个候选的得分，再取 30 个候选中的最高分。闭合轴允许双指互换。距最近候选中心 20 cm 内逐渐给分，10 cm 内满权重 0.5，每回合最多 5 分。首次双指夹住当步停止，直至重置。
@@ -150,7 +194,7 @@ OBJECTS=shapes SEED=44 RUN_NAME=esra_pose_sigmoid_metrics_v4_level02_shapes45_s4
 **评估**。评估不启用训练奖励。下列命令读取 30,000 步模型，每种物体 100 回合，三个指标写入 `summary.json`，逐回合数据写入 `episodes.csv`。旧 AMP 模型也可以用新版评估脚本获取评估指标。自定义过 `RUN_NAME` 的组评估时需指定相同名称。
 
 ```bash
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 eval esra_axis --seed 44
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 eval esra_axis --seed 44
 ```
 
 ### Level02 Wide 消融
@@ -158,25 +202,25 @@ OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 eval esra_axis --seed 44
 各组在完整 Wide 基础上单独修改一项。优先比较候选选择、位姿修正、执行反馈和两种轮碰惩罚。
 
 ```bash
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 nearest       # 选最近抓姿，保留选时
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_pose       # 关闭局部位置和旋转修正，保留退距
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_feedback   # 去掉五维执行反馈
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_contact    # 保留预测惩罚，去掉实际轮碰扣分
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_pos        # 关闭位置修正
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_rot        # 关闭旋转修正
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 current       # 只选当前时刻的候选
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_lock       # 关闭抓姿锁定
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 rot_feedback  # 只用三维旋转反馈
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 j5_feedback   # 只用两维 J5 反馈
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_margin     # 关闭 current_time 势函数奖励
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 no_limit      # 关闭机械臂贴限奖励
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 dual          # 换成双头
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 nearest       # 选最近抓姿，保留选时
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 no_pose       # 关闭局部位置和旋转修正，保留退距
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 no_feedback   # 去掉五维执行反馈
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 no_contact    # 保留预测惩罚，去掉实际轮碰扣分
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 no_pos        # 关闭位置修正
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 no_rot        # 关闭旋转修正
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 current       # 只选当前时刻的候选
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 no_lock       # 关闭抓姿锁定
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 rot_feedback  # 只用三维旋转反馈
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 j5_feedback   # 只用两维 J5 反馈
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 no_margin     # 关闭 current_time 势函数奖励
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 no_limit      # 关闭机械臂贴限奖励
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 dual          # 换成双头
 ```
 
 评估第 30,000 步的检查点时，把末尾的 `wide` 换成对应组名。前面的 `SEED` 选择训练目录，评估使用固定种子 2026。
 
 ```bash
-OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 eval wide
+OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 eval wide
 ```
 
 ### 夹稳判据

@@ -23,6 +23,8 @@ GROUPS = {"esra_base": "off", "esra_pose": "full", "esra_pose_pos": "position",
           "esra_axis": "axis", "esra_axis_no_lateral": "axis_no_lateral",
           "esra_axis_no_approach": "axis_no_approach", "esra_axis_no_closing": "axis_no_closing",
           "esra_axis_endpoint": "axis_endpoint"}
+STEPWISE = {"esra_step": ("full", True, True), "esra_joint": ("off", True, True),
+            "esra_step_no_joint": ("full", False, True), "esra_step_no_backoff": ("full", True, False)}
 DELTAS = {"esra_pose_delta": ("full", "sigmoid", 4.0),
           "esra_pose_delta_amp": ("full", "amp", 4.0),
           "esra_pose_delta_uncond": ("unconditional", "sigmoid", 4.0),
@@ -57,7 +59,7 @@ class PosePriorConfigTests(unittest.TestCase):
         self.assertEqual(resolve(COMMON + opts, cfg),
                          dict(mode="full", mapping="amp", weight=.3, startDistance=.25, fullDistance=.07, episodeCap=3.,
                               batchSize=512, updates=2, learningRate=.0003, gradientPenalty=0., axisSigma=.05,
-                              rewardMode="absolute", stepRewardClip=.3))
+                              rewardMode="absolute", stepRewardClip=.3, jointApproach=False, useBackoff=True))
         self.assertEqual(resolve(COMMON + ["--pose_prior", "off"], cfg)["mode"], "off")
 
     def test_invalid_prior_parameters_and_task(self):
@@ -109,6 +111,79 @@ class PosePriorConfigTests(unittest.TestCase):
             (run / "saved.yaml").unlink()
             self.assertEqual(resolve(resume), expected)
 
+    def test_stepwise_yaml_cli_and_validation(self):
+        expected = dict(config.POSE_PRIOR_DEFAULTS, mode="full", rewardMode="stepwise",
+                        mapping="sigmoid", startDistance=.40, jointApproach=True)
+        cfg = config.load_cfg(SPEC)
+        cfg["env"]["posePrior"].update(mode="full", rewardMode="stepwise", jointApproach=True)
+        self.assertEqual(resolve(COMMON, cfg), expected)
+        self.assertEqual(resolve(COMMON + ["--no_joint_approach", "--no_pose_backoff"], cfg),
+                         dict(expected, jointApproach=False, useBackoff=False))
+        flags = COMMON + ["--pose_prior", "full", "--joint_approach", "--pose_prior_reward_mode", "stepwise"]
+        self.assertEqual(resolve(flags), expected)
+        # The new hard gate ignores fullDistance, even if it equals startDistance.
+        self.assertEqual(resolve(flags + ["--pose_prior_full_distance", ".4"]), dict(expected, fullDistance=.4))
+        for key, value in (("jointApproach", 1), ("useBackoff", "false"), ("mapping", "amp"),
+                           ("startDistance", .2), ("mode", "unconditional"), ("mode", "off")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "posePrior"):
+                config.pose_prior_config({"posePrior": {**expected, key: value}})
+        with self.assertRaisesRegex(ValueError, "--stable_grip"):
+            resolve(["--joint_approach"])
+        with self.assertRaisesRegex(ValueError, "--no_pose_backoff"):
+            resolve(COMMON + ["--pose_prior", "full", "--no_pose_backoff"])
+        with self.assertRaisesRegex(ValueError, "approach_shaping record"):
+            resolve(flags + ["--approach_shaping", "potential"])
+        cfg = config.load_cfg(SPEC)
+        cfg["reward"]["scales"]["approaching"] = 0.
+        with self.assertRaisesRegex(ValueError, "reward.scales.approaching"):
+            resolve(flags, cfg)
+        args = launch("esra_step", "--no_margin_keep_tracking")
+        cfg = config.configure_teacher_experiment(config.load_cfg(SPEC), args)
+        with self.assertRaisesRegex(ValueError, "no_margin_keep_tracking"):
+            config.apply_margin_config(cfg, args)
+
+    def test_stepwise_presets_and_resume(self):
+        names = set()
+        for group, (mode, joint, backoff) in STEPWISE.items():
+            with self.subTest(group=group), tempfile.TemporaryDirectory() as tmp:
+                args = launch(group)
+                self.assertNotIn(args.wandb_name, names)
+                names.add(args.wandb_name)
+                self.assertTrue(args.wandb_name.startswith(group + "_aligned_limit_belt20_vx08_pred_"))
+                self.assertTrue(args.wandb_name.endswith("_v4_current_time_stable_grip_level02_shapes45_s44"))
+                cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
+                config.apply_margin_config(cfg, args)
+                self.assertEqual(cfg["reward"]["scales"]["ee_orn"], 0. if joint else .01)
+                self.assertEqual(cfg["reward"]["scales"]["approaching"], .5)
+                self.assertTrue(config.apply_esra_config(cfg, args)["enabled"])
+                hybrid = config.apply_hybrid_grasp_config(cfg, args)
+                self.assertEqual((hybrid["enabled"], hybrid["speedMode"]), (False, "off"))
+                env = cfg["env"]
+                expected = dict(config.POSE_PRIOR_DEFAULTS, mode=mode, jointApproach=joint, useBackoff=backoff)
+                if mode == "full":
+                    expected.update(mapping="sigmoid", rewardMode="stepwise", startDistance=.40)
+                self.assertEqual(env["posePrior"], expected)
+                self.assertEqual(env["stableGrip"], dict(config.STABLE_GRIP_DEFAULTS, enabled=True))
+                self.assertEqual(env["asset"]["shapeBank"], "data/asset/d1_shapes/inputs_v4_45.npz")
+                self.assertEqual(len(env["asset"]["asset_multi"]), 45)
+                self.assertEqual((args.seed, args.stop_after, args.object_name), (44, 30000, "all"))
+                # Save resolved arguments in the same way as the training entrypoint.
+                for key, flag in config.POSE_PRIOR_ARGS.items():
+                    setattr(args, flag, expected[key])
+                run = Path(tmp)
+                (run / "teacher_run.json").write_text(json.dumps({"config_file": "saved.yaml", "arguments": vars(args)}))
+                (run / "saved.yaml").write_text(yaml.safe_dump(cfg))
+                checkpoint = ["--checkpoint", str(run / "checkpoints/agent_24.pt")]
+                resume = COMMON + checkpoint + ["--resume"]
+                self.assertEqual(resolve(resume), expected)
+                with self.assertRaisesRegex(ValueError, "conflicts"):
+                    resolve(resume + ["--no_joint_approach" if joint else "--joint_approach"])
+                with self.assertRaisesRegex(ValueError, "conflicts"):
+                    resolve(resume + ["--no_pose_backoff" if backoff else "--pose_backoff"])
+                self.assertEqual(resolve(checkpoint, cfg, is_eval=True), config.POSE_PRIOR_DEFAULTS)
+                (run / "saved.yaml").unlink()
+                self.assertEqual(resolve(resume), expected)
+
     def test_axis_yaml_cli_and_resume(self):
         cfg = config.load_cfg(SPEC)
         cfg["env"]["posePrior"] = {"mode": "axis", "axisSigma": .04}
@@ -159,11 +234,15 @@ class PosePriorConfigTests(unittest.TestCase):
             del cfg["env"]["posePrior"]["axisSigma"]
             del cfg["env"]["posePrior"]["rewardMode"]
             del cfg["env"]["posePrior"]["stepRewardClip"]
+            del cfg["env"]["posePrior"]["jointApproach"]
+            del cfg["env"]["posePrior"]["useBackoff"]
             (run / "saved.yaml").write_text(yaml.safe_dump(cfg))
             self.assertEqual(resolve(resume)["mapping"], "amp")
             self.assertEqual(resolve(resume)["axisSigma"], .05)
             self.assertEqual(resolve(resume)["rewardMode"], "absolute")
             self.assertEqual(resolve(resume)["stepRewardClip"], .3)
+            self.assertFalse(resolve(resume)["jointApproach"])
+            self.assertTrue(resolve(resume)["useBackoff"])
             with self.assertRaisesRegex(ValueError, "pose_prior_mapping.*conflicts"):
                 resolve(resume + ["--pose_prior_mapping", "sigmoid"])
             self.assertEqual(resolve(checkpoint, cfg, is_eval=True)["mode"], "off")
@@ -214,7 +293,7 @@ class PosePriorConfigTests(unittest.TestCase):
                                       capture_output=True, text=True, cwd="/tmp")
 
             expected = f"{ROOT}/../third_party/skrl:/unrelated/checkout"
-            for group in (*GROUPS, *DELTAS):
+            for group in (*GROUPS, *DELTAS, *STEPWISE):
                 out = run("eval", group)
                 self.assertEqual(out.returncode, 0, out.stderr)
                 self.assertIn(expected, out.stdout.splitlines())

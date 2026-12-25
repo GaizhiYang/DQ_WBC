@@ -1,0 +1,32 @@
+# Ordered Level02 selection. Reuse the original asset corrections and V4 TCP grasps.
+shapeSubsetOf: DQ_teacher_d1_piper_shapes.yaml
+shapeBank: data/asset/d1_shapes/inputs_v4_45.npz
+objects:
+  - toothpaste_1
+  - pudding_box
+  - poker_1
+  - mini_claw_hammer_1
+  - repellent
+  - conditioner
+  - phillips_screwdriver
+  - lipton_tea
+  - plastic_banana
+  - sugar_box
+  - stapler_1
+  - green_bowl
+  - soap_dish
+  - green_cup
+  - mug
+  - doraemon_bowl
+  - grey_plate
+  - square_plate_1
+  - potato_chip_1
+  - magic_clean
+  - plastic_apple
+  - blue_moon
+  - bleach_cleanser
+  - cleanser
+  - suger_2
+  - clear_box
+  - glue_1
+  - rubiks_cube

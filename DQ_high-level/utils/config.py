@@ -541,16 +541,17 @@ def apply_stable_grip_config(cfg, args, saved=None, *, is_eval=False):
 POSE_AXIS_MODES = ("axis", "axis_no_lateral", "axis_no_approach", "axis_no_closing", "axis_endpoint")
 POSE_PRIOR_MODES = ("off", "full", "position", "unconditional", "geometry") + POSE_AXIS_MODES
 POSE_PRIOR_MAPPINGS = ("amp", "sigmoid")
-POSE_PRIOR_REWARD_MODES = ("absolute", "rotation_delta")
+POSE_PRIOR_REWARD_MODES = ("absolute", "rotation_delta", "stepwise")
 POSE_PRIOR_DEFAULTS = {
     "mode": "off", "mapping": "amp", "weight": 0.5, "startDistance": 0.20, "fullDistance": 0.10,
-    "rewardMode": "absolute", "stepRewardClip": 0.3,
+    "rewardMode": "absolute", "stepRewardClip": 0.3, "jointApproach": False, "useBackoff": True,
     "episodeCap": 5.0, "batchSize": 1024, "updates": 4, "learningRate": 1.e-4,
     "gradientPenalty": 10.0, "axisSigma": 0.05,
 }
 POSE_PRIOR_ARGS = {
     "mapping": "pose_prior_mapping", "axisSigma": "pose_prior_axis_sigma",
     "rewardMode": "pose_prior_reward_mode", "stepRewardClip": "pose_prior_step_reward_clip",
+    "jointApproach": "joint_approach", "useBackoff": "pose_backoff",
     "mode": "pose_prior", "weight": "pose_prior_weight", "startDistance": "pose_prior_start_distance",
     "fullDistance": "pose_prior_full_distance", "episodeCap": "pose_prior_episode_cap",
     "batchSize": "pose_prior_batch_size", "updates": "pose_prior_updates",
@@ -564,12 +565,14 @@ def pose_prior_config(env_cfg, overrides=None):
     if not isinstance(supplied, dict) or supplied.keys() - POSE_PRIOR_DEFAULTS.keys():
         raise ValueError(f"env.posePrior expects a mapping with keys from {sorted(POSE_PRIOR_DEFAULTS)}")
     if overrides and overrides.get("mode") == "off":
-        # An explicit baseline must also disable a delta reward inherited from YAML.
-        overrides = {"rewardMode": "absolute", **overrides}
+        # Clear discriminator-specific choices inherited from a training YAML.
+        overrides = {"rewardMode": "absolute", "useBackoff": True, **overrides}
     explicit = {**supplied, **(overrides or {})}
     settings = dict(POSE_PRIOR_DEFAULTS)
     if explicit.get("rewardMode") == "rotation_delta":
         settings.update(mapping="sigmoid", weight=4.0)
+    elif explicit.get("rewardMode") == "stepwise":
+        settings.update(mapping="sigmoid", startDistance=.40)
     settings.update(explicit)
     if settings["mode"] is False:  # PyYAML treats an unquoted off as a boolean.
         settings["mode"] = "off"
@@ -581,6 +584,16 @@ def pose_prior_config(env_cfg, overrides=None):
         raise ValueError(f"env.posePrior.rewardMode must be one of {POSE_PRIOR_REWARD_MODES}")
     if settings["rewardMode"] == "rotation_delta" and settings["mode"] not in ("full", "unconditional"):
         raise ValueError("env.posePrior.rewardMode rotation_delta requires --pose_prior full or unconditional")
+    for name in ("jointApproach", "useBackoff"):
+        if type(settings[name]) is not bool:
+            raise ValueError(f"env.posePrior.{name} must be a boolean")
+    if settings["rewardMode"] == "stepwise":
+        # The sample bins end at 40 cm and the zero-score offset is specific to sigmoid.
+        if settings["mode"] != "full" or settings["mapping"] != "sigmoid" or settings["startDistance"] != .40:
+            raise ValueError("env.posePrior.rewardMode stepwise requires --pose_prior full, sigmoid mapping "
+                             "and startDistance 0.40")
+    elif not settings["useBackoff"]:
+        raise ValueError("--no_pose_backoff requires env.posePrior.rewardMode stepwise")
     for name in ("batchSize", "updates"):
         if type(settings[name]) is not int or settings[name] <= 0:
             raise ValueError(f"env.posePrior.{name} must be a positive integer")
@@ -591,7 +604,7 @@ def pose_prior_config(env_cfg, overrides=None):
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (positive and value == 0):
             sign = "positive" if positive else "nonnegative"
             raise ValueError(f"env.posePrior.{name} must be {sign} and finite")
-    if settings["fullDistance"] >= settings["startDistance"]:
+    if settings["rewardMode"] != "stepwise" and settings["fullDistance"] >= settings["startDistance"]:
         raise ValueError("env.posePrior.fullDistance must be smaller than env.posePrior.startDistance")
     return settings
 
@@ -615,9 +628,14 @@ def apply_pose_prior_config(cfg, args, saved=None, *, is_eval=False):
                 raise ValueError(f"--{POSE_PRIOR_ARGS[key]} conflicts with the saved pose prior")
     else:
         settings = pose_prior_config(env, overrides)
-    if settings["mode"] != "off":
+    if settings["mode"] != "off" or settings["jointApproach"]:
         if env.get("robotProfile") != "d1_piper_l" or not env.get("stableGrip", {}).get("enabled"):
-            raise ValueError("--pose_prior requires --robot_profile d1_piper_l and --stable_grip")
+            raise ValueError("--pose_prior and --joint_approach require --robot_profile d1_piper_l and --stable_grip")
+    if settings["jointApproach"]:
+        scales = cfg["reward"]["scales"]
+        if not scales.get("approaching", 0.) > 0:
+            raise ValueError("--joint_approach requires a positive reward.scales.approaching")
+        scales["ee_orn"] = 0.
     env["posePrior"] = settings
 
 
@@ -634,7 +652,7 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     asset = env_cfg.get("asset", {})
     if bank is not None:
         if not asset.get("shapeBank") or not bank.strip():
-            raise ValueError("--shape_bank requires an NPZ path and a shapes or shapes26 experiment")
+            raise ValueError("--shape_bank requires an NPZ path and a shape-set experiment")
         asset["shapeBank"] = str(Path(bank).expanduser())
     if env_cfg.get("robotProfile") == "d1_piper_l":
         # The launcher passes the current YAML even on resume. Old runs have
@@ -803,6 +821,17 @@ def load_cfg(file_path):
         cfg = yaml.safe_load(f)
     # Shape-set recipes inherit the active D1 settings. Saved runs contain
     # the fully resolved configuration and do not consult the recipe again.
+    if "shapeSubsetOf" in cfg:
+        # Select after resolving both original and added objects, including
+        # mesh offsets, resting rotations and the original grasp indices.
+        names = cfg["objects"]
+        if not names or len(set(names)) != len(names):
+            raise ValueError("A shape subset requires a nonempty list of unique object names")
+        parent = load_cfg(Path(file_path).with_name(cfg["shapeSubsetOf"]))
+        asset = parent["env"]["asset"]
+        asset["asset_multi"] = select_objects(asset["asset_multi"], ",".join(names))
+        asset["shapeBank"] = cfg["shapeBank"]
+        return parent
     if "keepOnlyFrom" in cfg:
         # Use the same ordered keep list, recentered URDFs and PointNet features.
         cfg = yaml.safe_load(Path(file_path).with_name(cfg["keepOnlyFrom"]).read_text())
@@ -1351,6 +1380,8 @@ def apply_margin_config(cfg, args):
         scales["margin_shaping"] = args.margin_reward_scale
     scales.setdefault("margin_shaping", 0.0)
     if settings["reward"] and not settings["keepTracking"]:
+        if cfg["env"].get("posePrior", {}).get("jointApproach"):
+            raise ValueError("--no_margin_keep_tracking disables the reward required by --joint_approach")
         # Ablation: margin shaping as the only approach signal (doc section 2).
         scales["approaching"] = 0.0
         scales["base_approaching"] = 0.0
@@ -1746,10 +1777,18 @@ def get_parser():
     parser.add_argument("--pose_prior_mapping", choices=POSE_PRIOR_MAPPINGS, default=None,
                         help="Map discriminator scores using AMP or sigmoid(10 * score - ln(4)).")
     parser.add_argument("--pose_prior_reward_mode", choices=POSE_PRIOR_REWARD_MODES, default=None,
-                        help="Use absolute scores (default, AMP weight 0.5) or compare current and previous "
-                             "rotations at the same position (rotation_delta, sigmoid weight 4).")
+                        help="Use absolute scores, compare rotations at the current position (rotation_delta), "
+                             "or score each approach step within 40 cm with online success references (stepwise).")
+    parser.add_argument("--joint_approach", dest="joint_approach", action="store_true",
+                        help="Replace center approach and pointing with joint V4 position and rotation progress.")
+    parser.add_argument("--no_joint_approach", dest="joint_approach", action="store_false")
+    parser.add_argument("--pose_backoff", dest="pose_backoff", action="store_true",
+                        help="Mix V4 endpoint and backoff references into stepwise positives within 20 cm.")
+    parser.add_argument("--no_pose_backoff", dest="pose_backoff", action="store_false",
+                        help="Use only online success references for stepwise positives at every distance.")
+    parser.set_defaults(joint_approach=None, pose_backoff=None)
     for key, option in POSE_PRIOR_ARGS.items():
-        if key not in ("mode", "mapping", "rewardMode"):
+        if key not in ("mode", "mapping", "rewardMode", "jointApproach", "useBackoff"):
             parser.add_argument("--" + option, type=type(POSE_PRIOR_DEFAULTS[key]), default=None,
                                 help=f"Override env.posePrior.{key} during training.")
     parser.add_argument("--hybrid_grasp", nargs="?", const=True, type=_hybrid_grasp_mode, metavar="on|wide|off",

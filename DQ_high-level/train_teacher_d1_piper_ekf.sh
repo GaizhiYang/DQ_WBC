@@ -18,11 +18,12 @@ Defaults: 8192 environments, Level03, 120000 steps, seed 44, CUDA 0, headless.
 
 Objects: the D1 YAML lists 30, each with 30 Contact-GraspNet grasp candidates.
   OBJECTS=shapes26 selects the 26 original Contact-GraspNet objects in the shape bank.
+  OBJECTS=shapes28 selects the ordered Level02 subset from the 45-object V4 bank.
   OBJECTS=shapes selects all 45, including the 19 geometric additions.
   Both use the same PointNet features and object-frame grasps for the original 26.
   OBJECTS=sugar_box (default) | OBJECTS=all (original 30) | OBJECTS=green_bowl,mug,... (or --object_name ...)
 Environment i gets object i % N (315 or 316 environments per object for shapes26 at 8192).
-The two shape sets write to DQ_teacher/d1-piper-pick-<shapes26|shapes>-ekf.
+The shape sets write to DQ_teacher/d1-piper-pick-<shapes26|shapes28|shapes>-ekf.
 One object keeps DQ_teacher/d1-piper-pick-<object>-ekf as the default output;
 all or a list uses DQ_teacher/d1-piper-pick-multi-ekf. TensorBoard then shows
 "SuccessRate / total" and "SuccessRate / <object>" (window: about 100 episodes per object).
@@ -73,17 +74,23 @@ Training-only pose prior (direct ESRA with --stable_grip and --hybrid_grasp off)
   --pose_prior_reward_mode absolute        original scores (default, AMP weight 0.5)
   --pose_prior_reward_mode rotation_delta  compare two rotations at the current TCP position
                                            (full or unconditional, sigmoid weight 4.0)
-  --pose_prior_step_reward_clip R          clamp weighted rotation deltas to [-R, R] (default 0.3)
+  --pose_prior_reward_mode stepwise        online successful poses and screened V4 examples
+                                           (--pose_prior full, centered sigmoid at full weight within 40 cm)
+  --joint_approach                         replace center approach and pointing with candidate pose progress
+  --no_pose_backoff                        stepwise with success examples only
+  --pose_prior_step_reward_clip R          clamp signed per-step rewards to [-R, R] (default 0.3)
 Mapping applies only to full, position and unconditional. For separate run directories
 use level02.sh v4 esra_pose_sigmoid, esra_pose_pos_sigmoid or esra_pose_uncond_sigmoid.
 For Level02 rotation deltas use OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_pose_delta.
 The groups esra_pose_delta_amp, esra_pose_delta_uncond and esra_pose_delta_w05 respectively
 switch to AMP, omit object features or reduce the weight to 0.5.
 Resume with the same reward mode and mapping. Older configs default to absolute scores.
-The reward ramps from 0 to full weight as the TCP approaches a candidate from
+Except for stepwise, the reward ramps from 0 to full weight as the TCP approaches a candidate from
 0.20 m to 0.10 m. The sum of positive rewards is capped at 5 per episode.
 Axis modes use --pose_prior_start_distance for segment length as well (default 0.20 m).
 Run with OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_axis.
+Stepwise Level02: OBJECTS=shapes28 SEED=44 bash DQ_high-level/level02.sh v4 esra_step.
+Controls: esra_joint, esra_step_no_joint, esra_step_no_backoff and esra_base.
 
 Level02 wheel contact (off by default).
   --wheel_table_penalty 0.05  deduct 0.05 once per control step with wheel-to-side-table contact
@@ -137,7 +144,7 @@ Level03-H (harder carrier dynamics; Level03 itself is unchanged):
 Environment overrides:
   PYTHON_BIN       Python from the activated dqwbc environment (default: python)
   LOW_POLICY_PATH  Alternative D1/Piper exported policy.onnx (default: path in YAML)
-  OBJECTS          Objects: one name, a comma-separated list, all, shapes26 or shapes (default: sugar_box)
+  OBJECTS          Objects: one name, a comma-separated list, all, shapes26, shapes28 or shapes (default: sugar_box)
   NUM_ENVS         Parallel environments (default: 8192)
   TIMESTEPS        Planned training steps (default: 120000)
   SEED             Random seed (default: 44)
@@ -186,7 +193,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     esac
 done
 if [[ -z "${objects//[[:space:],]/}" ]]; then
-    echo "OBJECTS/--object_name needs an object name, a comma-separated list, all, shapes26 or shapes" >&2
+    echo "OBJECTS/--object_name needs an object name, a comma-separated list, all, shapes26, shapes28 or shapes" >&2
     exit 2
 fi
 case "${level03_preset-}" in
@@ -196,7 +203,7 @@ case "${level03_preset-}" in
 esac
 cfg_file=data/cfg/DQ_teacher_d1_piper.yaml
 case "$objects" in
-    shapes|shapes26)
+    shapes|shapes26|shapes28)
         cfg_file="data/cfg/DQ_teacher_d1_piper_${objects}.yaml"
         default_experiment_dir="DQ_teacher/d1-piper-pick-${objects}-ekf${preset_suffix}"
         objects=all ;;

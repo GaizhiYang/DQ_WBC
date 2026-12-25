@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Level02. OBJECTS=shapes selects all 45 for training and eval.
+# Level02 v4 defaults to shapes28. OBJECTS=shapes selects all 45 for training and eval.
 # Feedback and single-head runs default to 45 objects. Other groups default to 26.
 set -euo pipefail
 cd "$(dirname "$0")"

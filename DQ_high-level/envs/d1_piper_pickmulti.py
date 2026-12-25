@@ -13,7 +13,7 @@ from isaacgym.torch_utils import (quat_apply, quat_rotate_inverse, quat_mul,
 
 from .b1z1_pickmulti import B1Z1PickMulti
 from modules.esra import validate_esra_layout
-from utils.config import pose_prior_config, validate_stable_grip_task
+from utils.config import ee_delta_limits, pose_prior_config, validate_stable_grip_task
 from utils.object_pose import object_pose_in_arm_frame, pose_to_rpy_observation
 from utils.table_collision import (read_chassis_boxes, table_chassis_contact,
                                    conveyor_chassis_contact, conveyor_wheel_contact,
@@ -72,7 +72,10 @@ class D1PiperPickMulti(B1Z1PickMulti):
         settings = cfg['env']
         self.pose_prior = None
         self.pose_metrics = None
+        self.joint_approach = None
         prior = pose_prior_config(settings)
+        if prior['jointApproach']:
+            cfg['reward']['scales']['ee_orn'] = 0.
         use_prior = prior['mode'] != 'off' and not kwargs.get('eval', False)
         if use_prior:
             # The per-episode limit applies AFTER weighting, inside PosePrior.step.
@@ -111,16 +114,24 @@ class D1PiperPickMulti(B1Z1PickMulti):
         kwargs['observe_gait_commands'] = False
         kwargs['mask_arm'] = False
         super().__init__(*args, **kwargs)
+        if prior['jointApproach']:
+            from utils.pose_prior import JointApproach
+            if not self.stable_grip_enabled or not self.grasps_in_tcp_frame:
+                raise ValueError('Joint approach requires stable grip and a Piper TCP shape bank')
+            self.joint_approach = JointApproach(self.T_grasp_in_obj, *ee_delta_limits(settings))
         if self.stable_grip_enabled and self.grasps_in_tcp_frame:
             from utils.pose_metrics import GraspPoseMetrics
             self.pose_metrics = GraspPoseMetrics(
                 self.T_grasp_in_obj, self.obj_list, self.success_window.window_size,
-                track_delta=use_prior and prior['rewardMode'] == 'rotation_delta')
+                track_delta=use_prior and prior['rewardMode'] == 'rotation_delta',
+                track_stepwise=use_prior and prior['rewardMode'] == 'stepwise',
+                init_quat=self.init_quat)
         if use_prior:
             from utils.pose_prior import PosePrior
             if not self.stable_grip_enabled or not self.grasps_in_tcp_frame or self.no_feature:
                 raise ValueError('Pose prior needs stable grip and a Piper TCP shape bank with features')
-            self.pose_prior = PosePrior(prior, self.features, self.T_grasp_in_obj)
+            self.pose_prior = PosePrior(prior, self.features, self.T_grasp_in_obj,
+                                        object_names=self.obj_list, shape_bank=settings['asset'].get('shapeBank'))
         if abs(self.dt - .02) > 1e-8:
             raise ValueError('D1 ONNX policy requires a 0.02 s low-level period')
 
@@ -267,6 +278,13 @@ class D1PiperPickMulti(B1Z1PickMulti):
         # Preserve the generic consecutive-sample counters for diagnostics only.
         count = torch.where(self._grip.valid, self.pick_counter + 1, 0)
         return count, torch.maximum(count, self.best_pick_counter), count > self.best_pick_counter, success
+
+    def _reward_approaching(self):
+        if getattr(self, 'joint_approach', None) is None:
+            return super()._reward_approaching()
+        reward = self.joint_approach.step(self._cube_root_states, self.ee_pos, self.ee_orn,
+                                          self._grip.pinched, self.reset_buf)
+        return reward, reward
 
     def _reward_pose_prior(self):
         # check_termination has already updated bilateral contact for this frame.
@@ -549,6 +567,12 @@ class D1PiperPickMulti(B1Z1PickMulti):
     def _reset_envs(self, env_ids):
         super()._reset_envs(env_ids)
         if len(env_ids):
+            # After tensor refresh and any reset retry, capture the actual
+            # initial pose, not the target command or the first action's result.
+            if getattr(self, 'joint_approach', None) is not None:
+                self.joint_approach.reset(env_ids, self._cube_root_states, self.ee_pos, self.ee_orn)
+            if getattr(self, 'pose_metrics', None) is not None:
+                self.pose_metrics.set_initial_pose(env_ids, self._cube_root_states)
             self._arm_ik_cache_step = None
             self.curr_ee_goal_cart[env_ids] = self.curr_ee_goal_cart.new_tensor(self.robot_spec.initial_ee_position)
             self.curr_ee_goal_orn_rpy[env_ids] = self.curr_ee_goal_orn_rpy.new_tensor(self.robot_spec.initial_ee_rpy)

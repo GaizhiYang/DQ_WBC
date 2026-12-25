@@ -863,6 +863,14 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self.success_window.extend(outcomes.cpu().tolist())
         if getattr(self, 'pose_metrics', None) is not None:
             self.pose_metrics.finish(env_ids, self.pick_success_recorded)
+        pool = getattr(getattr(self, 'pose_prior', None), 'pool', None)
+        if pool is not None:
+            # Keep normal failures and timeouts as policy controls. A damaged
+            # simulator state supplies neither a positive nor a control sample.
+            valid_ids = env_ids
+            if hasattr(self, 'physics_failed'):
+                valid_ids = env_ids[~self.physics_failed[env_ids].bool()]
+            pool.finish(valid_ids, self.pick_success_recorded)
         # Replace the snapshot so object-specific rates disappear when their
         # last sample leaves the global window. Logging is independent of W&B.
         metrics = self.success_window.metrics(self.obj_list)

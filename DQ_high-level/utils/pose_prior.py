@@ -1,9 +1,9 @@
 """Training-only grasp priors for measured TCP poses in the object frame.
 
-The geometric priors score the candidate bank directly. For learned priors,
-a reference and a policy sample always come from the same object. Source labels
-(+1, -1) carry no success or feasibility information. Only the discriminator
-sees these labels. The actor receives its original observations and PPO loss.
+The geometric priors score the candidate bank directly. Learned priors match
+objects across sources. Stepwise additionally matches distance and uses the
+eventual grip outcome to construct references. The actor receives its original
+observations and PPO loss.
 """
 from collections import deque
 import math
@@ -26,6 +26,40 @@ def object_tcp_pose(obj, ee_pos, ee_quat):
 def pose_vector(pos, rot):
     # Decimetres have a similar scale to the unit axes. Same 6D column order as ESRA.
     return torch.cat((pos * 10., rot[..., 0], rot[..., 1]), dim=-1)
+
+
+def joint_pose_error(pos, rot, candidates, metres_per_rad):
+    """Minimum joint error over whole TCP poses. Never mix two candidates."""
+    offset_sq = (candidates[..., :3, 3] - pos[:, None]).square().sum(-1)
+    trace = (rot[:, None] * candidates[..., :3, :3]).sum((-1, -2))
+    angle = ((trace - 1.) * .5).clamp(-1., 1.).acos()
+    return (offset_sq + (metres_per_rad * angle).square()).amin(1).sqrt()
+
+
+class JointApproach:
+    """One best-so-far distance per environment, in the moving object frame."""
+
+    def __init__(self, candidates, position_limit, rotation_limit):
+        self.candidates = candidates.float()
+        self.scale = position_limit / rotation_limit
+        self.best = self.candidates.new_zeros(len(candidates))
+        self.stopped = torch.zeros_like(self.best, dtype=torch.bool)
+
+    @torch.no_grad()
+    def reset(self, ids, obj, ee_pos, ee_quat):
+        pos, rot = object_tcp_pose(obj[ids], ee_pos[ids], ee_quat[ids])
+        self.best[ids] = joint_pose_error(pos, rot, self.candidates[ids], self.scale)
+        self.stopped[ids] = False
+
+    @torch.no_grad()
+    def step(self, obj, ee_pos, ee_quat, pinched, done):
+        self.stopped.logical_or_(pinched)
+        pos, rot = object_tcp_pose(obj, ee_pos, ee_quat)
+        error = joint_pose_error(pos, rot, self.candidates, self.scale)
+        progress = (self.best - error).clamp_min(0.)
+        torch.minimum(self.best, error, out=self.best)
+        # The task applies reward.scales.approaching exactly once.
+        return (10. * progress).tanh().masked_fill_(self.stopped | done.bool(), 0.)
 
 
 def style_reward(score, mapping='amp'):
@@ -96,7 +130,7 @@ class PoseDiscriminator(nn.Module):
 class PosePrior:
     """Fixed geometry or a discriminator held constant for each PPO rollout."""
 
-    def __init__(self, settings, features, candidates):
+    def __init__(self, settings, features, candidates, *, object_names=None, shape_bank=None):
         self.cfg = settings
         self.mapping = settings.get('mapping', 'amp')
         self.reward_mode = settings.get('rewardMode', 'absolute')
@@ -112,6 +146,7 @@ class PosePrior:
             self.has_previous = torch.zeros_like(self.stopped)
         self.discriminator = None
         self.updates = 0
+        self.pool = None
         if settings['mode'] == 'geometry' or settings['mode'] in POSE_AXIS_MODES:
             return
 
@@ -124,6 +159,16 @@ class PosePrior:
         self.generator = torch.Generator(device=device).manual_seed(torch.initial_seed())
         self.optimizer = torch.optim.Adam(self.discriminator.parameters(), lr=settings['learningRate'])
         self.samples = deque(maxlen=24)  # resized to the agent's rollout length on attachment
+        if self.reward_mode == 'stepwise':
+            from utils.pose_samples import PoseSamples
+            if settings['useBackoff']:
+                from utils.pose_backoff import backoff_references
+                ref, groups = backoff_references(shape_bank, object_names, self.candidates)
+            else:
+                ref = self.candidates.new_empty((0, 9))
+                groups = self.obj_ids.new_empty(0)
+            self.pool = PoseSamples(n, len(features), self.generator, ref, groups,
+                                    object_names=object_names)
 
     def attach(self, rollouts):
         self.samples = deque(maxlen=rollouts)
@@ -133,6 +178,24 @@ class PosePrior:
         self.stopped[ids] = False
         if self.reward_mode == 'rotation_delta':
             self.has_previous[ids] = False
+        if self.pool is not None:
+            self.pool.reset(ids)
+
+    def _stepwise_reward(self, raw):
+        # For equal source frequencies D=0 carries no evidence in either direction.
+        limit = self.cfg['stepRewardClip']
+        return ((style_reward(raw, self.mapping) - .2) * self.cfg['weight']).clamp(-limit, limit)
+
+    def _score_and_collect(self, ids, pos, rot, distance):
+        pose = pose_vector(pos, rot)
+        if self.updates:
+            raw = self.discriminator(self.features, self.obj_ids[ids], pose)
+            reward = self._stepwise_reward(raw)
+        else:
+            raw = distance.new_full(distance.shape, float('nan'))
+            reward = torch.zeros_like(distance)
+        self.pool.record(ids, pose, distance, raw)
+        return reward
 
     def _discriminator_score(self, ids, pos, rot):
         pose = pose_vector(pos, rot)
@@ -159,11 +222,14 @@ class PosePrior:
         offset_sq = (self.candidates[:, :, :3, 3] - p[:, None]).square().sum(-1)
         distance = offset_sq.amin(1).sqrt()
         outer, inner = self.cfg['startDistance'], self.cfg['fullDistance']
-        near = (distance < outer) & ~self.stopped & ~done.bool()
-        gate = ((outer - distance) / (outer - inner)).clamp(0., 1.)
+        inside = distance <= outer if self.pool is not None else distance < outer
+        near = inside & ~self.stopped & ~done.bool()
         reward = torch.zeros_like(distance)
         ids = near.nonzero(as_tuple=True)[0]
-        if ids.numel():
+        if ids.numel() and self.pool is not None:
+            reward[ids] = self._score_and_collect(ids, p[ids], r[ids], distance[ids])
+        elif ids.numel():
+            gate = ((outer - distance) / (outer - inner)).clamp(0., 1.)
             if self.cfg['mode'] in POSE_AXIS_MODES:
                 score = axis_reward(p[ids], r[ids], self.candidates[ids], outer,
                                     self.cfg['axisSigma'], self.cfg['mode'])
@@ -181,8 +247,8 @@ class PosePrior:
             reward.clamp_(-limit, limit)
         cap = self.cfg['episodeCap']
         reward = torch.minimum(reward, (cap - self.paid).clamp_min(0.))
-        # Negative deltas are still paid at the cap and never replenish the budget.
-        self.paid.add_(reward.clamp_min(0.) if self.reward_mode == 'rotation_delta' else reward)
+        # Signed rewards still pay penalties at the cap and never restore budget.
+        self.paid.add_(reward.clamp_min(0.))
         diagnostics['Pose prior / near fraction'] = near.float().mean()
         diagnostics['Pose prior / cap fraction'] = (self.paid >= cap).float().mean()
         diagnostics['Pose prior / weighted reward'] = reward.mean()
@@ -193,8 +259,11 @@ class PosePrior:
         choice = torch.randint(self.candidates.size(1), env_ids.shape, device=env_ids.device,
                                generator=self.generator)
         target = self.candidates[env_ids, choice]
-        ref = pose_vector(target[:, :3, 3], target[:, :3, :3]).requires_grad_(True)
-        obj_ids = self.obj_ids[env_ids]
+        ref = pose_vector(target[:, :3, 3], target[:, :3, :3])
+        return self._paired_loss(self.obj_ids[env_ids], ref, poses)
+
+    def _paired_loss(self, obj_ids, ref, poses):
+        ref = ref.detach().requires_grad_(True)
         # Keep both sources in one forward, under identical object conditioning.
         scores = self.discriminator(self.features, obj_ids.repeat(2), torch.cat((ref, poses)))
         pos, neg = scores.chunk(2)
@@ -220,7 +289,9 @@ class PosePrior:
         # Both probes are at a reference center, with the full gate and no episode cap.
         aligned_reward, turned_reward = style_reward(scores, self.mapping).chunk(2)
         gap = aligned_reward - turned_reward
-        if self.reward_mode == 'rotation_delta':
+        if self.pool is not None:
+            weighted_gap = (self._stepwise_reward(original) - self._stepwise_reward(rotated)).mean()
+        elif self.reward_mode == 'rotation_delta':
             # Hypothetical correction from the turned pose back to the reference.
             limit = self.cfg['stepRewardClip']
             weighted_gap = (self.cfg['weight'] * gap).clamp(-limit, limit).mean()
@@ -229,17 +300,32 @@ class PosePrior:
         return torch.stack(((original - rotated).mean(), weighted_gap))
 
     def update(self):
-        """Consume only the completed rollout's near-object, pre-grip policy samples."""
-        if not self.samples:
+        """Legacy runs use this rollout. Stepwise uses recent, settled outcomes."""
+        result = {}
+        if self.pool is not None:
+            result = self.pool.advance()
+            count = int(result['finished pose samples'])
+        elif not self.samples:
             return {'samples': 0}
-        env_ids, poses = (torch.cat(parts) for parts in zip(*self.samples))
-        self.samples.clear()
-        count = len(env_ids)
-        size = min(self.cfg['batchSize'], count)
+        else:
+            env_ids, poses = (torch.cat(parts) for parts in zip(*self.samples))
+            self.samples.clear()
+            count = len(env_ids)
+            size = min(self.cfg['batchSize'], count)
+        result['samples'] = count
         stats = []
+        synthetic = []
         for _ in range(self.cfg['updates']):
-            idx = torch.randint(count, (size,), device=env_ids.device, generator=self.generator)
-            loss, metrics = self._loss(env_ids[idx], poses[idx])
+            if self.pool is not None:
+                batch = self.pool.sample(self.cfg['batchSize'])
+                if batch is None:
+                    return result
+                objects, ref, policy, from_bank = batch
+                synthetic.append(from_bank)
+                loss, metrics = self._paired_loss(objects, ref, policy)
+            else:
+                idx = torch.randint(count, (size,), device=env_ids.device, generator=self.generator)
+                loss, metrics = self._loss(env_ids[idx], poses[idx])
             self.optimizer.zero_grad(set_to_none=True)
             loss.backward()
             nn.utils.clip_grad_norm_(self.discriminator.parameters(), 1., error_if_nonfinite=True)
@@ -247,12 +333,18 @@ class PosePrior:
             self.updates += 1
             stats.append(metrics)
         values = torch.cat((torch.stack(stats).mean(0), self._rotation_gaps())).tolist()
-        return dict(zip(('loss', 'reference score', 'policy score', 'gradient penalty',
-                         'rotation gap 90 deg', 'rotation reward gap 90 deg'), values),
-                    samples=count)
+        result.update(zip(('loss', 'reference score', 'policy score', 'gradient penalty',
+                           'rotation gap 90 deg', 'rotation reward gap 90 deg'), values))
+        if synthetic:
+            n_ref, n_near = torch.stack((torch.stack(synthetic).sum(), self.pool.near_pairs)).tolist()
+            result['V4 references per update'] = n_ref / len(stats)
+            if n_near:
+                result['V4 fraction within 20cm'] = n_ref / n_near
+        return result
 
     def state_dict(self):
         return {'mode': self.cfg['mode'], 'mapping': self.mapping, 'rewardMode': self.reward_mode,
+                'useBackoff': self.cfg.get('useBackoff', True),
                 'model': self.discriminator.state_dict(),
                 'optimizer': self.optimizer.state_dict(), 'updates': self.updates,
                 'generator': self.generator.get_state()}
@@ -265,10 +357,14 @@ class PosePrior:
             raise ValueError('Checkpoint and configured pose prior mappings differ')
         if state.get('rewardMode', 'absolute') != self.reward_mode:
             raise ValueError('Checkpoint and configured pose prior reward modes differ')
+        if self.pool is not None and state.get('useBackoff', True) != self.cfg['useBackoff']:
+            raise ValueError('Checkpoint and configured backoff settings differ')
         self.discriminator.load_state_dict(state['model'])
         self.optimizer.load_state_dict(state['optimizer'])
         self.updates = int(state['updates'])
         self.generator.set_state(state['generator'].cpu())
         self.samples.clear()
+        if self.pool is not None:
+            self.pool.clear()
         # Simulator episodes are never restored from a learner checkpoint.
         self.reset(slice(None))
