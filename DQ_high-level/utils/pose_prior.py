@@ -134,6 +134,7 @@ class PosePrior:
         self.cfg = settings
         self.mapping = settings.get('mapping', 'amp')
         self.reward_mode = settings.get('rewardMode', 'absolute')
+        self.guarded = settings.get('guardedStep', False)
         self.candidates = candidates.float()  # [env,30,4,4], V4 already in TCP axes
         device = candidates.device
         n = len(candidates)
@@ -167,8 +168,13 @@ class PosePrior:
             else:
                 ref = self.candidates.new_empty((0, 9))
                 groups = self.obj_ids.new_empty(0)
-            self.pool = PoseSamples(n, len(features), self.generator, ref, groups,
-                                    object_names=object_names)
+            if self.guarded:
+                from utils.guarded_pose_samples import GuardedPoseSamples
+                self.pool = GuardedPoseSamples(n, len(features), self.generator, ref, groups,
+                                               object_names=object_names, settings=settings)
+            else:
+                self.pool = PoseSamples(n, len(features), self.generator, ref, groups,
+                                        object_names=object_names)
 
     def attach(self, rollouts):
         self.samples = deque(maxlen=rollouts)
@@ -186,9 +192,21 @@ class PosePrior:
         limit = self.cfg['stepRewardClip']
         return ((style_reward(raw, self.mapping) - .2) * self.cfg['weight']).clamp(-limit, limit)
 
-    def _score_and_collect(self, ids, pos, rot, distance):
+    def _score_and_collect(self, ids, pos, rot, distance, allowed=None):
         pose = pose_vector(pos, rot)
-        if self.updates:
+        if self.guarded:
+            # Keep gathering policy frames even while scoring is disabled.
+            # Missing scores must not dilute the success/failure gap metric.
+            if allowed is None:
+                allowed = self.pool.allowed(self.obj_ids[ids], distance)
+            raw = distance.new_full(distance.shape, float('nan'))
+            reward = torch.zeros_like(distance)
+            active = allowed.nonzero(as_tuple=True)[0]
+            if active.numel():
+                scores = self.discriminator(self.features, self.obj_ids[ids[active]], pose[active])
+                raw[active] = scores
+                reward[active] = self._stepwise_reward(scores)
+        elif self.updates:
             raw = self.discriminator(self.features, self.obj_ids[ids], pose)
             reward = self._stepwise_reward(raw)
         else:
@@ -226,8 +244,11 @@ class PosePrior:
         near = inside & ~self.stopped & ~done.bool()
         reward = torch.zeros_like(distance)
         ids = near.nonzero(as_tuple=True)[0]
+        allowed = None
+        if self.guarded:
+            allowed = self.pool.allowed(self.obj_ids[ids], distance[ids])
         if ids.numel() and self.pool is not None:
-            reward[ids] = self._score_and_collect(ids, p[ids], r[ids], distance[ids])
+            reward[ids] = self._score_and_collect(ids, p[ids], r[ids], distance[ids], allowed)
         elif ids.numel():
             gate = ((outer - distance) / (outer - inner)).clamp(0., 1.)
             if self.cfg['mode'] in POSE_AXIS_MODES:
@@ -252,6 +273,9 @@ class PosePrior:
         diagnostics['Pose prior / near fraction'] = near.float().mean()
         diagnostics['Pose prior / cap fraction'] = (self.paid >= cap).float().mean()
         diagnostics['Pose prior / weighted reward'] = reward.mean()
+        if self.guarded:
+            diagnostics['Pose prior / scored fraction'] = allowed.sum() / len(distance)
+            diagnostics['Pose prior / payouts outside trained groups'] = ((reward[ids] != 0) & ~allowed).sum()
         return reward
 
     def _loss(self, env_ids, poses):
@@ -319,7 +343,7 @@ class PosePrior:
             if self.pool is not None:
                 batch = self.pool.sample(self.cfg['batchSize'])
                 if batch is None:
-                    return result
+                    break
                 objects, ref, policy, from_bank = batch
                 synthetic.append(from_bank)
                 loss, metrics = self._paired_loss(objects, ref, policy)
@@ -330,8 +354,15 @@ class PosePrior:
             loss.backward()
             nn.utils.clip_grad_norm_(self.discriminator.parameters(), 1., error_if_nonfinite=True)
             self.optimizer.step()
+            if self.guarded:
+                self.pool.mark_trained(from_bank)
             self.updates += 1
             stats.append(metrics)
+        if self.guarded:
+            result.update(self.pool.training_stats(len(stats)))
+            result['pairs this rollout'] = sum(mask.numel() for mask in synthetic)
+        if not stats:
+            return result
         values = torch.cat((torch.stack(stats).mean(0), self._rotation_gaps())).tolist()
         result.update(zip(('loss', 'reference score', 'policy score', 'gradient penalty',
                            'rotation gap 90 deg', 'rotation reward gap 90 deg'), values))
@@ -344,6 +375,7 @@ class PosePrior:
 
     def state_dict(self):
         return {'mode': self.cfg['mode'], 'mapping': self.mapping, 'rewardMode': self.reward_mode,
+                'guardedStep': self.guarded, 'coldStartV4': self.cfg.get('coldStartV4', True),
                 'useBackoff': self.cfg.get('useBackoff', True),
                 'model': self.discriminator.state_dict(),
                 'optimizer': self.optimizer.state_dict(), 'updates': self.updates,
@@ -359,6 +391,9 @@ class PosePrior:
             raise ValueError('Checkpoint and configured pose prior reward modes differ')
         if self.pool is not None and state.get('useBackoff', True) != self.cfg['useBackoff']:
             raise ValueError('Checkpoint and configured backoff settings differ')
+        if (state.get('guardedStep', False) != self.guarded or
+                (self.guarded and state.get('coldStartV4', True) != self.cfg['coldStartV4'])):
+            raise ValueError('Checkpoint and configured guarded step settings differ')
         self.discriminator.load_state_dict(state['model'])
         self.optimizer.load_state_dict(state['optimizer'])
         self.updates = int(state['updates'])

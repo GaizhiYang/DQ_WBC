@@ -149,9 +149,12 @@ class PoseSamples:
         self.bins = bins.argsort(dim=1, descending=True)
         metrics['eligible groups'] = available.sum()
         metrics['eligible objects'] = (self.bin_count > 0).sum()
+        return self._summary(metrics, len(groups))
+
+    def _summary(self, metrics, finished):
         # Transfer the small diagnostic vector only once, never per minibatch.
         out = dict(zip(metrics, torch.stack(list(metrics.values())).float().tolist()))
-        out['finished pose samples'] = float(groups.numel())
+        out['finished pose samples'] = float(finished)
         self.num_available = int(out['eligible objects'])
         for prefix in ('', 'sugar_box / '):
             if out.get(prefix + 'score gap groups') == 0:

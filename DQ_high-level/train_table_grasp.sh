@@ -39,6 +39,7 @@ declare -A prior_modes=(
     [esra_pose_delta]=full [esra_pose_delta_amp]=full [esra_pose_delta_w05]=full
     [esra_pose_delta_uncond]=unconditional
     [esra_step]=full [esra_joint]=off [esra_step_no_joint]=full [esra_step_no_backoff]=full
+    [esra_step_v2]=full [esra_step_v2_no_cold]=full [esra_step_v2_no_joint]=full [esra_step_v2_no_backoff]=full
     [esra_axis]=axis [esra_axis_no_lateral]=axis_no_lateral [esra_axis_no_approach]=axis_no_approach
     [esra_axis_no_closing]=axis_no_closing [esra_axis_endpoint]=axis_endpoint
 )
@@ -80,10 +81,14 @@ case "$method" in
                 variant+=(--joint_approach)
             elif [[ $group == esra_step* ]]; then
                 variant+=(--pose_prior_reward_mode stepwise)
-                if [[ $group == esra_step_no_joint ]]; then variant+=(--no_joint_approach)
+                if [[ $group == *_no_joint ]]; then variant+=(--no_joint_approach)
                 else variant+=(--joint_approach); fi
-                if [[ $group == esra_step_no_backoff ]]; then variant+=(--no_pose_backoff)
+                if [[ $group == *_no_backoff ]]; then variant+=(--no_pose_backoff)
                 else variant+=(--pose_backoff); fi
+                if [[ $group == esra_step_v2* ]]; then
+                    variant+=(--guarded_step)
+                    if [[ $group == esra_step_v2_no_cold ]]; then variant+=(--no_cold_start_v4); fi
+                fi
             fi
             if [[ $group == esra_pose_delta* ]]; then
                 mapping=sigmoid
@@ -109,6 +114,7 @@ case "$method" in
         echo "Sigmoid rewards: esra_pose_sigmoid esra_pose_pos_sigmoid esra_pose_uncond_sigmoid" >&2
         echo "Rotation deltas: esra_pose_delta esra_pose_delta_amp esra_pose_delta_uncond esra_pose_delta_w05" >&2
         echo "Stepwise ESRA: esra_step esra_joint esra_step_no_joint esra_step_no_backoff" >&2
+        echo "Guarded stepwise ESRA: esra_step_v2 esra_step_v2_no_cold esra_step_v2_no_joint esra_step_v2_no_backoff" >&2
         echo "Approach scoring: esra_axis esra_axis_no_lateral esra_axis_no_approach esra_axis_no_closing esra_axis_endpoint" >&2
         if [[ $level == Level02 ]]; then echo "Level02 also supports no_prediction esra_no_prediction no_contact" >&2; fi
         exit 2 ;;

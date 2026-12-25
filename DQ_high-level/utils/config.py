@@ -545,6 +545,7 @@ POSE_PRIOR_REWARD_MODES = ("absolute", "rotation_delta", "stepwise")
 POSE_PRIOR_DEFAULTS = {
     "mode": "off", "mapping": "amp", "weight": 0.5, "startDistance": 0.20, "fullDistance": 0.10,
     "rewardMode": "absolute", "stepRewardClip": 0.3, "jointApproach": False, "useBackoff": True,
+    "guardedStep": False, "coldStartV4": True,
     "episodeCap": 5.0, "batchSize": 1024, "updates": 4, "learningRate": 1.e-4,
     "gradientPenalty": 10.0, "axisSigma": 0.05,
 }
@@ -552,6 +553,7 @@ POSE_PRIOR_ARGS = {
     "mapping": "pose_prior_mapping", "axisSigma": "pose_prior_axis_sigma",
     "rewardMode": "pose_prior_reward_mode", "stepRewardClip": "pose_prior_step_reward_clip",
     "jointApproach": "joint_approach", "useBackoff": "pose_backoff",
+    "guardedStep": "guarded_step", "coldStartV4": "cold_start_v4",
     "mode": "pose_prior", "weight": "pose_prior_weight", "startDistance": "pose_prior_start_distance",
     "fullDistance": "pose_prior_full_distance", "episodeCap": "pose_prior_episode_cap",
     "batchSize": "pose_prior_batch_size", "updates": "pose_prior_updates",
@@ -566,7 +568,10 @@ def pose_prior_config(env_cfg, overrides=None):
         raise ValueError(f"env.posePrior expects a mapping with keys from {sorted(POSE_PRIOR_DEFAULTS)}")
     if overrides and overrides.get("mode") == "off":
         # Clear discriminator-specific choices inherited from a training YAML.
-        overrides = {"rewardMode": "absolute", "useBackoff": True, **overrides}
+        overrides = {"rewardMode": "absolute", "useBackoff": True, "guardedStep": False, **overrides}
+    if overrides and overrides.get("guardedStep") is False:
+        # An explicit return to the old method also drops a saved cold-start ablation.
+        overrides = {"coldStartV4": True, **overrides}
     explicit = {**supplied, **(overrides or {})}
     settings = dict(POSE_PRIOR_DEFAULTS)
     if explicit.get("rewardMode") == "rotation_delta":
@@ -584,9 +589,16 @@ def pose_prior_config(env_cfg, overrides=None):
         raise ValueError(f"env.posePrior.rewardMode must be one of {POSE_PRIOR_REWARD_MODES}")
     if settings["rewardMode"] == "rotation_delta" and settings["mode"] not in ("full", "unconditional"):
         raise ValueError("env.posePrior.rewardMode rotation_delta requires --pose_prior full or unconditional")
-    for name in ("jointApproach", "useBackoff"):
+    for name in ("jointApproach", "useBackoff", "guardedStep", "coldStartV4"):
         if type(settings[name]) is not bool:
             raise ValueError(f"env.posePrior.{name} must be a boolean")
+    if settings["guardedStep"]:
+        if settings["rewardMode"] != "stepwise":
+            raise ValueError("--guarded_step requires env.posePrior.rewardMode stepwise")
+        if not settings["useBackoff"]:
+            settings["coldStartV4"] = False  # No reference bank is available.
+    elif not settings["coldStartV4"]:
+        raise ValueError("--no_cold_start_v4 requires --guarded_step")
     if settings["rewardMode"] == "stepwise":
         # The sample bins end at 40 cm and the zero-score offset is specific to sigmoid.
         if settings["mode"] != "full" or settings["mapping"] != "sigmoid" or settings["startDistance"] != .40:
@@ -597,6 +609,8 @@ def pose_prior_config(env_cfg, overrides=None):
     for name in ("batchSize", "updates"):
         if type(settings[name]) is not int or settings[name] <= 0:
             raise ValueError(f"env.posePrior.{name} must be a positive integer")
+    if settings["guardedStep"] and settings["batchSize"] < 5:
+        raise ValueError("env.posePrior.batchSize must be at least 5 for --guarded_step (one complete pack)")
     for name in ("weight", "startDistance", "fullDistance", "episodeCap", "learningRate", "gradientPenalty",
                  "axisSigma", "stepRewardClip"):
         value = settings[name]
@@ -1786,9 +1800,16 @@ def get_parser():
                         help="Mix V4 endpoint and backoff references into stepwise positives within 20 cm.")
     parser.add_argument("--no_pose_backoff", dest="pose_backoff", action="store_false",
                         help="Use only online success references for stepwise positives at every distance.")
-    parser.set_defaults(joint_approach=None, pose_backoff=None)
+    parser.add_argument("--guarded_step", dest="guarded_step", action="store_true",
+                        help="Enable stepwise discriminator rewards only for supported object and distance groups.")
+    parser.add_argument("--no_guarded_step", dest="guarded_step", action="store_false")
+    parser.add_argument("--cold_start_v4", dest="cold_start_v4", action="store_true",
+                        help="Use V4 references to start guarded training within 20 cm before enough successes.")
+    parser.add_argument("--no_cold_start_v4", dest="cold_start_v4", action="store_false",
+                        help="Wait for sufficient online successes before using the V4 mixture.")
+    parser.set_defaults(joint_approach=None, pose_backoff=None, guarded_step=None, cold_start_v4=None)
     for key, option in POSE_PRIOR_ARGS.items():
-        if key not in ("mode", "mapping", "rewardMode", "jointApproach", "useBackoff"):
+        if key not in ("mode", "mapping", "rewardMode") and type(POSE_PRIOR_DEFAULTS[key]) is not bool:
             parser.add_argument("--" + option, type=type(POSE_PRIOR_DEFAULTS[key]), default=None,
                                 help=f"Override env.posePrior.{key} during training.")
     parser.add_argument("--hybrid_grasp", nargs="?", const=True, type=_hybrid_grasp_mode, metavar="on|wide|off",

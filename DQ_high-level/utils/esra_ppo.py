@@ -393,3 +393,5 @@ class ESRAPPO(PPO):
         if prior is not None:
             for name, value in prior.update().items():
                 self.track_data("Pose prior / " + name, value)
+            if prior.guarded:
+                self.track_data_latest("Pose prior / cumulative updates", prior.updates)

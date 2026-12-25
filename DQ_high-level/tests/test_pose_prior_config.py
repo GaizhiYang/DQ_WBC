@@ -25,6 +25,8 @@ GROUPS = {"esra_base": "off", "esra_pose": "full", "esra_pose_pos": "position",
           "esra_axis_endpoint": "axis_endpoint"}
 STEPWISE = {"esra_step": ("full", True, True), "esra_joint": ("off", True, True),
             "esra_step_no_joint": ("full", False, True), "esra_step_no_backoff": ("full", True, False)}
+GUARDED = {"esra_step_v2": ("full", True, True), "esra_step_v2_no_cold": ("full", True, True),
+           "esra_step_v2_no_joint": ("full", False, True), "esra_step_v2_no_backoff": ("full", True, False)}
 DELTAS = {"esra_pose_delta": ("full", "sigmoid", 4.0),
           "esra_pose_delta_amp": ("full", "amp", 4.0),
           "esra_pose_delta_uncond": ("unconditional", "sigmoid", 4.0),
@@ -37,10 +39,10 @@ def resolve(argv, cfg=None, *, is_eval=False):
     return cfg["env"]["posePrior"]
 
 
-def launch(group, *extra):
+def launch(group, *extra, objects="shapes"):
     line = subprocess.check_output(
         ["bash", str(ROOT / "level02.sh"), "v4", group, "--dry-run", *extra], cwd="/tmp", text=True,
-        env=dict(os.environ, OBJECTS="shapes", SEED="44", RUN_NAME=""))
+        env=dict(os.environ, OBJECTS=objects, SEED="44", RUN_NAME=""))
     return config.get_params(shlex.split(line.split("train_multistate_DQ_teacher.py ", 1)[1]))
 
 
@@ -59,7 +61,8 @@ class PosePriorConfigTests(unittest.TestCase):
         self.assertEqual(resolve(COMMON + opts, cfg),
                          dict(mode="full", mapping="amp", weight=.3, startDistance=.25, fullDistance=.07, episodeCap=3.,
                               batchSize=512, updates=2, learningRate=.0003, gradientPenalty=0., axisSigma=.05,
-                              rewardMode="absolute", stepRewardClip=.3, jointApproach=False, useBackoff=True))
+                              rewardMode="absolute", stepRewardClip=.3, jointApproach=False, useBackoff=True,
+                              guardedStep=False, coldStartV4=True))
         self.assertEqual(resolve(COMMON + ["--pose_prior", "off"], cfg)["mode"], "off")
 
     def test_invalid_prior_parameters_and_task(self):
@@ -142,9 +145,43 @@ class PosePriorConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no_margin_keep_tracking"):
             config.apply_margin_config(cfg, args)
 
+    def test_guarded_config_and_shape_subset(self):
+        flags = COMMON + ["--pose_prior", "full", "--pose_prior_reward_mode", "stepwise"]
+        base = resolve(flags)
+        guarded = dict(base, guardedStep=True)
+        self.assertEqual(resolve(flags + ["--guarded_step"]), guarded)
+        with self.assertRaisesRegex(ValueError, "batchSize.*at least 5"):
+            resolve(flags + ["--guarded_step", "--pose_prior_batch_size", "4"])
+        self.assertEqual(resolve(flags + ["--guarded_step", "--pose_prior_batch_size", "5"])["batchSize"], 5)
+        self.assertEqual(resolve(flags + ["--pose_prior_batch_size", "1"])["batchSize"], 1)
+        self.assertEqual(resolve(flags + ["--guarded_step", "--no_cold_start_v4"]),
+                         dict(guarded, coldStartV4=False))
+        self.assertEqual(resolve(flags + ["--guarded_step", "--no_pose_backoff"]),
+                         dict(guarded, useBackoff=False, coldStartV4=False))
+        cfg = config.load_cfg(SPEC)
+        cfg["env"]["posePrior"].update(mode="full", rewardMode="stepwise", guardedStep=True, coldStartV4=False)
+        self.assertEqual(resolve(COMMON, cfg), dict(guarded, coldStartV4=False))
+        self.assertEqual(resolve(COMMON + ["--cold_start_v4"], cfg), guarded)
+        self.assertEqual(resolve(COMMON + ["--no_guarded_step"], cfg), base)
+        for key, value in (("guardedStep", 1), ("coldStartV4", "false")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "boolean"):
+                config.pose_prior_config({"posePrior": {**guarded, key: value}})
+        for reward_mode in ("absolute", "rotation_delta"):
+            with self.assertRaisesRegex(ValueError, "guarded_step"):
+                resolve(flags + ["--pose_prior_reward_mode", reward_mode, "--guarded_step"])
+        with self.assertRaisesRegex(ValueError, "no_cold_start_v4"):
+            resolve(flags + ["--no_cold_start_v4"])
+        for group in GUARDED:
+            with self.subTest(group=group):
+                args = launch(group, objects="shapes28")
+                cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
+                self.assertTrue(cfg["env"]["posePrior"]["guardedStep"])
+                self.assertEqual(len(cfg["env"]["asset"]["asset_multi"]), 28)
+                self.assertTrue(args.wandb_name.endswith("_level02_shapes28_s44"))
+
     def test_stepwise_presets_and_resume(self):
         names = set()
-        for group, (mode, joint, backoff) in STEPWISE.items():
+        for group, (mode, joint, backoff) in {**STEPWISE, **GUARDED}.items():
             with self.subTest(group=group), tempfile.TemporaryDirectory() as tmp:
                 args = launch(group)
                 self.assertNotIn(args.wandb_name, names)
@@ -162,6 +199,8 @@ class PosePriorConfigTests(unittest.TestCase):
                 expected = dict(config.POSE_PRIOR_DEFAULTS, mode=mode, jointApproach=joint, useBackoff=backoff)
                 if mode == "full":
                     expected.update(mapping="sigmoid", rewardMode="stepwise", startDistance=.40)
+                if group in GUARDED:
+                    expected.update(guardedStep=True, coldStartV4=group != "esra_step_v2_no_cold" and backoff)
                 self.assertEqual(env["posePrior"], expected)
                 self.assertEqual(env["stableGrip"], dict(config.STABLE_GRIP_DEFAULTS, enabled=True))
                 self.assertEqual(env["asset"]["shapeBank"], "data/asset/d1_shapes/inputs_v4_45.npz")
@@ -170,6 +209,11 @@ class PosePriorConfigTests(unittest.TestCase):
                 # Save resolved arguments in the same way as the training entrypoint.
                 for key, flag in config.POSE_PRIOR_ARGS.items():
                     setattr(args, flag, expected[key])
+                if group in STEPWISE:
+                    # Older stepwise runs have neither the guarded YAML keys nor the resolved CLI fields.
+                    for key in ("guardedStep", "coldStartV4"):
+                        del cfg["env"]["posePrior"][key]
+                        delattr(args, config.POSE_PRIOR_ARGS[key])
                 run = Path(tmp)
                 (run / "teacher_run.json").write_text(json.dumps({"config_file": "saved.yaml", "arguments": vars(args)}))
                 (run / "saved.yaml").write_text(yaml.safe_dump(cfg))
@@ -180,6 +224,11 @@ class PosePriorConfigTests(unittest.TestCase):
                     resolve(resume + ["--no_joint_approach" if joint else "--joint_approach"])
                 with self.assertRaisesRegex(ValueError, "conflicts"):
                     resolve(resume + ["--no_pose_backoff" if backoff else "--pose_backoff"])
+                with self.assertRaisesRegex(ValueError, "guarded_step.*conflicts"):
+                    resolve(resume + ["--no_guarded_step" if group in GUARDED else "--guarded_step"])
+                if group in GUARDED:
+                    with self.assertRaisesRegex(ValueError, "cold_start_v4.*conflicts"):
+                        resolve(resume + ["--no_cold_start_v4" if expected["coldStartV4"] else "--cold_start_v4"])
                 self.assertEqual(resolve(checkpoint, cfg, is_eval=True), config.POSE_PRIOR_DEFAULTS)
                 (run / "saved.yaml").unlink()
                 self.assertEqual(resolve(resume), expected)
@@ -293,7 +342,7 @@ class PosePriorConfigTests(unittest.TestCase):
                                       capture_output=True, text=True, cwd="/tmp")
 
             expected = f"{ROOT}/../third_party/skrl:/unrelated/checkout"
-            for group in (*GROUPS, *DELTAS, *STEPWISE):
+            for group in (*GROUPS, *DELTAS, *STEPWISE, *GUARDED):
                 out = run("eval", group)
                 self.assertEqual(out.returncode, 0, out.stderr)
                 self.assertIn(expected, out.stdout.splitlines())

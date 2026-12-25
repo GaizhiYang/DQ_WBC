@@ -917,6 +917,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
             if args.pose_prior_reward_mode == "stepwise":
                 wandb.save("utils/pose_samples.py", policy="now")
                 wandb.save("utils/pose_backoff.py", policy="now")
+                if args.guarded_step:
+                    wandb.save("utils/guarded_pose_samples.py", policy="now")
         if args.hybrid_grasp:
             for source in ('modules/hybrid_grasp.py', 'utils/hybrid_ppo.py'):
                 wandb.save(source, policy='now')
