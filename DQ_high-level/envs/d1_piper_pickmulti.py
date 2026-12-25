@@ -13,7 +13,7 @@ from isaacgym.torch_utils import (quat_apply, quat_rotate_inverse, quat_mul,
 
 from .b1z1_pickmulti import B1Z1PickMulti
 from modules.esra import validate_esra_layout
-from utils.config import validate_stable_grip_task
+from utils.config import pose_prior_config, validate_stable_grip_task
 from utils.object_pose import object_pose_in_arm_frame, pose_to_rpy_observation
 from utils.table_collision import (read_chassis_boxes, table_chassis_contact,
                                    conveyor_chassis_contact, conveyor_wheel_contact,
@@ -72,8 +72,8 @@ class D1PiperPickMulti(B1Z1PickMulti):
         settings = cfg['env']
         self.pose_prior = None
         self.pose_metrics = None
-        prior = settings.get('posePrior', {})
-        use_prior = prior.get('mode', 'off') != 'off' and not kwargs.get('eval', False)
+        prior = pose_prior_config(settings)
+        use_prior = prior['mode'] != 'off' and not kwargs.get('eval', False)
         if use_prior:
             # The per-episode limit applies AFTER weighting, inside PosePrior.step.
             cfg['reward']['scales']['pose_prior'] = 1.
@@ -113,8 +113,9 @@ class D1PiperPickMulti(B1Z1PickMulti):
         super().__init__(*args, **kwargs)
         if self.stable_grip_enabled and self.grasps_in_tcp_frame:
             from utils.pose_metrics import GraspPoseMetrics
-            self.pose_metrics = GraspPoseMetrics(self.T_grasp_in_obj, self.obj_list,
-                                                 self.success_window.window_size)
+            self.pose_metrics = GraspPoseMetrics(
+                self.T_grasp_in_obj, self.obj_list, self.success_window.window_size,
+                track_delta=use_prior and prior['rewardMode'] == 'rotation_delta')
         if use_prior:
             from utils.pose_prior import PosePrior
             if not self.stable_grip_enabled or not self.grasps_in_tcp_frame or self.no_feature:
@@ -272,6 +273,8 @@ class D1PiperPickMulti(B1Z1PickMulti):
         reward = self.pose_prior.step(self._cube_root_states, self.ee_pos, self.ee_orn,
                                       self._grip.pinched, self.reset_buf,
                                       self.extras.setdefault('diagnostics', {}))
+        if self.pose_metrics is not None:
+            self.pose_metrics.record_reward(reward)
         return reward, reward
 
     def _reward_grip(self):
@@ -474,6 +477,8 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self.curr_ee_goal_orn_rpy[ids] = torch.stack(euler_from_quat(quaternion), -1)
 
     def pre_physics_step(self, action_tensor):
+        if getattr(self, 'pose_metrics', None) is not None:
+            self.pose_metrics.begin_step(self.ee_orn)
         if hasattr(self, 'wheel_table_collision'):
             # One penalty per high-level action, even for a brief 5 ms impact.
             self.wheel_table_collision.zero_()

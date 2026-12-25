@@ -33,6 +33,8 @@ declare -A prior_modes=(
     [esra_base]=off [esra_pose]=full [esra_pose_pos]=position
     [esra_pose_uncond]=unconditional [esra_geo]=geometry
     [esra_pose_sigmoid]=full [esra_pose_pos_sigmoid]=position [esra_pose_uncond_sigmoid]=unconditional
+    [esra_pose_delta]=full [esra_pose_delta_amp]=full [esra_pose_delta_w05]=full
+    [esra_pose_delta_uncond]=unconditional
     [esra_axis]=axis [esra_axis_no_lateral]=axis_no_lateral [esra_axis_no_approach]=axis_no_approach
     [esra_axis_no_closing]=axis_no_closing [esra_axis_endpoint]=axis_endpoint
 )
@@ -70,6 +72,14 @@ case "$method" in
         if [[ -n $prior ]]; then
             prefix=${group}_aligned_limit
             variant+=(--pose_prior "$prior")
+            if [[ $group == esra_pose_delta* ]]; then
+                mapping=sigmoid
+                weight=4.0
+                if [[ $group == esra_pose_delta_amp ]]; then mapping=amp; fi
+                if [[ $group == esra_pose_delta_w05 ]]; then weight=0.5; fi
+                variant+=(--pose_prior_reward_mode rotation_delta --pose_prior_mapping "$mapping"
+                          --pose_prior_weight "$weight")
+            fi
             # The original groups continue to accept the YAML or an explicit CLI mapping.
             if [[ $group == *_sigmoid ]]; then variant+=(--pose_prior_mapping sigmoid); fi
         fi ;;
@@ -84,6 +94,7 @@ case "$method" in
         echo "$level groups: wide esra nearest current no_lock no_pose no_pos no_rot no_feedback rot_feedback j5_feedback no_margin no_limit dual" >&2
         echo "ESRA pose comparisons: esra_base esra_pose esra_pose_pos esra_pose_uncond esra_geo" >&2
         echo "Sigmoid rewards: esra_pose_sigmoid esra_pose_pos_sigmoid esra_pose_uncond_sigmoid" >&2
+        echo "Rotation deltas: esra_pose_delta esra_pose_delta_amp esra_pose_delta_uncond esra_pose_delta_w05" >&2
         echo "Approach scoring: esra_axis esra_axis_no_lateral esra_axis_no_approach esra_axis_no_closing esra_axis_endpoint" >&2
         if [[ $level == Level02 ]]; then echo "Level02 also supports no_prediction esra_no_prediction no_contact" >&2; fi
         exit 2 ;;

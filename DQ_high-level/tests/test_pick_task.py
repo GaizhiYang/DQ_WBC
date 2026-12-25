@@ -20,7 +20,8 @@ from envs.d1_piper_pickmulti import D1PiperPickMulti
 from utils.pick_success import RollingEpisodeSuccess
 from utils.stable_grip import StableGrip
 from utils.pose_metrics import GraspPoseMetrics
-from utils.config import STABLE_GRIP_DEFAULTS, STABLE_GRIP_SCALES
+from utils.pose_prior import PosePrior
+from utils.config import STABLE_GRIP_DEFAULTS, STABLE_GRIP_SCALES, pose_prior_config
 
 
 def make_task(eval_mode=False, reward_scales=None, num_envs=1, wandb_enabled=False,
@@ -92,6 +93,40 @@ def enable_sgs(task, config_ids, family_ids=(0, 1, 2),
 
 
 class PickTaskTests(unittest.TestCase):
+    def test_rotation_delta_actual_task_rewards_and_terminal_statistics(self):
+        task = make_task(reward_scales={'pose_prior': 1.}, task_type=D1PiperPickMulti)
+        task.stable_grip_enabled = True
+        task._grip = StableGrip(1, 'cpu', STABLE_GRIP_DEFAULTS, .02)
+        task.grip_hold_seconds = task._grip.hold_seconds
+        task._grip_fingers = torch.tensor([0, 1])
+        task._grip_hulls = torch.tensor([[[0.], [0.], [-.045]]])
+        task._contact_forces = torch.zeros(1, 2, 3)
+        task.control_freq_low = 7
+        task.dt = .02
+        bank = torch.eye(4).repeat(1, 30, 1, 1)
+        settings = pose_prior_config({}, dict(mode='full', rewardMode='rotation_delta'))
+        task.pose_metrics = GraspPoseMetrics(bank, task.obj_list, 10, track_delta=True)
+        task.pose_prior = PosePrior(settings, torch.zeros(1, 1024), bank)
+        task.pose_prior.discriminator = lambda features, ids, pose: .1 * pose[:, 4]
+        task.pose_prior.updates = 1
+        task.ee_orn = torch.tensor([[0., 0., 0., 1.]])
+        task.progress_buf.fill_(96)
+        # Last turn counts towards motion, but a terminal frame earns no prior.
+        for yaw, expected in [(0., 0.), (90., .3), (0., -.3), (90., 0.)]:
+            task.pose_metrics.begin_step(task.ee_orn)
+            half = math.radians(yaw) / 2
+            task.ee_orn[0, 2:] = torch.tensor([math.sin(half), math.cos(half)])
+            self.assertAlmostEqual(step_task(task).item(), expected)
+        self.assertTrue(task.timeout_buf.item())
+        data = task.pose_metrics.metrics()
+        prefix = 'Grasp pose / sugar_box / '
+        self.assertAlmostEqual(data[prefix + 'positive rotation reward per episode'], .3)
+        self.assertAlmostEqual(data[prefix + 'negative rotation reward per episode'], -.3)
+        self.assertAlmostEqual(data[prefix + 'TCP rotation per episode (deg)'], 270., places=3)
+        task.curr_height = task.highest_object = torch.zeros(1)
+        task._reset_pick_state(torch.tensor([0]))
+        self.assertFalse(task.pose_prior.paid.any() or task.pose_metrics.totals.any())
+
     def test_level01_start_matches_sampled_speed_only_for_reset_rows(self):
         task = object.__new__(D1PiperPickMulti)
         task.table_level = "Level01"

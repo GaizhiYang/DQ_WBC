@@ -232,12 +232,15 @@ env:
   posePrior:
     mode: "off"            # off, full, position, unconditional, geometry, axis
     # Axis ablations: axis_no_lateral, axis_no_approach, axis_no_closing, axis_endpoint
-    mapping: amp           # discriminator only: amp (original) or sigmoid
-    weight: 0.5
+    rewardMode: absolute   # rotation_delta requires full or unconditional
+    # Leave mapping and weight unset for the defaults of the chosen rewardMode.
+    # absolute uses mapping: amp and weight: 0.5
+    # rotation_delta uses mapping: sigmoid and weight: 4.0
+    stepRewardClip: 0.3    # symmetric clamp after weighting, rotation_delta only
     startDistance: 0.20    # m, reward begins inside this distance, also the approach segment length
     fullDistance: 0.10     # m, full weight at this distance or closer
     axisSigma: 0.05        # m, distance scale for the axis reward and its ablations
-    episodeCap: 5.0        # maximum total weighted pose reward
+    episodeCap: 5.0        # maximum sum of positive weighted pose rewards
     batchSize: 1024
     updates: 4
     learningRate: 1.0e-4

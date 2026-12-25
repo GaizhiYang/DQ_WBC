@@ -28,7 +28,7 @@ from utils.config import (load_cfg, get_params, copy_cfg, configure_teacher_expe
                           teacher_robot_start_pose, validate_teacher_robot_config, apply_esra_config,
                           select_objects, apply_velocity_obs_config, apply_perception_config, validate_shape_bank,
                           apply_hybrid_grasp_config, validate_hybrid_grasp_config,
-                          stable_grip_config, pose_prior_config)
+                          stable_grip_config, pose_prior_config, POSE_PRIOR_ARGS)
 import utils.wrapper as wrapper
 import time
 from legged_gym.envs.manip_loco.b1z1_config import B1Z1RoughCfg
@@ -654,8 +654,9 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     grip_settings = stable_grip_config(cfg["env"])
     args.stable_grip = grip_settings["enabled"]
     prior = cfg["env"]["posePrior"]
-    args.pose_prior = prior["mode"]
-    args.pose_prior_mapping = prior["mapping"]
+    # Save the resolved settings in teacher_run.json as well as the experiment YAML.
+    for key, flag in POSE_PRIOR_ARGS.items():
+        setattr(args, flag, prior[key])
     if args.pose_prior != "off":
         if not esra_settings["enabled"] or args.hybrid_grasp or margin_settings["hits"] == "replay":
             raise ValueError("--pose_prior requires direct-action ESRA without Hybrid or HITS replay")

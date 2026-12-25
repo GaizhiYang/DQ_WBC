@@ -541,13 +541,16 @@ def apply_stable_grip_config(cfg, args, saved=None, *, is_eval=False):
 POSE_AXIS_MODES = ("axis", "axis_no_lateral", "axis_no_approach", "axis_no_closing", "axis_endpoint")
 POSE_PRIOR_MODES = ("off", "full", "position", "unconditional", "geometry") + POSE_AXIS_MODES
 POSE_PRIOR_MAPPINGS = ("amp", "sigmoid")
+POSE_PRIOR_REWARD_MODES = ("absolute", "rotation_delta")
 POSE_PRIOR_DEFAULTS = {
     "mode": "off", "mapping": "amp", "weight": 0.5, "startDistance": 0.20, "fullDistance": 0.10,
+    "rewardMode": "absolute", "stepRewardClip": 0.3,
     "episodeCap": 5.0, "batchSize": 1024, "updates": 4, "learningRate": 1.e-4,
     "gradientPenalty": 10.0, "axisSigma": 0.05,
 }
 POSE_PRIOR_ARGS = {
     "mapping": "pose_prior_mapping", "axisSigma": "pose_prior_axis_sigma",
+    "rewardMode": "pose_prior_reward_mode", "stepRewardClip": "pose_prior_step_reward_clip",
     "mode": "pose_prior", "weight": "pose_prior_weight", "startDistance": "pose_prior_start_distance",
     "fullDistance": "pose_prior_full_distance", "episodeCap": "pose_prior_episode_cap",
     "batchSize": "pose_prior_batch_size", "updates": "pose_prior_updates",
@@ -560,20 +563,31 @@ def pose_prior_config(env_cfg, overrides=None):
     supplied = env_cfg.get("posePrior", {})
     if not isinstance(supplied, dict) or supplied.keys() - POSE_PRIOR_DEFAULTS.keys():
         raise ValueError(f"env.posePrior expects a mapping with keys from {sorted(POSE_PRIOR_DEFAULTS)}")
-    settings = {**POSE_PRIOR_DEFAULTS, **supplied, **(overrides or {})}
+    if overrides and overrides.get("mode") == "off":
+        # An explicit baseline must also disable a delta reward inherited from YAML.
+        overrides = {"rewardMode": "absolute", **overrides}
+    explicit = {**supplied, **(overrides or {})}
+    settings = dict(POSE_PRIOR_DEFAULTS)
+    if explicit.get("rewardMode") == "rotation_delta":
+        settings.update(mapping="sigmoid", weight=4.0)
+    settings.update(explicit)
     if settings["mode"] is False:  # PyYAML treats an unquoted off as a boolean.
         settings["mode"] = "off"
     if settings["mode"] not in POSE_PRIOR_MODES:
         raise ValueError(f"env.posePrior.mode must be one of {POSE_PRIOR_MODES}")
     if settings["mapping"] not in POSE_PRIOR_MAPPINGS:
         raise ValueError(f"env.posePrior.mapping must be one of {POSE_PRIOR_MAPPINGS}")
+    if settings["rewardMode"] not in POSE_PRIOR_REWARD_MODES:
+        raise ValueError(f"env.posePrior.rewardMode must be one of {POSE_PRIOR_REWARD_MODES}")
+    if settings["rewardMode"] == "rotation_delta" and settings["mode"] not in ("full", "unconditional"):
+        raise ValueError("env.posePrior.rewardMode rotation_delta requires --pose_prior full or unconditional")
     for name in ("batchSize", "updates"):
         if type(settings[name]) is not int or settings[name] <= 0:
             raise ValueError(f"env.posePrior.{name} must be a positive integer")
     for name in ("weight", "startDistance", "fullDistance", "episodeCap", "learningRate", "gradientPenalty",
-                 "axisSigma"):
+                 "axisSigma", "stepRewardClip"):
         value = settings[name]
-        positive = name in ("startDistance", "episodeCap", "learningRate", "axisSigma")
+        positive = name in ("startDistance", "episodeCap", "learningRate", "axisSigma", "stepRewardClip")
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (positive and value == 0):
             sign = "positive" if positive else "nonnegative"
             raise ValueError(f"env.posePrior.{name} must be {sign} and finite")
@@ -1730,10 +1744,12 @@ def get_parser():
                              "or compare with a grasp endpoint (geometry) or approach segment (axis). "
                              "Default follows YAML (off).")
     parser.add_argument("--pose_prior_mapping", choices=POSE_PRIOR_MAPPINGS, default=None,
-                        help="Convert discriminator scores to rewards using AMP (default) or "
-                             "sigmoid(10 * score - ln(4)). Only used for full, position and unconditional.")
+                        help="Map discriminator scores using AMP or sigmoid(10 * score - ln(4)).")
+    parser.add_argument("--pose_prior_reward_mode", choices=POSE_PRIOR_REWARD_MODES, default=None,
+                        help="Use absolute scores (default, AMP weight 0.5) or compare current and previous "
+                             "rotations at the same position (rotation_delta, sigmoid weight 4).")
     for key, option in POSE_PRIOR_ARGS.items():
-        if key not in ("mode", "mapping"):
+        if key not in ("mode", "mapping", "rewardMode"):
             parser.add_argument("--" + option, type=type(POSE_PRIOR_DEFAULTS[key]), default=None,
                                 help=f"Override env.posePrior.{key} during training.")
     parser.add_argument("--hybrid_grasp", nargs="?", const=True, type=_hybrid_grasp_mode, metavar="on|wide|off",

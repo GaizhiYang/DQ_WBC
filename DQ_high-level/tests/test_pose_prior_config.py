@@ -23,6 +23,10 @@ GROUPS = {"esra_base": "off", "esra_pose": "full", "esra_pose_pos": "position",
           "esra_axis": "axis", "esra_axis_no_lateral": "axis_no_lateral",
           "esra_axis_no_approach": "axis_no_approach", "esra_axis_no_closing": "axis_no_closing",
           "esra_axis_endpoint": "axis_endpoint"}
+DELTAS = {"esra_pose_delta": ("full", "sigmoid", 4.0),
+          "esra_pose_delta_amp": ("full", "amp", 4.0),
+          "esra_pose_delta_uncond": ("unconditional", "sigmoid", 4.0),
+          "esra_pose_delta_w05": ("full", "sigmoid", .5)}
 
 
 def resolve(argv, cfg=None, *, is_eval=False):
@@ -41,7 +45,7 @@ def launch(group, *extra):
 class PosePriorConfigTests(unittest.TestCase):
     def test_yaml_cli_and_off(self):
         cfg = config.load_cfg(SPEC)
-        self.assertEqual(cfg["env"]["posePrior"], config.POSE_PRIOR_DEFAULTS)
+        self.assertEqual(config.pose_prior_config(cfg["env"]), config.POSE_PRIOR_DEFAULTS)
         self.assertEqual(config.pose_prior_config({}), config.POSE_PRIOR_DEFAULTS)
         self.assertEqual(config.pose_prior_config({"posePrior": {"mode": False}})["mode"], "off")
         cfg["env"]["posePrior"] = {"mode": "position", "weight": .2}
@@ -52,11 +56,13 @@ class PosePriorConfigTests(unittest.TestCase):
                 "--pose_prior_gradient_penalty", "0"]
         self.assertEqual(resolve(COMMON + opts, cfg),
                          dict(mode="full", mapping="amp", weight=.3, startDistance=.25, fullDistance=.07, episodeCap=3.,
-                              batchSize=512, updates=2, learningRate=.0003, gradientPenalty=0., axisSigma=.05))
+                              batchSize=512, updates=2, learningRate=.0003, gradientPenalty=0., axisSigma=.05,
+                              rewardMode="absolute", stepRewardClip=.3))
         self.assertEqual(resolve(COMMON + ["--pose_prior", "off"], cfg)["mode"], "off")
 
     def test_invalid_prior_parameters_and_task(self):
         for invalid in (None, {"extra": True}, {"mode": "invalid"}, {"mapping": "invalid"}, {"weight": -1.},
+                        {"rewardMode": "invalid"}, {"stepRewardClip": 0}, {"stepRewardClip": float("nan")},
                         {"startDistance": .1}, {"fullDistance": -.01}, {"batchSize": True}, {"updates": 0},
                         {"axisSigma": 0}, {"axisSigma": -0.2}, {"axisSigma": float("nan")},
                         {"learningRate": float("nan")}, {"episodeCap": 0}, {"gradientPenalty": float("inf")}):
@@ -64,6 +70,44 @@ class PosePriorConfigTests(unittest.TestCase):
                 config.pose_prior_config({"posePrior": invalid})
         with self.assertRaisesRegex(ValueError, "--stable_grip"):
             resolve(["--esra", "--pose_prior", "full"])
+
+    def test_delta_defaults_overrides_and_unsupported_modes(self):
+        flags = ["--pose_prior", "full", "--pose_prior_reward_mode", "rotation_delta"]
+        expected = dict(config.POSE_PRIOR_DEFAULTS, mode="full", rewardMode="rotation_delta",
+                        mapping="sigmoid", weight=4.0)
+        self.assertEqual(resolve(COMMON + flags), expected)
+        cfg = config.load_cfg(SPEC)
+        cfg["env"]["posePrior"].update(mode="full", rewardMode="rotation_delta")
+        self.assertEqual(resolve(COMMON, cfg), expected)
+        cfg["env"]["posePrior"].update(mapping="amp", weight=2., stepRewardClip=.2)
+        self.assertEqual(resolve(COMMON, cfg), dict(expected, mapping="amp", weight=2., stepRewardClip=.2))
+        cli = ["--pose_prior_mapping", "sigmoid", "--pose_prior_weight", "1", "--pose_prior_step_reward_clip", ".4"]
+        self.assertEqual(resolve(COMMON + cli, cfg), dict(expected, weight=1., stepRewardClip=.4))
+        self.assertEqual(resolve(COMMON + ["--pose_prior", "off"], cfg)["rewardMode"], "absolute")
+        for mode in ("position", "geometry", "off", *config.POSE_AXIS_MODES):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "rotation_delta"):
+                resolve(COMMON + flags + ["--pose_prior", mode])
+
+    def test_delta_resume_and_eval(self):
+        cfg = config.load_cfg(SPEC)
+        args = launch("esra_pose_delta", "--pose_prior_weight", "2", "--pose_prior_step_reward_clip", ".15")
+        config.configure_teacher_experiment(cfg, args)
+        expected = dict(config.POSE_PRIOR_DEFAULTS, mode="full", rewardMode="rotation_delta",
+                        mapping="sigmoid", weight=2., stepRewardClip=.15)
+        self.assertEqual(cfg["env"]["posePrior"], expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "teacher_run.json").write_text(json.dumps({"config_file": "saved.yaml", "arguments": vars(args)}))
+            (run / "saved.yaml").write_text(yaml.safe_dump(cfg))
+            checkpoint = ["--checkpoint", str(run / "checkpoints/agent_24.pt")]
+            resume = COMMON + checkpoint + ["--resume"]
+            self.assertEqual(resolve(resume), expected)
+            for flag, value in (("--pose_prior_reward_mode", "absolute"), ("--pose_prior_step_reward_clip", ".3")):
+                with self.assertRaisesRegex(ValueError, flag + ".*conflicts"):
+                    resolve(resume + [flag, value])
+            self.assertEqual(resolve(checkpoint, cfg, is_eval=True), config.POSE_PRIOR_DEFAULTS)
+            (run / "saved.yaml").unlink()
+            self.assertEqual(resolve(resume), expected)
 
     def test_axis_yaml_cli_and_resume(self):
         cfg = config.load_cfg(SPEC)
@@ -113,9 +157,13 @@ class PosePriorConfigTests(unittest.TestCase):
             # Legacy AMP runs saved only the mode and hyperparameters.
             del cfg["env"]["posePrior"]["mapping"]
             del cfg["env"]["posePrior"]["axisSigma"]
+            del cfg["env"]["posePrior"]["rewardMode"]
+            del cfg["env"]["posePrior"]["stepRewardClip"]
             (run / "saved.yaml").write_text(yaml.safe_dump(cfg))
             self.assertEqual(resolve(resume)["mapping"], "amp")
             self.assertEqual(resolve(resume)["axisSigma"], .05)
+            self.assertEqual(resolve(resume)["rewardMode"], "absolute")
+            self.assertEqual(resolve(resume)["stepRewardClip"], .3)
             with self.assertRaisesRegex(ValueError, "pose_prior_mapping.*conflicts"):
                 resolve(resume + ["--pose_prior_mapping", "sigmoid"])
             self.assertEqual(resolve(checkpoint, cfg, is_eval=True)["mode"], "off")
@@ -127,12 +175,15 @@ class PosePriorConfigTests(unittest.TestCase):
         original = launch("esra")
         self.assertIsNone(original.pose_prior)
         names = {original.wandb_name}
-        for group, mode in GROUPS.items():
+        for group in (*GROUPS, *DELTAS):
             with self.subTest(group=group):
                 args = launch(group)
                 mapping = "sigmoid" if group.endswith("_sigmoid") else None
+                mode, mapping, weight = DELTAS.get(group, (GROUPS.get(group), mapping, None))
+                reward_mode = "rotation_delta" if group in DELTAS else None
                 self.assertEqual(vars(args), dict(vars(original), wandb_name=args.wandb_name, pose_prior=mode,
-                                                  pose_prior_mapping=mapping))
+                                                  pose_prior_mapping=mapping, pose_prior_weight=weight,
+                                                  pose_prior_reward_mode=reward_mode))
                 self.assertNotIn(args.wandb_name, names)
                 names.add(args.wandb_name)
                 self.assertTrue(args.wandb_name.endswith("_v4_current_time_stable_grip_level02_shapes45_s44"))
@@ -142,7 +193,8 @@ class PosePriorConfigTests(unittest.TestCase):
                 hybrid = config.apply_hybrid_grasp_config(cfg, args)
                 self.assertEqual((hybrid["enabled"], hybrid["speedMode"]), (False, "off"))
                 env = cfg["env"]
-                self.assertEqual(env["posePrior"], dict(config.POSE_PRIOR_DEFAULTS, mode=mode, mapping=mapping or "amp"))
+                self.assertEqual(env["posePrior"], dict(config.POSE_PRIOR_DEFAULTS, mode=mode, mapping=mapping or "amp",
+                                                        weight=weight or .5, rewardMode=reward_mode or "absolute"))
                 self.assertEqual(env["stableGrip"], dict(config.STABLE_GRIP_DEFAULTS, enabled=True))
                 self.assertEqual(env["asset"]["shapeBank"], "data/asset/d1_shapes/inputs_v4_45.npz")
                 self.assertEqual(len(env["asset"]["asset_multi"]), 45)
@@ -162,7 +214,7 @@ class PosePriorConfigTests(unittest.TestCase):
                                       capture_output=True, text=True, cwd="/tmp")
 
             expected = f"{ROOT}/../third_party/skrl:/unrelated/checkout"
-            for group in GROUPS:
+            for group in (*GROUPS, *DELTAS):
                 out = run("eval", group)
                 self.assertEqual(out.returncode, 0, out.stderr)
                 self.assertIn(expected, out.stdout.splitlines())

@@ -68,13 +68,20 @@ Training-only pose prior (direct ESRA with --stable_grip and --hybrid_grasp off)
   --pose_prior axis_endpoint     use distance to the grasp center instead of the segment
   --pose_prior_axis_sigma M  distance scale for axis modes in metres (default 0.05)
   --pose_prior off           original ESRA (default)
-  --pose_prior_mapping amp      original AMP reward mapping (YAML default)
+  --pose_prior_mapping amp      original AMP reward mapping
   --pose_prior_mapping sigmoid  sigmoid(10 * D - ln(4)) for the same discriminator
+  --pose_prior_reward_mode absolute        original scores (default, AMP weight 0.5)
+  --pose_prior_reward_mode rotation_delta  compare two rotations at the current TCP position
+                                           (full or unconditional, sigmoid weight 4.0)
+  --pose_prior_step_reward_clip R          clamp weighted rotation deltas to [-R, R] (default 0.3)
 Mapping applies only to full, position and unconditional. For separate run directories
 use level02.sh v4 esra_pose_sigmoid, esra_pose_pos_sigmoid or esra_pose_uncond_sigmoid.
-Resume with the same mapping. A saved config without the mapping key uses amp.
+For Level02 rotation deltas use OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_pose_delta.
+The groups esra_pose_delta_amp, esra_pose_delta_uncond and esra_pose_delta_w05 respectively
+switch to AMP, omit object features or reduce the weight to 0.5.
+Resume with the same reward mode and mapping. Older configs default to absolute scores.
 The reward ramps from 0 to full weight as the TCP approaches a candidate from
-0.20 m to 0.10 m. Weight defaults to 0.5 and the total is capped at 5 per episode.
+0.20 m to 0.10 m. The sum of positive rewards is capped at 5 per episode.
 Axis modes use --pose_prior_start_distance for segment length as well (default 0.20 m).
 Run with OBJECTS=shapes SEED=44 bash DQ_high-level/level02.sh v4 esra_axis.
 

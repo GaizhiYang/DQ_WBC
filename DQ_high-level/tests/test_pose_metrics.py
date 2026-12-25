@@ -10,8 +10,8 @@ from utils.esra_ppo import ESRAPPO
 from utils.pose_metrics import GraspPoseMetrics
 
 
-def tracker(n=4, size=5):
-    return GraspPoseMetrics(torch.eye(4).repeat(n, 2, 1, 1), ['sugar_box', 'can'], size)
+def tracker(n=4, size=5, **kwargs):
+    return GraspPoseMetrics(torch.eye(4).repeat(n, 2, 1, 1), ['sugar_box', 'can'], size, **kwargs)
 
 
 def observe(t, distance, degrees, grip):
@@ -22,10 +22,78 @@ def observe(t, distance, degrees, grip):
     quat = torch.zeros_like(obj[:, 3:7])
     half = torch.tensor(degrees) * (math.pi / 360.)
     quat[:, 2], quat[:, 3] = half.sin(), half.cos()
-    t.observe(obj, pos, quat, torch.tensor(grip).bool())
+    t.observe(obj, pos, quat, torch.as_tensor(grip).bool())
 
 
 class GraspPoseTests(unittest.TestCase):
+    def test_rotation_is_shortest_world_turn_even_after_pinch_and_on_first_action(self):
+        t = tracker(2)
+        prefix = 'Grasp pose / total / '
+        self.assertNotIn(prefix + 'TCP rotation per episode (deg)', t.metrics())
+        obj = torch.zeros(2, 13)
+        obj[:, 6] = 1.
+        pos = torch.tensor([[0., 0., -.3]]).repeat(2, 1)
+        quat = obj[:, 3:7].clone()
+        grip = torch.tensor([True, False])
+        t.begin_step(quat)
+        # Mutate the live tensor as the simulator does. First TCP turns about
+        # X, second changes quaternion sign only, while the object also turns.
+        quat[0] = torch.tensor([.5**.5, 0., 0., .5**.5])
+        quat[1].neg_()
+        obj[:, 3:7] = torch.tensor([0., 0., 1., 0.])
+        t.observe(obj, pos, quat, grip)
+        t.begin_step(quat)
+        # Rx(90) -> Ry(90) is a 120-degree SO(3) turn. Yaw 350 wraps to 10.
+        a = math.radians(350.) / 2
+        quat[0] = torch.tensor([0., .5**.5, 0., .5**.5])
+        quat[1] = torch.tensor([0., 0., math.sin(a), math.cos(a)])
+        t.observe(obj, pos, quat, grip)
+        t.record_reward(torch.ones(2))  # Existing modes do not emit delta tags.
+        t.finish(torch.arange(2), grip)
+        data = t.metrics()
+        suffix = 'TCP rotation per episode (deg)'
+        self.assertAlmostEqual(data['Grasp pose / sugar_box / ' + suffix], 210., delta=.001)
+        self.assertAlmostEqual(data['Grasp pose / can / ' + suffix], 10., delta=.001)
+        self.assertAlmostEqual(data[prefix + suffix], 110., delta=.001)
+        self.assertFalse(any('rotation reward' in tag for tag in data))
+
+    def test_signed_episode_totals_partial_reset_and_overwrite(self):
+        t = tracker(4, 3, track_delta=True)
+        ids = torch.tensor([0, 1])
+        wins = torch.tensor([True, False, False, False])
+        identity = torch.tensor([[0., 0., 0., 1.]]).repeat(4, 1)
+        t.begin_step(identity)
+        observe(t, [.3]*4, [60, 90, 30, 0], wins)
+        t.record_reward(torch.tensor([.10, -.25, .15, 0.]))
+        t.record_reward(torch.tensor([.20, .10, -.05, 0.]))
+        t.finish(ids, wins)
+        t.reset(ids)
+        self.assertTrue(t.totals[ids].eq(0.).all())
+        t.begin_step(identity)
+        observe(t, [.3]*4, [120, 0, 0, 0], [0]*4)
+        t.record_reward(torch.tensor([-.10, .20, -.15, 0.]))
+        # Drop the first two episodes, retaining IDs 2 (failed), 3 (zero)
+        # and a new episode of ID 0. ID 1 has not finished after the reset.
+        t.finish(torch.tensor([2, 3, 0]), wins)
+        data = t.metrics()
+        for name, expected in [('total', (50., .05, -.10)), ('sugar_box', (75., .075, -.15)),
+                               ('can', (0., 0., 0.))]:
+            for field, value in zip(t.episode_fields, expected):
+                self.assertAlmostEqual(data['Grasp pose / ' + name + ' / ' + field], value, delta=.001)
+
+    def test_ppo_writes_signed_rotation_reward_snapshots(self):
+        env = TinyEnv({})
+        t = env.pose_metrics = tracker(2, 2, track_delta=True)
+        agent = make_agent(ESRAPPO, env=env)
+        agent.writer = MemoryWriter()
+        t.record_reward(torch.tensor([.25, -.125]))
+        t.finish(torch.arange(2), torch.tensor([True, False]))
+        agent.write_tracking_data(240, 250)
+        self.assertEqual(agent.writer.values('Grasp pose / total / positive rotation reward per episode'),
+                         [(.125, 240)])
+        self.assertEqual(agent.writer.values('Grasp pose / total / negative rotation reward per episode'),
+                         [(-.0625, 240)])
+
     def test_first_entries_simultaneous_pinch_slip_and_partial_reset(self):
         t = tracker()
         observe(t, [.10, .05, .16, .11], [60, 30, 0, 90], [0, 1, 1, 0])

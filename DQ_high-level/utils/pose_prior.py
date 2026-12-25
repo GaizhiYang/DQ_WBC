@@ -1,4 +1,4 @@
-"""Training-only, single-frame grasp priors for measured TCP poses in the object frame.
+"""Training-only grasp priors for measured TCP poses in the object frame.
 
 The geometric priors score the candidate bank directly. For learned priors,
 a reference and a policy sample always come from the same object. Source labels
@@ -99,11 +99,17 @@ class PosePrior:
     def __init__(self, settings, features, candidates):
         self.cfg = settings
         self.mapping = settings.get('mapping', 'amp')
+        self.reward_mode = settings.get('rewardMode', 'absolute')
         self.candidates = candidates.float()  # [env,30,4,4], V4 already in TCP axes
         device = candidates.device
         n = len(candidates)
         self.paid = torch.zeros(n, device=device)
         self.stopped = torch.zeros(n, device=device, dtype=torch.bool)
+        if self.reward_mode == 'rotation_delta':
+            if settings['mode'] not in ('full', 'unconditional'):
+                raise ValueError('rotation_delta needs a discriminator with rotation inputs')
+            self.previous_rotation = self.candidates.new_zeros((n, 3, 3))
+            self.has_previous = torch.zeros_like(self.stopped)
         self.discriminator = None
         self.updates = 0
         if settings['mode'] == 'geometry' or settings['mode'] in POSE_AXIS_MODES:
@@ -125,6 +131,25 @@ class PosePrior:
     def reset(self, ids):
         self.paid[ids] = 0.
         self.stopped[ids] = False
+        if self.reward_mode == 'rotation_delta':
+            self.has_previous[ids] = False
+
+    def _discriminator_score(self, ids, pos, rot):
+        pose = pose_vector(pos, rot)
+        # Only executed poses are negatives. Keep the counterfactual out of training.
+        self.samples.append((ids, pose))
+        if not self.updates:
+            return pos.new_zeros(len(ids))
+        objects = self.obj_ids[ids]
+        if self.reward_mode == 'absolute':
+            return style_reward(self.discriminator(self.features, objects, pose), self.mapping)
+
+        # Same object, current TCP position and discriminator weights for both scores.
+        # A stored score would mix in translation and updates between PPO rollouts.
+        unchanged = pose_vector(pos, self.previous_rotation[ids])
+        scores = self.discriminator(self.features, objects.repeat(2), torch.cat((pose, unchanged)))
+        actual, baseline = style_reward(scores, self.mapping).chunk(2)
+        return torch.where(self.has_previous[ids], actual - baseline, 0.)
 
     @torch.no_grad()
     def step(self, obj, ee_pos, ee_quat, pinched, done, diagnostics):
@@ -145,19 +170,19 @@ class PosePrior:
             elif self.discriminator is None:
                 score = geometry_reward(offset_sq[ids], r[ids], self.candidates[ids])
             else:
-                pose = pose_vector(p[ids], r[ids])
-                self.samples.append((ids, pose))
-                # Don't pay random initialization scores before the first discriminator update.
-                if self.updates:
-                    raw = self.discriminator(self.features, self.obj_ids[ids], pose)
-                    score = style_reward(raw, self.mapping)
-                else:
-                    score = torch.zeros_like(distance[ids])
+                score = self._discriminator_score(ids, p[ids], r[ids])
             reward[ids] = self.cfg['weight'] * gate[ids] * score
 
+        if self.reward_mode == 'rotation_delta':
+            # Track every high-level step, including outside the gate and during warm-up.
+            self.previous_rotation.copy_(r)
+            self.has_previous.copy_(~done.bool())
+            limit = self.cfg['stepRewardClip']
+            reward.clamp_(-limit, limit)
         cap = self.cfg['episodeCap']
         reward = torch.minimum(reward, (cap - self.paid).clamp_min(0.))
-        self.paid.add_(reward)
+        # Negative deltas are still paid at the cap and never replenish the budget.
+        self.paid.add_(reward.clamp_min(0.) if self.reward_mode == 'rotation_delta' else reward)
         diagnostics['Pose prior / near fraction'] = near.float().mean()
         diagnostics['Pose prior / cap fraction'] = (self.paid >= cap).float().mean()
         diagnostics['Pose prior / weighted reward'] = reward.mean()
@@ -194,8 +219,14 @@ class PosePrior:
         original, rotated = scores.chunk(2)
         # Both probes are at a reference center, with the full gate and no episode cap.
         aligned_reward, turned_reward = style_reward(scores, self.mapping).chunk(2)
-        return torch.stack(((original - rotated).mean(),
-                            self.cfg['weight'] * (aligned_reward - turned_reward).mean()))
+        gap = aligned_reward - turned_reward
+        if self.reward_mode == 'rotation_delta':
+            # Hypothetical correction from the turned pose back to the reference.
+            limit = self.cfg['stepRewardClip']
+            weighted_gap = (self.cfg['weight'] * gap).clamp(-limit, limit).mean()
+        else:
+            weighted_gap = self.cfg['weight'] * gap.mean()
+        return torch.stack(((original - rotated).mean(), weighted_gap))
 
     def update(self):
         """Consume only the completed rollout's near-object, pre-grip policy samples."""
@@ -221,7 +252,8 @@ class PosePrior:
                     samples=count)
 
     def state_dict(self):
-        return {'mode': self.cfg['mode'], 'mapping': self.mapping, 'model': self.discriminator.state_dict(),
+        return {'mode': self.cfg['mode'], 'mapping': self.mapping, 'rewardMode': self.reward_mode,
+                'model': self.discriminator.state_dict(),
                 'optimizer': self.optimizer.state_dict(), 'updates': self.updates,
                 'generator': self.generator.get_state()}
 
@@ -231,8 +263,12 @@ class PosePrior:
         # Checkpoints created before the switch always used AMP.
         if state.get('mapping', 'amp') != self.mapping:
             raise ValueError('Checkpoint and configured pose prior mappings differ')
+        if state.get('rewardMode', 'absolute') != self.reward_mode:
+            raise ValueError('Checkpoint and configured pose prior reward modes differ')
         self.discriminator.load_state_dict(state['model'])
         self.optimizer.load_state_dict(state['optimizer'])
         self.updates = int(state['updates'])
         self.generator.set_state(state['generator'].cpu())
         self.samples.clear()
+        # Simulator episodes are never restored from a learner checkpoint.
+        self.reset(slice(None))
