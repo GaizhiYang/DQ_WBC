@@ -46,13 +46,13 @@ class JointApproach:
         self.stopped = torch.zeros_like(self.best, dtype=torch.bool)
 
     @torch.no_grad()
-    def reset(self, ids, obj, ee_pos, ee_quat):
+    def reset(self, ids, obj, ee_pos, ee_quat, *, table_heights=None):
         pos, rot = object_tcp_pose(obj[ids], ee_pos[ids], ee_quat[ids])
         self.best[ids] = joint_pose_error(pos, rot, self.candidates[ids], self.scale)
         self.stopped[ids] = False
 
     @torch.no_grad()
-    def step(self, obj, ee_pos, ee_quat, pinched, done):
+    def step(self, obj, ee_pos, ee_quat, pinched, done, *, table_heights=None):
         self.stopped.logical_or_(pinched)
         pos, rot = object_tcp_pose(obj, ee_pos, ee_quat)
         error = joint_pose_error(pos, rot, self.candidates, self.scale)
@@ -146,6 +146,8 @@ class PosePrior:
             self.previous_rotation = self.candidates.new_zeros((n, 3, 3))
             self.has_previous = torch.zeros_like(self.stopped)
         self.discriminator = None
+        self.guidance = None
+        self.backoff_support = None
         self.updates = 0
         self.pool = None
         if settings['mode'] == 'geometry' or settings['mode'] in POSE_AXIS_MODES:
@@ -164,7 +166,15 @@ class PosePrior:
             from utils.pose_samples import PoseSamples
             if settings['useBackoff']:
                 from utils.pose_backoff import backoff_references
-                ref, groups = backoff_references(shape_bank, object_names, self.candidates)
+                guide = settings.get('guidance', 'off') != 'off'
+                ref, groups, *support = backoff_references(
+                    shape_bank, object_names, self.candidates,
+                    return_support=guide or settings.get('rayApproach', False))
+                if support:
+                    self.backoff_support = support[0]
+                if guide:
+                    from utils.pose_guidance import PoseGuidance
+                    self.guidance = PoseGuidance(settings, self.candidates, self.obj_ids, support[0], object_names)
             else:
                 ref = self.candidates.new_empty((0, 9))
                 groups = self.obj_ids.new_empty(0)
@@ -186,6 +196,8 @@ class PosePrior:
             self.has_previous[ids] = False
         if self.pool is not None:
             self.pool.reset(ids)
+        if self.guidance is not None:
+            self.guidance.reset(ids)
 
     def _stepwise_reward(self, raw):
         # For equal source frequencies D=0 carries no evidence in either direction.
@@ -367,19 +379,24 @@ class PosePrior:
         result.update(zip(('loss', 'reference score', 'policy score', 'gradient penalty',
                            'rotation gap 90 deg', 'rotation reward gap 90 deg'), values))
         if synthetic:
-            n_ref, n_near = torch.stack((torch.stack(synthetic).sum(), self.pool.near_pairs)).tolist()
+            # Guarded plans split complete packs across updates. The last
+            # batches may have different lengths when data is scarce.
+            n_ref, n_near = torch.stack((torch.cat(synthetic).sum(), self.pool.near_pairs)).tolist()
             result['V4 references per update'] = n_ref / len(stats)
             if n_near:
                 result['V4 fraction within 20cm'] = n_ref / n_near
         return result
 
     def state_dict(self):
-        return {'mode': self.cfg['mode'], 'mapping': self.mapping, 'rewardMode': self.reward_mode,
+        state = {'mode': self.cfg['mode'], 'mapping': self.mapping, 'rewardMode': self.reward_mode,
                 'guardedStep': self.guarded, 'coldStartV4': self.cfg.get('coldStartV4', True),
                 'useBackoff': self.cfg.get('useBackoff', True),
                 'model': self.discriminator.state_dict(),
                 'optimizer': self.optimizer.state_dict(), 'updates': self.updates,
                 'generator': self.generator.get_state()}
+        if self.guidance is not None:
+            state['guidance_scale'] = self.guidance.scale.clone()
+        return state
 
     def load_state_dict(self, state):
         if state['mode'] != self.cfg['mode']:
@@ -399,6 +416,8 @@ class PosePrior:
         self.updates = int(state['updates'])
         self.generator.set_state(state['generator'].cpu())
         self.samples.clear()
+        if self.guidance is not None:
+            self.guidance.restore(state.get('guidance_scale'))
         if self.pool is not None:
             self.pool.clear()
         # Simulator episodes are never restored from a learner checkpoint.

@@ -542,10 +542,15 @@ POSE_AXIS_MODES = ("axis", "axis_no_lateral", "axis_no_approach", "axis_no_closi
 POSE_PRIOR_MODES = ("off", "full", "position", "unconditional", "geometry") + POSE_AXIS_MODES
 POSE_PRIOR_MAPPINGS = ("amp", "sigmoid")
 POSE_PRIOR_REWARD_MODES = ("absolute", "rotation_delta", "stepwise")
+POSE_GUIDANCE_MODES = ("off", "four", "geometry", "position", "rotation")
 POSE_PRIOR_DEFAULTS = {
     "mode": "off", "mapping": "amp", "weight": 0.5, "startDistance": 0.20, "fullDistance": 0.10,
     "rewardMode": "absolute", "stepRewardClip": 0.3, "jointApproach": False, "useBackoff": True,
+    "rayApproach": False, "rayBeta": 1.0,
     "guardedStep": False, "coldStartV4": True,
+    "guidance": "off", "guidanceWeight": 0.3, "guidanceMargin": 0.1,
+    "guidanceStart": 1.0, "guidanceEnd": 0.20, "guidanceBackoff": 0.10,
+    "guidanceTurnDeg": 10.0, "guidanceMinDeg": 15.0,
     "episodeCap": 5.0, "batchSize": 1024, "updates": 4, "learningRate": 1.e-4,
     "gradientPenalty": 10.0, "axisSigma": 0.05,
 }
@@ -553,7 +558,12 @@ POSE_PRIOR_ARGS = {
     "mapping": "pose_prior_mapping", "axisSigma": "pose_prior_axis_sigma",
     "rewardMode": "pose_prior_reward_mode", "stepRewardClip": "pose_prior_step_reward_clip",
     "jointApproach": "joint_approach", "useBackoff": "pose_backoff",
+    "rayApproach": "ray_approach", "rayBeta": "ray_beta",
     "guardedStep": "guarded_step", "coldStartV4": "cold_start_v4",
+    "guidance": "pose_guidance", "guidanceWeight": "pose_guidance_weight",
+    "guidanceMargin": "pose_guidance_margin", "guidanceStart": "pose_guidance_start",
+    "guidanceEnd": "pose_guidance_end", "guidanceBackoff": "pose_guidance_backoff",
+    "guidanceTurnDeg": "pose_guidance_turn_deg", "guidanceMinDeg": "pose_guidance_min_deg",
     "mode": "pose_prior", "weight": "pose_prior_weight", "startDistance": "pose_prior_start_distance",
     "fullDistance": "pose_prior_full_distance", "episodeCap": "pose_prior_episode_cap",
     "batchSize": "pose_prior_batch_size", "updates": "pose_prior_updates",
@@ -570,8 +580,10 @@ def pose_prior_config(env_cfg, overrides=None):
         # Clear discriminator-specific choices inherited from a training YAML.
         overrides = {"rewardMode": "absolute", "useBackoff": True, "guardedStep": False, **overrides}
     if overrides and overrides.get("guardedStep") is False:
-        # An explicit return to the old method also drops a saved cold-start ablation.
-        overrides = {"coldStartV4": True, **overrides}
+        # Returning to the old method drops saved guarded-step options.
+        overrides = {"coldStartV4": True, "guidance": "off", **overrides}
+    if overrides and overrides.get("jointApproach") is False:
+        overrides = {"rayApproach": False, **overrides}
     explicit = {**supplied, **(overrides or {})}
     settings = dict(POSE_PRIOR_DEFAULTS)
     if explicit.get("rewardMode") == "rotation_delta":
@@ -581,6 +593,10 @@ def pose_prior_config(env_cfg, overrides=None):
     settings.update(explicit)
     if settings["mode"] is False:  # PyYAML treats an unquoted off as a boolean.
         settings["mode"] = "off"
+    if settings["guidance"] is False:
+        settings["guidance"] = "off"
+    if settings["guidance"] not in POSE_GUIDANCE_MODES:
+        raise ValueError(f"env.posePrior.guidance must be one of {POSE_GUIDANCE_MODES}")
     if settings["mode"] not in POSE_PRIOR_MODES:
         raise ValueError(f"env.posePrior.mode must be one of {POSE_PRIOR_MODES}")
     if settings["mapping"] not in POSE_PRIOR_MAPPINGS:
@@ -589,9 +605,11 @@ def pose_prior_config(env_cfg, overrides=None):
         raise ValueError(f"env.posePrior.rewardMode must be one of {POSE_PRIOR_REWARD_MODES}")
     if settings["rewardMode"] == "rotation_delta" and settings["mode"] not in ("full", "unconditional"):
         raise ValueError("env.posePrior.rewardMode rotation_delta requires --pose_prior full or unconditional")
-    for name in ("jointApproach", "useBackoff", "guardedStep", "coldStartV4"):
+    for name in ("jointApproach", "rayApproach", "useBackoff", "guardedStep", "coldStartV4"):
         if type(settings[name]) is not bool:
             raise ValueError(f"env.posePrior.{name} must be a boolean")
+    if settings["rayApproach"] and not settings["jointApproach"]:
+        raise ValueError("--ray_approach requires --joint_approach")
     if settings["guardedStep"]:
         if settings["rewardMode"] != "stepwise":
             raise ValueError("--guarded_step requires env.posePrior.rewardMode stepwise")
@@ -606,20 +624,31 @@ def pose_prior_config(env_cfg, overrides=None):
                              "and startDistance 0.40")
     elif not settings["useBackoff"]:
         raise ValueError("--no_pose_backoff requires env.posePrior.rewardMode stepwise")
+    if settings["guidance"] != "off" and not (
+            settings["guardedStep"] and settings["useBackoff"] and settings["jointApproach"]):
+        raise ValueError("--pose_guidance requires --guarded_step --pose_backoff --joint_approach")
     for name in ("batchSize", "updates"):
         if type(settings[name]) is not int or settings[name] <= 0:
             raise ValueError(f"env.posePrior.{name} must be a positive integer")
     if settings["guardedStep"] and settings["batchSize"] < 5:
         raise ValueError("env.posePrior.batchSize must be at least 5 for --guarded_step (one complete pack)")
     for name in ("weight", "startDistance", "fullDistance", "episodeCap", "learningRate", "gradientPenalty",
-                 "axisSigma", "stepRewardClip"):
+                 "axisSigma", "stepRewardClip", "rayBeta", "guidanceWeight", "guidanceMargin", "guidanceStart",
+                 "guidanceEnd", "guidanceBackoff", "guidanceTurnDeg", "guidanceMinDeg"):
         value = settings[name]
-        positive = name in ("startDistance", "episodeCap", "learningRate", "axisSigma", "stepRewardClip")
+        positive = name in ("startDistance", "episodeCap", "learningRate", "axisSigma", "stepRewardClip",
+                            "guidanceMargin", "guidanceBackoff", "guidanceTurnDeg")
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (positive and value == 0):
             sign = "positive" if positive else "nonnegative"
             raise ValueError(f"env.posePrior.{name} must be {sign} and finite")
     if settings["rewardMode"] != "stepwise" and settings["fullDistance"] >= settings["startDistance"]:
         raise ValueError("env.posePrior.fullDistance must be smaller than env.posePrior.startDistance")
+    if settings["guidanceEnd"] >= settings["guidanceStart"]:
+        raise ValueError("env.posePrior.guidanceEnd must be smaller than guidanceStart")
+    if settings["guidanceBackoff"] > .20:
+        raise ValueError("env.posePrior.guidanceBackoff exceeds the 20 cm V4 reference range")
+    if settings["guidanceTurnDeg"] > 180 or settings["guidanceMinDeg"] >= 180:
+        raise ValueError("env.posePrior guidance angles must not exceed a half turn")
     return settings
 
 
@@ -650,6 +679,8 @@ def apply_pose_prior_config(cfg, args, saved=None, *, is_eval=False):
         if not scales.get("approaching", 0.) > 0:
             raise ValueError("--joint_approach requires a positive reward.scales.approaching")
         scales["ee_orn"] = 0.
+    if settings["guidance"] != "off" and env.get("graspAblation") != "aligned_t":
+        raise ValueError("--pose_guidance requires --grasp_ablation aligned_t")
     env["posePrior"] = settings
 
 
@@ -1608,6 +1639,11 @@ def apply_hybrid_grasp_config(cfg, args):
     if variant == "aligned_t":
         if settings["enabled"] or not env_cfg.get("esra", {}).get("enabled"):
             raise ValueError("aligned_t requires --esra and --hybrid_grasp off")
+        if env_cfg.get("posePrior", {}).get("guidance", "off") != "off":
+            if validate_action_scaling(env_cfg) != "normalized":
+                raise ValueError("--pose_guidance requires --action_scaling normalized")
+            if env_cfg.get("tsil", {}).get("enabled") or env_cfg.get("margin", {}).get("hits") == "replay":
+                raise ValueError("--pose_guidance requires ESRA PPO without TSIL or HITS replay")
     elif variant is not None and not settings["enabled"]:
         raise ValueError(f"{variant} requires hybrid grasp")
     if settings["enabled"] and getattr(args, "no_feature", False):
@@ -1793,9 +1829,16 @@ def get_parser():
     parser.add_argument("--pose_prior_reward_mode", choices=POSE_PRIOR_REWARD_MODES, default=None,
                         help="Use absolute scores, compare rotations at the current position (rotation_delta), "
                              "or score each approach step within 40 cm with online success references (stepwise).")
+    parser.add_argument("--pose_guidance", choices=POSE_GUIDANCE_MODES, default=None,
+                        help="Training-only actor guidance on guarded Step V2. Use four for discriminator "
+                             "weights, geometry for fixed weights, position or rotation for one component.")
     parser.add_argument("--joint_approach", dest="joint_approach", action="store_true",
                         help="Replace center approach and pointing with joint V4 position and rotation progress.")
     parser.add_argument("--no_joint_approach", dest="joint_approach", action="store_false")
+    parser.add_argument("--ray_approach", action="store_true",
+                        help="Include distance to the V4 approach ray in joint progress throughout the approach.")
+    parser.add_argument("--no_ray_approach", dest="ray_approach", action="store_false",
+                        help="Keep the original joint pose progress without the approach ray.")
     parser.add_argument("--pose_backoff", dest="pose_backoff", action="store_true",
                         help="Mix V4 endpoint and backoff references into stepwise positives within 20 cm.")
     parser.add_argument("--no_pose_backoff", dest="pose_backoff", action="store_false",
@@ -1807,9 +1850,9 @@ def get_parser():
                         help="Use V4 references to start guarded training within 20 cm before enough successes.")
     parser.add_argument("--no_cold_start_v4", dest="cold_start_v4", action="store_false",
                         help="Wait for sufficient online successes before using the V4 mixture.")
-    parser.set_defaults(joint_approach=None, pose_backoff=None, guarded_step=None, cold_start_v4=None)
+    parser.set_defaults(joint_approach=None, ray_approach=None, pose_backoff=None, guarded_step=None, cold_start_v4=None)
     for key, option in POSE_PRIOR_ARGS.items():
-        if key not in ("mode", "mapping", "rewardMode") and type(POSE_PRIOR_DEFAULTS[key]) is not bool:
+        if type(POSE_PRIOR_DEFAULTS[key]) in (int, float):
             parser.add_argument("--" + option, type=type(POSE_PRIOR_DEFAULTS[key]), default=None,
                                 help=f"Override env.posePrior.{key} during training.")
     parser.add_argument("--hybrid_grasp", nargs="?", const=True, type=_hybrid_grasp_mode, metavar="on|wide|off",

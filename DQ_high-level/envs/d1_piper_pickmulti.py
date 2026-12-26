@@ -114,11 +114,6 @@ class D1PiperPickMulti(B1Z1PickMulti):
         kwargs['observe_gait_commands'] = False
         kwargs['mask_arm'] = False
         super().__init__(*args, **kwargs)
-        if prior['jointApproach']:
-            from utils.pose_prior import JointApproach
-            if not self.stable_grip_enabled or not self.grasps_in_tcp_frame:
-                raise ValueError('Joint approach requires stable grip and a Piper TCP shape bank')
-            self.joint_approach = JointApproach(self.T_grasp_in_obj, *ee_delta_limits(settings))
         if self.stable_grip_enabled and self.grasps_in_tcp_frame:
             from utils.pose_metrics import GraspPoseMetrics
             self.pose_metrics = GraspPoseMetrics(
@@ -132,6 +127,18 @@ class D1PiperPickMulti(B1Z1PickMulti):
                 raise ValueError('Pose prior needs stable grip and a Piper TCP shape bank with features')
             self.pose_prior = PosePrior(prior, self.features, self.T_grasp_in_obj,
                                         object_names=self.obj_list, shape_bank=settings['asset'].get('shapeBank'))
+        if prior['jointApproach']:
+            if not self.stable_grip_enabled or not self.grasps_in_tcp_frame:
+                raise ValueError('Joint approach requires stable grip and a Piper TCP shape bank')
+            if prior['rayApproach']:
+                from utils.pose_ray import RayApproach
+                self.joint_approach = RayApproach(
+                    self.T_grasp_in_obj, *ee_delta_limits(settings), settings=prior, names=self.obj_list,
+                    support=getattr(self.pose_prior, 'backoff_support', None),
+                    shape_bank=settings['asset'].get('shapeBank'))
+            else:
+                from utils.pose_prior import JointApproach
+                self.joint_approach = JointApproach(self.T_grasp_in_obj, *ee_delta_limits(settings))
         if abs(self.dt - .02) > 1e-8:
             raise ValueError('D1 ONNX policy requires a 0.02 s low-level period')
 
@@ -283,7 +290,7 @@ class D1PiperPickMulti(B1Z1PickMulti):
         if getattr(self, 'joint_approach', None) is None:
             return super()._reward_approaching()
         reward = self.joint_approach.step(self._cube_root_states, self.ee_pos, self.ee_orn,
-                                          self._grip.pinched, self.reset_buf)
+                                          self._grip.pinched, self.reset_buf, table_heights=self.table_heights)
         return reward, reward
 
     def _reward_pose_prior(self):
@@ -570,7 +577,8 @@ class D1PiperPickMulti(B1Z1PickMulti):
             # After tensor refresh and any reset retry, capture the actual
             # initial pose, not the target command or the first action's result.
             if getattr(self, 'joint_approach', None) is not None:
-                self.joint_approach.reset(env_ids, self._cube_root_states, self.ee_pos, self.ee_orn)
+                self.joint_approach.reset(env_ids, self._cube_root_states, self.ee_pos, self.ee_orn,
+                                          table_heights=self.table_heights)
             if getattr(self, 'pose_metrics', None) is not None:
                 self.pose_metrics.set_initial_pose(env_ids, self._cube_root_states)
             self._arm_ik_cache_step = None

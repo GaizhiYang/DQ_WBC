@@ -59,7 +59,8 @@ class PosePriorConfigTests(unittest.TestCase):
                 "--pose_prior_batch_size", "512", "--pose_prior_updates", "2", "--pose_prior_lr", ".0003",
                 "--pose_prior_gradient_penalty", "0"]
         self.assertEqual(resolve(COMMON + opts, cfg),
-                         dict(mode="full", mapping="amp", weight=.3, startDistance=.25, fullDistance=.07, episodeCap=3.,
+                         dict(config.POSE_PRIOR_DEFAULTS, mode="full", mapping="amp", weight=.3,
+                              startDistance=.25, fullDistance=.07, episodeCap=3.,
                               batchSize=512, updates=2, learningRate=.0003, gradientPenalty=0., axisSigma=.05,
                               rewardMode="absolute", stepRewardClip=.3, jointApproach=False, useBackoff=True,
                               guardedStep=False, coldStartV4=True))

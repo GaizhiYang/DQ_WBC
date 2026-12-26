@@ -29,9 +29,15 @@ margin=--margin_reward
 limit=0.1
 variant=()
 wheel=()
+# The ray variants reuse the original training recipes, with separate run directories.
+run_group=$group
+case "$group" in
+    esra_joint_ray|esra_step_v2_ray|esra_step_v2_four_ray|esra_step_v2_geom_ray|esra_step_v2_pos_ray|esra_step_v2_rot_ray)
+        group=${group%_ray} ;;
+esac
 method=$group
 # Preserve the original ESRA run names. These comparisons share all task,
-# observation and action settings and differ only in the training reward.
+# observation and action settings, and differ in rewards or actor supervision.
 declare -A prior_modes=(
     [esra_base]=off [esra_pose]=full [esra_pose_pos]=position
     [esra_pose_uncond]=unconditional [esra_geo]=geometry
@@ -40,6 +46,7 @@ declare -A prior_modes=(
     [esra_pose_delta_uncond]=unconditional
     [esra_step]=full [esra_joint]=off [esra_step_no_joint]=full [esra_step_no_backoff]=full
     [esra_step_v2]=full [esra_step_v2_no_cold]=full [esra_step_v2_no_joint]=full [esra_step_v2_no_backoff]=full
+    [esra_step_v2_four]=full [esra_step_v2_geom]=full [esra_step_v2_pos]=full [esra_step_v2_rot]=full
     [esra_axis]=axis [esra_axis_no_lateral]=axis_no_lateral [esra_axis_no_approach]=axis_no_approach
     [esra_axis_no_closing]=axis_no_closing [esra_axis_endpoint]=axis_endpoint
 )
@@ -75,8 +82,9 @@ case "$method" in
         hybrid=off
         variant=(--grasp_ablation aligned_t)
         if [[ -n $prior ]]; then
-            prefix=${group}_aligned_limit
+            prefix=${run_group}_aligned_limit
             variant+=(--pose_prior "$prior")
+            if [[ $run_group != "$group" ]]; then variant+=(--ray_approach); fi
             if [[ $group == esra_joint ]]; then
                 variant+=(--joint_approach)
             elif [[ $group == esra_step* ]]; then
@@ -87,7 +95,13 @@ case "$method" in
                 else variant+=(--pose_backoff); fi
                 if [[ $group == esra_step_v2* ]]; then
                     variant+=(--guarded_step)
-                    if [[ $group == esra_step_v2_no_cold ]]; then variant+=(--no_cold_start_v4); fi
+                    case "$group" in
+                        esra_step_v2_no_cold) variant+=(--no_cold_start_v4) ;;
+                        esra_step_v2_four) variant+=(--pose_guidance four) ;;
+                        esra_step_v2_geom) variant+=(--pose_guidance geometry) ;;
+                        esra_step_v2_pos) variant+=(--pose_guidance position) ;;
+                        esra_step_v2_rot) variant+=(--pose_guidance rotation) ;;
+                    esac
                 fi
             fi
             if [[ $group == esra_pose_delta* ]]; then
@@ -115,6 +129,8 @@ case "$method" in
         echo "Rotation deltas: esra_pose_delta esra_pose_delta_amp esra_pose_delta_uncond esra_pose_delta_w05" >&2
         echo "Stepwise ESRA: esra_step esra_joint esra_step_no_joint esra_step_no_backoff" >&2
         echo "Guarded stepwise ESRA: esra_step_v2 esra_step_v2_no_cold esra_step_v2_no_joint esra_step_v2_no_backoff" >&2
+        echo "Step V2 actor guidance: esra_step_v2_four esra_step_v2_geom esra_step_v2_pos esra_step_v2_rot" >&2
+        echo "Ray approach: esra_joint_ray esra_step_v2_ray esra_step_v2_four_ray esra_step_v2_geom_ray esra_step_v2_pos_ray esra_step_v2_rot_ray" >&2
         echo "Approach scoring: esra_axis esra_axis_no_lateral esra_axis_no_approach esra_axis_no_closing esra_axis_endpoint" >&2
         if [[ $level == Level02 ]]; then echo "Level02 also supports no_prediction esra_no_prediction no_contact" >&2; fi
         exit 2 ;;

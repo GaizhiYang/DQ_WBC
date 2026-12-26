@@ -681,6 +681,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
                 saved_cfg = load_cfg(metadata_path.parent / Path(metadata["config_file"]).name)
                 saved_prior = pose_prior_config(saved_cfg["env"])
                 if (prior["jointApproach"] != saved_prior["jointApproach"] or
+                        prior["rayApproach"] != saved_prior["rayApproach"] or
+                        (prior["rayApproach"] and prior["rayBeta"] != saved_prior["rayBeta"]) or
                         (prior["mode"] != "off" or saved_prior["mode"] != "off") and prior != saved_prior):
                     raise ValueError("RUN_NAME already uses a different pose prior. Use a new run name.")
                 saved_grip = stable_grip_config(saved_cfg["env"])
@@ -914,11 +916,16 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         if args.pose_prior != "off" or args.joint_approach:
             wandb.save("utils/pose_prior.py", policy="now")
             wandb.save("utils/pose_metrics.py", policy="now")
+            if args.ray_approach:
+                wandb.save("utils/pose_ray.py", policy="now")
+            if args.ray_approach or args.pose_prior_reward_mode == "stepwise":
+                wandb.save("utils/pose_backoff.py", policy="now")
             if args.pose_prior_reward_mode == "stepwise":
                 wandb.save("utils/pose_samples.py", policy="now")
-                wandb.save("utils/pose_backoff.py", policy="now")
                 if args.guarded_step:
                     wandb.save("utils/guarded_pose_samples.py", policy="now")
+                if args.pose_guidance != "off":
+                    wandb.save("utils/pose_guidance.py", policy="now")
         if args.hybrid_grasp:
             for source in ('modules/hybrid_grasp.py', 'utils/hybrid_ppo.py'):
                 wandb.save(source, policy='now')

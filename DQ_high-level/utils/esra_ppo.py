@@ -15,7 +15,7 @@ held-out gate (env.esra.gateMae; a fixed or analytic T passes at once), 1 until
 T freezes (env.margin.onlineFreezeFraction), then falls linearly to 0 at
 env.esra.annealEndFraction, so the final objective is PPO's.
 
-Without env.esra.supervision (the unsupervised cell of the 2x2 design) every
+Without env.esra.supervision or the separate Step V2 pose guidance, every
 auxiliary weight is zero and the optimization equals PPO bit for bit; the
 attention diagnostics are still logged. w_cons is constant, as in the doc: L_cons
 uses no privileged information and stays as a commitment prior.
@@ -132,11 +132,30 @@ class ESRAPPO(PPO):
         self.esra_schedule = ESRASchedule(self.device)
         self.checkpoint_modules["esra_schedule"] = self.esra_schedule
         prior = getattr(esra_env, "pose_prior", None)
+        self.guidance = getattr(prior, "guidance", None)
+        if self.guidance is not None and self._random_timesteps:
+            raise ValueError("Pose guidance needs the actor mean on every rollout step")
         if prior is not None and prior.discriminator is not None:
             prior.attach(self._rollouts)
             self.checkpoint_modules["pose_prior"] = prior
         if self.esra_supervision and policy.esra_label_channels is None:
             raise ValueError("ESRA supervision needs the privileged block (env.margin.reachModel)")
+
+    def init(self, trainer_cfg=None):
+        super().init(trainer_cfg=trainer_cfg)
+        if self.guidance is not None:
+            from utils.pose_guidance import LABEL_WIDTH
+            self.memory.create_tensor(name="guidance", size=LABEL_WIDTH, dtype=torch.float32)
+            self._tensors_names.append("guidance")
+
+    def act(self, states, timestep, timesteps):
+        actions, log_prob, outputs = super().act(states, timestep, timesteps)
+        if self.guidance is not None and self.training:
+            # The simulator may reset inside step(). Write pre-action labels
+            # into exactly the row record_transition will fill and advance.
+            labels = self.guidance.collect(self.esra_env, self.esra_env.pose_prior, outputs["mean_actions"])
+            self.memory.get_tensor_by_name("guidance")[self.memory.memory_index].copy_(labels)
+        return actions, log_prob, outputs
 
     def write_tracking_data(self, timestep, timesteps):
         # Each snapshot covers the latest completed episodes, not an average of
@@ -144,6 +163,13 @@ class ESRAPPO(PPO):
         tracker = getattr(self.esra_env, "pose_metrics", None)
         if tracker is not None:
             for tag, value in tracker.metrics().items():
+                self.track_data_latest(tag, value)
+        if self.guidance is not None:
+            for tag, value in self.guidance.metrics().items():
+                self.track_data_latest(tag, value)
+        approach = getattr(self.esra_env, "joint_approach", None)
+        if hasattr(approach, "metrics"):
+            for tag, value in approach.metrics().items():
                 self.track_data_latest(tag, value)
         super().write_tracking_data(timestep, timesteps)
 
@@ -278,6 +304,10 @@ class ESRAPPO(PPO):
 
         # ESRA: this update's lambda; the previous frame's attention only for L_cons.
         lam = self.esra_lambda(timestep)
+        if self.guidance is not None:
+            from utils.pose_guidance import direction_loss
+            self._check_rollout(timestep, guidance=self.memory.get_tensor_by_name("guidance"))
+            self.guidance.finish_rollout()
         policy_parameters = list(self.policy.parameters())
         all_parameters = (policy_parameters if self.policy is self.value
                           else list(itertools.chain(policy_parameters, self.value.parameters())))
@@ -298,7 +328,7 @@ class ESRAPPO(PPO):
 
                 # mini-batches loop
                 for batch, (sampled_states, sampled_actions, sampled_log_prob, sampled_values, sampled_returns,
-                            sampled_advantages) in enumerate(sampled_batches):
+                            sampled_advantages, *extra) in enumerate(sampled_batches):
 
                     raw_states = sampled_states
                     sampled_states = self._state_preprocessor(sampled_states, train=not epoch)
@@ -338,15 +368,25 @@ class ESRAPPO(PPO):
 
                     # ESRA: auxiliary losses from the same forward pass.
                     aux_loss, metrics = self._esra_objective(outputs, raw_states, lam)
+                    if self.guidance is not None:
+                        cfg = self.guidance.cfg
+                        loss, info = direction_loss(outputs["mean_actions"], extra[0], cfg["guidanceMargin"])
+                        weighted = cfg["guidanceWeight"] * loss
+                        if cfg["guidanceWeight"] > 0:
+                            aux_loss = weighted if aux_loss is None else aux_loss + weighted
+                        metrics["guidance weighted loss"] = weighted.detach()
+                        metrics.update({"guidance " + k: v.detach() for k, v in info.items()})
 
                     # optimization step
                     self.optimizer.zero_grad()
                     if aux_loss is not None:
-                        # The auxiliary gradient is clipped on its own first, so it
-                        # can never shrink the PPO gradient through the shared clip.
+                        # Limit the auxiliary contribution before the shared gradient clip.
                         aux_loss.backward(retain_graph=True)
                         metrics["aux grad norm"] = self._clip_gradients(
                             policy_parameters, self.esra_aux_grad_clip, "auxiliary", timestep, epoch, batch)
+                        if self.guidance is not None and self.esra_aux_grad_clip > 0:
+                            metrics["aux grad clip fraction"] = (
+                                metrics["aux grad norm"] > self.esra_aux_grad_clip).float()
                     (policy_loss + entropy_loss + value_loss).backward()
                     metrics["total grad norm"] = self._clip_gradients(
                         all_parameters, self._grad_norm_clip, "total", timestep, epoch, batch)

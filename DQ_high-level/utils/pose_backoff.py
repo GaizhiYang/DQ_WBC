@@ -8,8 +8,20 @@ from utils.d1_piper_ik import PiperIK, quat_to_matrix, rotation_vector
 from utils.pose_samples import distance_bin
 
 
+def select_entry(bank, entries, valid_path, previous, pos, rot, world_obj, height, scale):
+    """Keep the same screened V4 entry until it becomes invalid, in object coordinates."""
+    above = (entries * world_obj[:, None, 2]).sum(-1) + height[:, None] >= 0.
+    valid = valid_path & above
+    keep = (previous >= 0) & valid.gather(1, previous.clamp_min(0)[:, None]).squeeze(1)
+    trace = (bank[..., :3, :3] * rot[:, None]).sum((-1, -2))
+    angle = ((trace - 1.) * .5).clamp(-1., 1.).acos()
+    cost = (entries - pos[:, None]).square().sum(-1) + (scale * angle).square()
+    best_cost, best = cost.masked_fill(~valid, torch.inf).min(1)
+    return torch.where(keep, previous, torch.where(best_cost.isfinite(), best, -1)), keep
+
+
 @torch.no_grad()
-def backoff_references(path, names, candidates):
+def backoff_references(path, names, candidates, *, return_support=False):
     """Keep each 0..20 cm prefix that passes same-branch IK at the bank fixture.
 
     The saved joint solution fixes finger assignment. The 5 degree clearance
@@ -58,7 +70,8 @@ def backoff_references(path, names, candidates):
 
     # The closest grasp may differ from the one which generated this example.
     # Bin by measured nearest distance, rounding only synthetic float32 noise.
-    cm, index = torch.stack(masks).nonzero(as_tuple=True)
+    support = torch.stack(masks)
+    cm, index = support.nonzero(as_tuple=True)
     obj = index // bank_pos.size(1)
     axis = local[index]
     xyz = bank_pos.reshape(-1, 3)[index] - (.01 * cm[:, None]) * axis[:, :, 2]
@@ -67,4 +80,7 @@ def backoff_references(path, names, candidates):
     if not len(obj) or not ((bins >= 0) & (bins < 10)).all():
         raise ValueError('V4 produced invalid reference distances')
     from utils.pose_prior import pose_vector
-    return pose_vector(xyz, axis), obj * 15 + bins
+    result = pose_vector(xyz, axis), obj * 15 + bins
+    if return_support:
+        return (*result, support.view(21, n, -1))
+    return result
