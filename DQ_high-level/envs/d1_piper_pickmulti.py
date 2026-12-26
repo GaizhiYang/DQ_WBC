@@ -277,7 +277,7 @@ class D1PiperPickMulti(B1Z1PickMulti):
                                     self._terminate_buf.bool(), self.pick_success_recorded)
         if getattr(self, 'pose_metrics', None) is not None:
             self.pose_metrics.observe(self._cube_root_states, self.ee_pos, self.ee_orn,
-                                      self._grip.pinched)
+                                      self._grip.pinched, step_seconds=self.control_freq_low * self.dt)
         diagnostics = self.extras.setdefault('diagnostics', {})
         diagnostics['Grip / bilateral fraction'] = self._grip.pinched.float().mean()
         diagnostics['Grip / held clear fraction'] = self._grip.valid.float().mean()

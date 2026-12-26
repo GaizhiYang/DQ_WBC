@@ -21,6 +21,7 @@ from utils.pick_success import RollingEpisodeSuccess
 from utils.stable_grip import StableGrip
 from utils.pose_metrics import GraspPoseMetrics
 from utils.pose_prior import JointApproach, PosePrior
+from utils.pose_ray import RayApproach
 from utils.config import STABLE_GRIP_DEFAULTS, STABLE_GRIP_SCALES, pose_prior_config
 
 
@@ -93,6 +94,25 @@ def enable_sgs(task, config_ids, family_ids=(0, 1, 2),
 
 
 class PickTaskTests(unittest.TestCase):
+    def test_ray_v2_actual_payout_and_logging(self):
+        task = make_task(reward_scales={'approaching': .5}, task_type=D1PiperPickMulti)
+        task._grip = SimpleNamespace(pinched=torch.zeros(1, dtype=torch.bool))
+        obj = task._cube_root_states
+        task.ee_orn = obj[:, 3:7].clone()
+        task.ee_pos[:] = obj[:, :3]
+        task.ee_pos[:, 2] -= .60
+        settings = pose_prior_config({}, dict(jointApproach=True, rayApproach=True, rayVersion='v2'))
+        task.joint_approach = RayApproach(
+            torch.eye(4).view(1, 1, 4, 4), .02, .06, settings=settings,
+            names=task.obj_list, support=torch.ones(21, 1, 1, dtype=torch.bool))
+        task.joint_approach.reset(slice(None), obj, task.ee_pos, task.ee_orn, table_heights=task.table_heights)
+        task.ee_pos[:, 2] += .02
+        task.compute_reward()
+        expected = 4. / .98 - 4.
+        self.assertAlmostEqual(task.rew_buf.item(), expected, places=5)
+        self.assertAlmostEqual(task.episode_sums['approaching'].item(), expected, places=5)
+        self.assertAlmostEqual(task.extras['reward_components']['approaching'].item(), expected, places=5)
+
     def test_stepwise_settlement_uses_grip_result_after_rollout_excluding_physics_errors(self):
         task = make_task(reward_scales={'approaching': .5, 'pose_prior': 1.},
                          num_envs=3, task_type=D1PiperPickMulti)

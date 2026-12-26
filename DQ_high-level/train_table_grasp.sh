@@ -31,10 +31,60 @@ variant=()
 wheel=()
 # The ray variants reuse the original training recipes, with separate run directories.
 run_group=$group
+ray_version=
+guidance_version=
 case "$group" in
+    esra_step_v2_four2_ray2|esra_step_v2_geom2_ray2|esra_step_v2_pos2_ray2|esra_step_v2_rot2_ray2)
+        group=${group%2_ray2}
+        guidance_version=v2
+        ray_version=v2 ;;
+    esra_step_v2_four_ray2|esra_step_v2_geom_ray2|esra_step_v2_pos_ray2|esra_step_v2_rot_ray2|esra_step_v2_ray2|esra_joint_ray2)
+        group=${group%_ray2}
+        ray_version=v2 ;;
     esra_joint_ray|esra_step_v2_ray|esra_step_v2_four_ray|esra_step_v2_geom_ray|esra_step_v2_pos_ray|esra_step_v2_rot_ray)
         group=${group%_ray} ;;
 esac
+if [[ $run_group != "$group" ]]; then
+    # Resolve both CLI spellings before looking up a run for training, resume or eval.
+    forward=()
+    guidance_mode=
+    while (( $# )); do
+        case "$1" in
+            --ray_version) ray_version=${2:?Expected --ray_version v1 or v2}; shift ;;
+            --ray_version=) echo 'Expected --ray_version v1 or v2.' >&2; exit 2 ;;
+            --ray_version=*) ray_version=${1#*=} ;;
+            --pose_guidance_version) guidance_version=${2:?Expected --pose_guidance_version v1 or v2}; shift ;;
+            --pose_guidance_version=) echo 'Expected --pose_guidance_version v1 or v2.' >&2; exit 2 ;;
+            --pose_guidance_version=*) guidance_version=${1#*=} ;;
+            --pose_guidance) guidance_mode=${2:?Expected an actor guidance mode}; shift ;;
+            --pose_guidance=) echo 'Expected an actor guidance mode.' >&2; exit 2 ;;
+            --pose_guidance=*) guidance_mode=${1#*=} ;;
+            *) forward+=("$1") ;;
+        esac
+        shift
+    done
+    set -- "${forward[@]}"
+    # Explicit modes on the plain Step Ray v2 group use the matching preset directory.
+    if [[ -n $guidance_mode ]]; then
+        case "$guidance_version:$group:$guidance_mode" in
+            v2:esra_step_v2*:four) group=esra_step_v2_four ;;
+            v2:esra_step_v2*:geometry) group=esra_step_v2_geom ;;
+            v2:esra_step_v2*:position) group=esra_step_v2_pos ;;
+            v2:esra_step_v2*:rotation) group=esra_step_v2_rot ;;
+            *) set -- "$@" --pose_guidance "$guidance_mode" ;;
+        esac
+    fi
+    case "$guidance_version" in
+        ""|v1) run_group=$group ;;
+        v2) run_group=${group}2 ;;
+        *) echo 'Expected --pose_guidance_version v1 or v2.' >&2; exit 2 ;;
+    esac
+    case "$ray_version" in
+        ""|v1) run_group=${run_group}_ray ;;
+        v2) run_group=${run_group}_ray2 ;;
+        *) echo 'Expected --ray_version v1 or v2.' >&2; exit 2 ;;
+    esac
+fi
 method=$group
 # Preserve the original ESRA run names. These comparisons share all task,
 # observation and action settings, and differ in rewards or actor supervision.
@@ -85,6 +135,8 @@ case "$method" in
             prefix=${run_group}_aligned_limit
             variant+=(--pose_prior "$prior")
             if [[ $run_group != "$group" ]]; then variant+=(--ray_approach); fi
+            if [[ -n $ray_version ]]; then variant+=(--ray_version "$ray_version"); fi
+            if [[ -n $guidance_version ]]; then variant+=(--pose_guidance_version "$guidance_version"); fi
             if [[ $group == esra_joint ]]; then
                 variant+=(--joint_approach)
             elif [[ $group == esra_step* ]]; then
@@ -131,6 +183,8 @@ case "$method" in
         echo "Guarded stepwise ESRA: esra_step_v2 esra_step_v2_no_cold esra_step_v2_no_joint esra_step_v2_no_backoff" >&2
         echo "Step V2 actor guidance: esra_step_v2_four esra_step_v2_geom esra_step_v2_pos esra_step_v2_rot" >&2
         echo "Ray approach: esra_joint_ray esra_step_v2_ray esra_step_v2_four_ray esra_step_v2_geom_ray esra_step_v2_pos_ray esra_step_v2_rot_ray" >&2
+        echo "Ray v2: esra_step_v2_four_ray2 esra_step_v2_ray2 esra_joint_ray2 or append --ray_version v2 to a Ray group" >&2
+        echo "Actor guidance v2: esra_step_v2_four2_ray2 esra_step_v2_geom2_ray2 esra_step_v2_pos2_ray2 esra_step_v2_rot2_ray2" >&2
         echo "Approach scoring: esra_axis esra_axis_no_lateral esra_axis_no_approach esra_axis_no_closing esra_axis_endpoint" >&2
         if [[ $level == Level02 ]]; then echo "Level02 also supports no_prediction esra_no_prediction no_contact" >&2; fi
         exit 2 ;;

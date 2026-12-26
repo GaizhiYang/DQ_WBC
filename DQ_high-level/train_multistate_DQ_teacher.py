@@ -682,7 +682,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
                 saved_prior = pose_prior_config(saved_cfg["env"])
                 if (prior["jointApproach"] != saved_prior["jointApproach"] or
                         prior["rayApproach"] != saved_prior["rayApproach"] or
-                        (prior["rayApproach"] and prior["rayBeta"] != saved_prior["rayBeta"]) or
+                        (prior["rayApproach"] and any(prior[k] != saved_prior[k]
+                                                     for k in ("rayVersion", "rayBeta"))) or
                         (prior["mode"] != "off" or saved_prior["mode"] != "off") and prior != saved_prior):
                     raise ValueError("RUN_NAME already uses a different pose prior. Use a new run name.")
                 saved_grip = stable_grip_config(saved_cfg["env"])

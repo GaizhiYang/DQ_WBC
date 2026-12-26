@@ -543,12 +543,14 @@ POSE_PRIOR_MODES = ("off", "full", "position", "unconditional", "geometry") + PO
 POSE_PRIOR_MAPPINGS = ("amp", "sigmoid")
 POSE_PRIOR_REWARD_MODES = ("absolute", "rotation_delta", "stepwise")
 POSE_GUIDANCE_MODES = ("off", "four", "geometry", "position", "rotation")
+POSE_GUIDANCE_VERSIONS = ("v1", "v2")
+RAY_VERSIONS = ("v1", "v2")
 POSE_PRIOR_DEFAULTS = {
     "mode": "off", "mapping": "amp", "weight": 0.5, "startDistance": 0.20, "fullDistance": 0.10,
     "rewardMode": "absolute", "stepRewardClip": 0.3, "jointApproach": False, "useBackoff": True,
-    "rayApproach": False, "rayBeta": 1.0,
+    "rayApproach": False, "rayVersion": "v1", "rayBeta": 1.0,
     "guardedStep": False, "coldStartV4": True,
-    "guidance": "off", "guidanceWeight": 0.3, "guidanceMargin": 0.1,
+    "guidance": "off", "guidanceVersion": "v1", "guidanceWeight": 0.3, "guidanceMargin": 0.1,
     "guidanceStart": 1.0, "guidanceEnd": 0.20, "guidanceBackoff": 0.10,
     "guidanceTurnDeg": 10.0, "guidanceMinDeg": 15.0,
     "episodeCap": 5.0, "batchSize": 1024, "updates": 4, "learningRate": 1.e-4,
@@ -558,9 +560,10 @@ POSE_PRIOR_ARGS = {
     "mapping": "pose_prior_mapping", "axisSigma": "pose_prior_axis_sigma",
     "rewardMode": "pose_prior_reward_mode", "stepRewardClip": "pose_prior_step_reward_clip",
     "jointApproach": "joint_approach", "useBackoff": "pose_backoff",
-    "rayApproach": "ray_approach", "rayBeta": "ray_beta",
+    "rayApproach": "ray_approach", "rayVersion": "ray_version", "rayBeta": "ray_beta",
     "guardedStep": "guarded_step", "coldStartV4": "cold_start_v4",
-    "guidance": "pose_guidance", "guidanceWeight": "pose_guidance_weight",
+    "guidance": "pose_guidance", "guidanceVersion": "pose_guidance_version",
+    "guidanceWeight": "pose_guidance_weight",
     "guidanceMargin": "pose_guidance_margin", "guidanceStart": "pose_guidance_start",
     "guidanceEnd": "pose_guidance_end", "guidanceBackoff": "pose_guidance_backoff",
     "guidanceTurnDeg": "pose_guidance_turn_deg", "guidanceMinDeg": "pose_guidance_min_deg",
@@ -582,6 +585,8 @@ def pose_prior_config(env_cfg, overrides=None):
     if overrides and overrides.get("guardedStep") is False:
         # Returning to the old method drops saved guarded-step options.
         overrides = {"coldStartV4": True, "guidance": "off", **overrides}
+    if overrides and overrides.get("guidance") == "off":
+        overrides = {"guidanceVersion": "v1", **overrides}
     if overrides and overrides.get("jointApproach") is False:
         overrides = {"rayApproach": False, **overrides}
     explicit = {**supplied, **(overrides or {})}
@@ -597,6 +602,8 @@ def pose_prior_config(env_cfg, overrides=None):
         settings["guidance"] = "off"
     if settings["guidance"] not in POSE_GUIDANCE_MODES:
         raise ValueError(f"env.posePrior.guidance must be one of {POSE_GUIDANCE_MODES}")
+    if settings["guidanceVersion"] not in POSE_GUIDANCE_VERSIONS:
+        raise ValueError(f"env.posePrior.guidanceVersion must be one of {POSE_GUIDANCE_VERSIONS}")
     if settings["mode"] not in POSE_PRIOR_MODES:
         raise ValueError(f"env.posePrior.mode must be one of {POSE_PRIOR_MODES}")
     if settings["mapping"] not in POSE_PRIOR_MAPPINGS:
@@ -610,6 +617,13 @@ def pose_prior_config(env_cfg, overrides=None):
             raise ValueError(f"env.posePrior.{name} must be a boolean")
     if settings["rayApproach"] and not settings["jointApproach"]:
         raise ValueError("--ray_approach requires --joint_approach")
+    if settings["rayVersion"] not in RAY_VERSIONS:
+        raise ValueError(f"env.posePrior.rayVersion must be one of {RAY_VERSIONS}")
+    if settings["guidanceVersion"] == "v2":
+        if settings["guidance"] == "off":
+            raise ValueError("--pose_guidance_version v2 requires --pose_guidance four, geometry, position or rotation")
+        if not settings["rayApproach"] or settings["rayVersion"] != "v2":
+            raise ValueError("--pose_guidance_version v2 requires --ray_approach --ray_version v2")
     if settings["guardedStep"]:
         if settings["rewardMode"] != "stepwise":
             raise ValueError("--guarded_step requires env.posePrior.rewardMode stepwise")
@@ -1832,6 +1846,9 @@ def get_parser():
     parser.add_argument("--pose_guidance", choices=POSE_GUIDANCE_MODES, default=None,
                         help="Training-only actor guidance on guarded Step V2. Use four for discriminator "
                              "weights, geometry for fixed weights, position or rotation for one component.")
+    parser.add_argument("--pose_guidance_version", choices=POSE_GUIDANCE_VERSIONS, default=None,
+                        help="v1 keeps the original actor guidance. v2 uses the current Ray v2 candidate "
+                             "and requires --pose_guidance with --ray_approach --ray_version v2.")
     parser.add_argument("--joint_approach", dest="joint_approach", action="store_true",
                         help="Replace center approach and pointing with joint V4 position and rotation progress.")
     parser.add_argument("--no_joint_approach", dest="joint_approach", action="store_false")
@@ -1839,6 +1856,9 @@ def get_parser():
                         help="Include distance to the V4 approach ray in joint progress throughout the approach.")
     parser.add_argument("--no_ray_approach", dest="ray_approach", action="store_false",
                         help="Keep the original joint pose progress without the approach ray.")
+    parser.add_argument("--ray_version", choices=RAY_VERSIONS, default=None,
+                        help="Only used with --ray_approach. v1 locks a grasp (legacy default). "
+                             "v2 selects the lowest joint score with a bounded ray penalty each step.")
     parser.add_argument("--pose_backoff", dest="pose_backoff", action="store_true",
                         help="Mix V4 endpoint and backoff references into stepwise positives within 20 cm.")
     parser.add_argument("--no_pose_backoff", dest="pose_backoff", action="store_false",

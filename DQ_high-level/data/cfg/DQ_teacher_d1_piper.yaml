@@ -233,18 +233,20 @@ env:
     mode: "off"            # off, full, position, unconditional, geometry, axis
     # Axis ablations: axis_no_lateral, axis_no_approach, axis_no_closing, axis_endpoint
     jointApproach: false   # replace center approach and pointing with joint TCP pose progress
-    rayApproach: false     # add distance to the chosen grasp's -Z ray throughout joint approach
-    rayBeta: 1.0           # multiplier on the ray distance in the joint error
+    rayApproach: false     # include the grasp's -Z ray in joint approach progress
+    rayVersion: v1         # v1 locks a grasp, v2 minimizes the score over valid grasps each step
+    rayBeta: 1.0           # weight on the ray penalty (bounded by 10 cm before weighting in v2)
     rewardMode: absolute   # absolute, rotation_delta, stepwise (requires full)
     useBackoff: true       # stepwise only, 40% V4 references up to 20 cm, online successes elsewhere
     # Optional actor supervision for aligned_t + guarded stepwise + jointApproach.
-    guidance: "off"         # off, four, geometry, position, rotation
+    guidance: "off"        # off, four, geometry, position, rotation
+    guidanceVersion: v1    # v2 follows the current Ray v2 candidate and requires active guidance
     guidanceWeight: 0.3    # actor auxiliary loss coefficient
-    guidanceMargin: 0.1    # normalized action increment relative to rollout mean
+    guidanceMargin: 0.1    # normalized increment relative to rollout mean, fixed in v1 and a cap in v2
     guidanceStart: 1.0     # m, enable on approach
     guidanceEnd: 0.20      # m, stop guiding near the object
     guidanceBackoff: 0.10  # m, virtual pose radius
-    guidanceTurnDeg: 10.0  # angular step around the grasp point
+    guidanceTurnDeg: 10.0  # v1 only, v2 scores the feasible action increment
     guidanceMinDeg: 15.0   # ignore an already aligned component
     # Leave mapping, weight and startDistance unset to use the defaults of the chosen rewardMode.
     # absolute uses mapping: amp and weight: 0.5

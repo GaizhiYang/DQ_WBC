@@ -8,10 +8,15 @@ from utils.d1_piper_ik import PiperIK, quat_to_matrix, rotation_vector
 from utils.pose_samples import distance_bin
 
 
+def valid_entries(entries, valid_path, world_obj, height):
+    """V4 fixture support plus the live table-height test in world coordinates."""
+    above = (entries * world_obj[:, None, 2]).sum(-1) + height[:, None] >= 0.
+    return valid_path & above
+
+
 def select_entry(bank, entries, valid_path, previous, pos, rot, world_obj, height, scale):
     """Keep the same screened V4 entry until it becomes invalid, in object coordinates."""
-    above = (entries * world_obj[:, None, 2]).sum(-1) + height[:, None] >= 0.
-    valid = valid_path & above
+    valid = valid_entries(entries, valid_path, world_obj, height)
     keep = (previous >= 0) & valid.gather(1, previous.clamp_min(0)[:, None]).squeeze(1)
     trace = (bank[..., :3, :3] * rot[:, None]).sum((-1, -2))
     angle = ((trace - 1.) * .5).clamp(-1., 1.).acos()

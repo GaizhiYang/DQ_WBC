@@ -1,4 +1,6 @@
 """Episode diagnostics for stable-grip tasks with Piper TCP candidate banks."""
+import math
+
 import torch
 
 from utils.d1_piper_ik import quat_to_matrix
@@ -20,7 +22,9 @@ class GraspPoseMetrics:
         self.steps_from_40 = self.candidates.new_full((n,), float('nan'))
         self._entry_angles = self.candidates.new_full((n, 3), float('nan'))
         self.angles = self._entry_angles[:, 1:]  # evaluation expects [10 cm, 5 cm]
+        self.seconds_20_to_5 = self.candidates.new_zeros(n)
         self.ever_pinched = torch.zeros(n, dtype=torch.bool, device=candidates.device)
+        self.ever_aligned = torch.zeros_like(self.ever_pinched)
         self.before = self.candidates.new_zeros((n, 4))
         self.track_delta = track_delta
         self.track_stepwise = track_stepwise
@@ -34,13 +38,15 @@ class GraspPoseMetrics:
                                     'negative stepwise reward per episode')
         self.totals = self.candidates.new_zeros((n, len(self.episode_fields)))
         # Keep the ring on the simulation device. Transfer only at a log write.
-        self.history = self.candidates.new_empty((window_size, 9 + len(self.episode_fields)))
+        self.history = self.candidates.new_empty((window_size, 11 + len(self.episode_fields)))
         self.size = self.cursor = 0
 
     def reset(self, ids):
         self.initial_yaw[ids] = float('nan')
         self.steps_from_40[ids] = float('nan')
         self._entry_angles[ids] = float('nan')
+        self.seconds_20_to_5[ids] = 0.
+        self.ever_aligned[ids] = False
         self.positive_before_20[ids] = 0.
         self.ever_pinched[ids] = False
         self.before[ids] = 0.
@@ -75,7 +81,7 @@ class GraspPoseMetrics:
             self.positive_before_20.add_(positive * self._entry_angles[:, 0].isnan())
 
     @torch.no_grad()
-    def observe(self, obj, tcp_pos, tcp_quat, pinched):
+    def observe(self, obj, tcp_pos, tcp_quat, pinched, *, step_seconds=0.):
         """Measure a threshold crossing even if the fingers make contact on the same frame."""
         # Shortest SO(3) angle of q_after * conjugate(q_before). Use atan2 to
         # retain small turns and abs(w) so a quaternion sign flip adds zero.
@@ -92,6 +98,15 @@ class GraspPoseMetrics:
         # 40 cm and pinching on the same step is a valid zero-step interval.
         entered = (nearest <= self.thresholds[0]) & self.steps_from_40.isnan() & ~self.ever_pinched
         self.steps_from_40.add_(~self.ever_pinched).masked_fill_(entered, 0.)
+        # Accumulate from the end of the first 20 cm step through the first
+        # 5 cm step. A single action crossing both thresholds takes zero time.
+        timing = self._entry_angles[:, 0].isfinite() & self._entry_angles[:, 2].isnan()
+        self.seconds_20_to_5.add_(timing & ~self.ever_pinched, alpha=step_seconds)
+        # tr(R_tcp^T R_i) = 1 + 2 cos(theta_i). Test both strict thresholds
+        # on each full candidate before pooling across the bank or over time.
+        trace = (rot[:, None] * self.candidates[..., :3, :3]).sum((-1, -2))
+        aligned = (dist_sq < self.thresholds[3]) & (trace > 1. + 2. * math.cos(math.radians(20.)))
+        self.ever_aligned.logical_or_(aligned.any(1) & ~self.ever_pinched)
         first = (nearest[:, None] <= self.thresholds[1:]) & self._entry_angles.isnan()
         first &= ~self.ever_pinched[:, None]
         self.ever_pinched.logical_or_(pinched)
@@ -114,6 +129,7 @@ class GraspPoseMetrics:
         rows = torch.stack((ids % len(self.names), *self._entry_angles[ids].unbind(1),
                             self.ever_pinched[ids], successes[ids], self.steps_from_40[ids],
                             self.positive_before_20[ids], self.initial_yaw[ids],
+                            self.seconds_20_to_5[ids], self.ever_aligned[ids],
                             *self.totals[ids].unbind(1)), dim=1)
         end = self.cursor + len(ids)
         split = min(capacity, end) - self.cursor
@@ -126,9 +142,10 @@ class GraspPoseMetrics:
     def metrics(self):
         """Pool once per episode, including failures. Leave undefined means/rates out."""
         rows = self.history[:self.size].cpu()
-        obj, a20, a10, a5, pinched, success, steps, early, yaw = rows[:, :9].unbind(1)
+        obj, a20, a10, a5, pinched, success, steps, early, yaw, seconds, aligned, *totals = rows.unbind(1)
         counts = {'episodes': torch.ones_like(obj), 'successes': success,
                   'pinched episodes': pinched, 'successes after pinch': pinched * success,
+                  'joint alignments 5cm 20deg': aligned,
                   'entries 40cm': steps.isfinite(), 'successes after 5cm': a5.isfinite() * success}
         # Pair each numerator with its own denominator. In particular a pinch
         # outside 5 cm can lead to success without contributing to conversion.
@@ -141,11 +158,15 @@ class GraspPoseMetrics:
             counts[count] = angle.isfinite()
             means['entry rate ' + radius] = (counts[count], 'episodes')
             means['jaw error ' + radius + ' (deg)'] = (angle.nan_to_num(), count)
+        # Every 5 cm entry also crosses 20 cm in this episode, possibly on the same frame.
+        means['conversion rate 20cm to 5cm'] = (counts['entries 5cm'], 'entries 20cm')
+        means['seconds 20cm to 5cm'] = (seconds * counts['entries 5cm'], 'entries 5cm')
+        means['joint alignment rate 5cm 20deg'] = (aligned, 'episodes')
         if self.track_stepwise:
             counts['pinches after 40cm'] = steps.isfinite() * pinched
             means['steps 40cm to pinch'] = (steps.nan_to_num() * pinched, 'pinches after 40cm')
             means['positive reward before 20cm'] = (early * counts['entries 20cm'], 'entries 20cm')
-        for field, total in zip(self.episode_fields, rows[:, 9:].unbind(1)):
+        for field, total in zip(self.episode_fields, totals):
             means[field] = (total, 'episodes')
 
         values = torch.stack((*counts.values(), *(v for v, _ in means.values())), dim=1)

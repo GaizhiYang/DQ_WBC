@@ -144,8 +144,7 @@ class ESRAPPO(PPO):
     def init(self, trainer_cfg=None):
         super().init(trainer_cfg=trainer_cfg)
         if self.guidance is not None:
-            from utils.pose_guidance import LABEL_WIDTH
-            self.memory.create_tensor(name="guidance", size=LABEL_WIDTH, dtype=torch.float32)
+            self.memory.create_tensor(name="guidance", size=self.guidance.label_width, dtype=torch.float32)
             self._tensors_names.append("guidance")
 
     def act(self, states, timestep, timesteps):
