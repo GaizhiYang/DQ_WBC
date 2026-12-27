@@ -93,17 +93,55 @@ class GuidanceConfigTests(unittest.TestCase):
                 baseline["env"]["posePrior"]["guidanceVersion"] = "v2"
                 self.assertEqual(cfg, baseline)
 
-    def test_guidance_v2_requires_active_guidance_and_ray_v2(self):
-        for group in ("esra_step_v2_four", "esra_step_v2_four_ray", "esra_step_v2_ray2"):
-            with self.subTest(group=group), self.assertRaisesRegex(ValueError, "pose_guidance_version v2 requires"):
-                resolve(group, "--pose_guidance_version", "v2")
+    def test_guidance_v3_presets_only_change_actor_guidance(self):
+        legacy, baseline = resolve("esra_step_v2_four2_ray2")
+        for tag, mode, version in (("four3", "four", "v3"), ("geom3", "geometry", "v3"),
+                                   ("pos3", "position", "v3"), ("rot3", "rotation", "v3"),
+                                   ("four3_static", "four", "v3_static"), ("four3_gated", "four", "v3_gated"),
+                                   ("four3_wrist", "four", "v3_wrist")):
+            with self.subTest(tag=tag):
+                args, cfg = resolve(f"esra_step_v2_{tag}_ray2")
+                self.assertEqual(args.wandb_name, legacy.wandb_name.replace("four2", tag, 1))
+                self.assertEqual((args.pose_guidance, args.pose_guidance_version), (mode, version))
+                self.assertEqual((args, cfg), resolve("esra_step_v2_ray2", "--pose_guidance", mode,
+                                                      "--pose_guidance_version", version))
+                self.assertEqual((args, cfg), resolve("esra_step_v2_four2_ray2", f"--pose_guidance={mode}",
+                                                      f"--pose_guidance_version={version}"))
+                prior = cfg["env"]["posePrior"]
+                self.assertEqual((prior["guidance"], prior["guidanceVersion"]), (mode, version))
+                prior.update(guidance="four", guidanceVersion="v2")
+                self.assertEqual(cfg, baseline)
+
+    def test_later_guidance_requires_active_guidance_and_ray_v2(self):
+        for version in ("v2", "v3", "v3_static", "v3_gated", "v3_wrist"):
+            for group in ("esra_step_v2_four", "esra_step_v2_four_ray", "esra_step_v2_ray2"):
+                with self.subTest(version=version, group=group):
+                    with self.assertRaisesRegex(ValueError, f"pose_guidance_version {version} requires"):
+                        resolve(group, "--pose_guidance_version", version)
         with self.assertRaisesRegex(ValueError, "requires --ray_approach"):
             resolve("esra_step_v2_four2_ray2", "--no_ray_approach")
         with self.assertRaisesRegex(ValueError, "requires --pose_guidance"):
             resolve("esra_step_v2_four2_ray2", "--pose_guidance", "off")
-        for version in ("v3", 2, None):
+        for version in ("v4", "v3_typo", 2, None):
             with self.subTest(version=version), self.assertRaisesRegex(ValueError, "guidanceVersion"):
                 config.pose_prior_config({"posePrior": {"guidanceVersion": version}})
+
+    def test_guidance_v3_resume_restores_variant_and_rejects_switches(self):
+        args, cfg = resolve("esra_step_v2_four3_static_ray2")
+        prior = cfg["env"]["posePrior"]
+        for key, flag in config.POSE_PRIOR_ARGS.items():
+            setattr(args, flag, prior[key])
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            checkpoint = ["--resume", "--checkpoint", str(run / "checkpoints/agent_24.pt")]
+            (run / "teacher_run.json").write_text(json.dumps({"config_file": "run.yaml", "arguments": vars(args)}))
+            (run / "run.yaml").write_text(yaml.safe_dump(cfg))
+            self.assertEqual(resolve("esra_step_v2_four3_static_ray2", *checkpoint)[1]["env"]["posePrior"], prior)
+            for tag in ("four2", "four3", "four3_gated"):
+                with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "pose_guidance_version.*conflicts"):
+                    resolve(f"esra_step_v2_{tag}_ray2", *checkpoint)
+            (run / "run.yaml").unlink()
+            self.assertEqual(resolve("esra_step_v2_four_ray2", *checkpoint)[1]["env"]["posePrior"], prior)
 
     def test_guidance_v2_resume_and_legacy_four(self):
         args, cfg = resolve("esra_step_v2_four2_ray2")

@@ -543,7 +543,7 @@ POSE_PRIOR_MODES = ("off", "full", "position", "unconditional", "geometry") + PO
 POSE_PRIOR_MAPPINGS = ("amp", "sigmoid")
 POSE_PRIOR_REWARD_MODES = ("absolute", "rotation_delta", "stepwise")
 POSE_GUIDANCE_MODES = ("off", "four", "geometry", "position", "rotation")
-POSE_GUIDANCE_VERSIONS = ("v1", "v2")
+POSE_GUIDANCE_VERSIONS = ("v1", "v2", "v3", "v3_static", "v3_gated", "v3_wrist")
 RAY_VERSIONS = ("v1", "v2")
 POSE_PRIOR_DEFAULTS = {
     "mode": "off", "mapping": "amp", "weight": 0.5, "startDistance": 0.20, "fullDistance": 0.10,
@@ -619,11 +619,13 @@ def pose_prior_config(env_cfg, overrides=None):
         raise ValueError("--ray_approach requires --joint_approach")
     if settings["rayVersion"] not in RAY_VERSIONS:
         raise ValueError(f"env.posePrior.rayVersion must be one of {RAY_VERSIONS}")
-    if settings["guidanceVersion"] == "v2":
+    guidance_version = settings["guidanceVersion"]
+    if guidance_version != "v1":
+        requires = f"--pose_guidance_version {guidance_version} requires"
         if settings["guidance"] == "off":
-            raise ValueError("--pose_guidance_version v2 requires --pose_guidance four, geometry, position or rotation")
+            raise ValueError(f"{requires} --pose_guidance four, geometry, position or rotation")
         if not settings["rayApproach"] or settings["rayVersion"] != "v2":
-            raise ValueError("--pose_guidance_version v2 requires --ray_approach --ray_version v2")
+            raise ValueError(f"{requires} --ray_approach --ray_version v2")
     if settings["guardedStep"]:
         if settings["rewardMode"] != "stepwise":
             raise ValueError("--guarded_step requires env.posePrior.rewardMode stepwise")
@@ -1847,8 +1849,11 @@ def get_parser():
                         help="Training-only actor guidance on guarded Step V2. Use four for discriminator "
                              "weights, geometry for fixed weights, position or rotation for one component.")
     parser.add_argument("--pose_guidance_version", choices=POSE_GUIDANCE_VERSIONS, default=None,
-                        help="v1 keeps the original actor guidance. v2 uses the current Ray v2 candidate "
-                             "and requires --pose_guidance with --ray_approach --ray_version v2.")
+                        help="v1 keeps the original actor guidance. All later versions require active "
+                             "--pose_guidance with --ray_approach --ray_version v2. v2 uses full wrist "
+                             "progress. v3 guides the closing axis and predicts base yaw. v3_static "
+                             "omits yaw prediction. v3_gated restores progress gates on the closing axis. "
+                             "v3_wrist proposes the full wrist rotation but keeps the V3 jaw checks.")
     parser.add_argument("--joint_approach", dest="joint_approach", action="store_true",
                         help="Replace center approach and pointing with joint V4 position and rotation progress.")
     parser.add_argument("--no_joint_approach", dest="joint_approach", action="store_false")

@@ -33,11 +33,12 @@ wheel=()
 run_group=$group
 ray_version=
 guidance_version=
+# Strip just the actor version before resolving the shared Ray recipe.
+if [[ $group =~ ^(esra_step_v2_(four|geom|pos|rot))(2|3(_static|_gated|_wrist)?)_ray2$ ]]; then
+    group=${BASH_REMATCH[1]}_ray2
+    guidance_version=v${BASH_REMATCH[3]}
+fi
 case "$group" in
-    esra_step_v2_four2_ray2|esra_step_v2_geom2_ray2|esra_step_v2_pos2_ray2|esra_step_v2_rot2_ray2)
-        group=${group%2_ray2}
-        guidance_version=v2
-        ray_version=v2 ;;
     esra_step_v2_four_ray2|esra_step_v2_geom_ray2|esra_step_v2_pos_ray2|esra_step_v2_rot_ray2|esra_step_v2_ray2|esra_joint_ray2)
         group=${group%_ray2}
         ray_version=v2 ;;
@@ -53,8 +54,8 @@ if [[ $run_group != "$group" ]]; then
             --ray_version) ray_version=${2:?Expected --ray_version v1 or v2}; shift ;;
             --ray_version=) echo 'Expected --ray_version v1 or v2.' >&2; exit 2 ;;
             --ray_version=*) ray_version=${1#*=} ;;
-            --pose_guidance_version) guidance_version=${2:?Expected --pose_guidance_version v1 or v2}; shift ;;
-            --pose_guidance_version=) echo 'Expected --pose_guidance_version v1 or v2.' >&2; exit 2 ;;
+            --pose_guidance_version) guidance_version=${2:?Expected an actor guidance version}; shift ;;
+            --pose_guidance_version=) echo 'Expected an actor guidance version.' >&2; exit 2 ;;
             --pose_guidance_version=*) guidance_version=${1#*=} ;;
             --pose_guidance) guidance_mode=${2:?Expected an actor guidance mode}; shift ;;
             --pose_guidance=) echo 'Expected an actor guidance mode.' >&2; exit 2 ;;
@@ -67,17 +68,17 @@ if [[ $run_group != "$group" ]]; then
     # Explicit modes on the plain Step Ray v2 group use the matching preset directory.
     if [[ -n $guidance_mode ]]; then
         case "$guidance_version:$group:$guidance_mode" in
-            v2:esra_step_v2*:four) group=esra_step_v2_four ;;
-            v2:esra_step_v2*:geometry) group=esra_step_v2_geom ;;
-            v2:esra_step_v2*:position) group=esra_step_v2_pos ;;
-            v2:esra_step_v2*:rotation) group=esra_step_v2_rot ;;
+            v[23]*:esra_step_v2*:four) group=esra_step_v2_four ;;
+            v[23]*:esra_step_v2*:geometry) group=esra_step_v2_geom ;;
+            v[23]*:esra_step_v2*:position) group=esra_step_v2_pos ;;
+            v[23]*:esra_step_v2*:rotation) group=esra_step_v2_rot ;;
             *) set -- "$@" --pose_guidance "$guidance_mode" ;;
         esac
     fi
     case "$guidance_version" in
         ""|v1) run_group=$group ;;
-        v2) run_group=${group}2 ;;
-        *) echo 'Expected --pose_guidance_version v1 or v2.' >&2; exit 2 ;;
+        v2|v3|v3_static|v3_gated|v3_wrist) run_group=${group}${guidance_version#v} ;;
+        *) echo 'Expected --pose_guidance_version v1, v2, v3, v3_static, v3_gated or v3_wrist.' >&2; exit 2 ;;
     esac
     case "$ray_version" in
         ""|v1) run_group=${run_group}_ray ;;
@@ -185,6 +186,8 @@ case "$method" in
         echo "Ray approach: esra_joint_ray esra_step_v2_ray esra_step_v2_four_ray esra_step_v2_geom_ray esra_step_v2_pos_ray esra_step_v2_rot_ray" >&2
         echo "Ray v2: esra_step_v2_four_ray2 esra_step_v2_ray2 esra_joint_ray2 or append --ray_version v2 to a Ray group" >&2
         echo "Actor guidance v2: esra_step_v2_four2_ray2 esra_step_v2_geom2_ray2 esra_step_v2_pos2_ray2 esra_step_v2_rot2_ray2" >&2
+        echo "Actor guidance v3: esra_step_v2_four3_ray2 esra_step_v2_geom3_ray2 esra_step_v2_pos3_ray2 esra_step_v2_rot3_ray2" >&2
+        echo "Jaw ablations: esra_step_v2_four3_static_ray2 esra_step_v2_four3_gated_ray2 esra_step_v2_four3_wrist_ray2" >&2
         echo "Approach scoring: esra_axis esra_axis_no_lateral esra_axis_no_approach esra_axis_no_closing esra_axis_endpoint" >&2
         if [[ $level == Level02 ]]; then echo "Level02 also supports no_prediction esra_no_prediction no_contact" >&2; fi
         exit 2 ;;
