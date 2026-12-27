@@ -11,7 +11,7 @@ class GraspPoseMetrics:
     """Keep first entries per environment and the same completed episodes as SuccessRate."""
 
     def __init__(self, candidates, names, window_size, *, track_delta=False,
-                 track_stepwise=False, init_quat=None):
+                 track_stepwise=False, init_quat=None, track_arm=False):
         self.candidates = candidates.float()
         self.names = tuple(names)
         n = len(candidates)
@@ -37,8 +37,21 @@ class GraspPoseMetrics:
             self.episode_fields += ('positive stepwise reward per episode',
                                     'negative stepwise reward per episode')
         self.totals = self.candidates.new_zeros((n, len(self.episode_fields)))
+        self.track_arm = track_arm
+        self.arm = {}
+        if track_arm:
+            self.last_ik = self.candidates.new_zeros((n, 6))
+            self._flip = torch.zeros_like(self.ever_pinched)
+            # All accumulators are per slot. Pool steps by step count and
+            # first events by event count, including unsuccessful episodes.
+            self.arm = {key: self.candidates.new_zeros(n) for key in (
+                'arm steps', 'raw IK over budget', 'sent over budget',
+                'request to sent z (cm)', 'request to sent rotation (deg)',
+                'sent to measured z (cm)', 'sent to measured rotation (deg)',
+                'z tracking failures', 'IK flip before 20cm', 'jaw error 40cm (deg)',
+                'near closures', 'width at closure (mm)', 'bilateral at closure')}
         # Keep the ring on the simulation device. Transfer only at a log write.
-        self.history = self.candidates.new_empty((window_size, 11 + len(self.episode_fields)))
+        self.history = self.candidates.new_empty((window_size, 11 + len(self.episode_fields) + len(self.arm)))
         self.size = self.cursor = 0
 
     def reset(self, ids):
@@ -51,6 +64,52 @@ class GraspPoseMetrics:
         self.ever_pinched[ids] = False
         self.before[ids] = 0.
         self.totals[ids] = 0.
+        if self.track_arm:
+            self.last_ik[ids] = 0.
+            self._flip[ids] = False
+            for value in self.arm.values():
+                value[ids] = 0.
+
+    @torch.no_grad()
+    def record_arm(self, env):
+        """After physics and termination checks, before observe() updates first entries."""
+        a = self.arm
+        raw, sent, start = env._arm_ik_solution, env._arm_position_target, env._arm_step_start
+        budget = env.cfg['env'].get('armMaxJointTargetVelocity', 1.) * env.dt * env.control_freq_low
+        a['arm steps'].add_(1.)
+        a['raw IK over budget'].add_((raw - start).abs().amax(1) > budget + 1.e-5)
+        a['sent over budget'].add_((sent - start).abs().amax(1) > budget + 1.e-5)
+        # Compare consecutive unprojected IK branches, never a measured joint
+        # or an old command from the preceding episode. J5=0 after reset.
+        jump = (raw - self.last_ik).abs()
+        flip = (jump[:, 3] > 2.5) & (jump[:, 5] > 2.5) & (raw[:, 4] * self.last_ik[:, 4] < 0)
+        self.last_ik.copy_(raw)
+        self._flip.copy_(flip)
+
+        p, r = env._piper_ik.forward(sent)
+        request = quat_to_matrix(env.curr_ee_goal_orn_quat)
+        measured = quat_to_matrix(env._robot_root_states[:, 3:7]).transpose(1, 2) @ quat_to_matrix(env.ee_orn)
+
+        def angle(other):
+            trace = (r * other).sum((1, 2))
+            return ((trace - 1.) * .5).clamp(-1., 1.).acos().rad2deg()
+
+        # last_ee_pos is the measured local TCP used by check_termination().
+        z, wanted, actual = p[:, 2], env.curr_ee_goal_cart[:, 2], env.last_ee_pos[:, 2]
+        a['request to sent z (cm)'].add_((wanted - z).abs(), alpha=100.)
+        a['request to sent rotation (deg)'].add_(angle(request))
+        a['sent to measured z (cm)'].add_((z - actual).abs(), alpha=100.)
+        a['sent to measured rotation (deg)'].add_(angle(measured))
+        a['z tracking failures'].copy_((wanted - actual).abs() > .2)
+
+        # Match the evaluator: first nonnegative -> negative command within
+        # 20 cm of the object centre. Measure the fingers, not the command.
+        close = ((env.last_actions[:, 6] >= 0) & (env.actions[:, 6] < 0)
+                 & (env.curr_dist < .20) & (a['near closures'] == 0))
+        width = env._dof_pos[:, env.finger_ids]
+        a['near closures'].add_(close)
+        a['width at closure (mm)'].add_((width[:, 0] - width[:, 1]) * close, alpha=1000.)
+        a['bilateral at closure'].add_(env._grip.pinched & close)
 
     @torch.no_grad()
     def set_initial_pose(self, ids, obj):
@@ -109,8 +168,15 @@ class GraspPoseMetrics:
         self.ever_aligned.logical_or_(aligned.any(1) & ~self.ever_pinched)
         first = (nearest[:, None] <= self.thresholds[1:]) & self._entry_angles.isnan()
         first &= ~self.ever_pinched[:, None]
+        crossing = first.any(1)
+        if self.track_arm:
+            # Strictly earlier than the first 20 cm entry. Never count a flip
+            # on the crossing step or after the hand moves back out.
+            outside = (nearest > self.thresholds[1]) & self._entry_angles[:, 0].isnan()
+            self.arm['IK flip before 20cm'].masked_fill_(self._flip & outside & ~self.ever_pinched, 1.)
+            crossing |= entered
         self.ever_pinched.logical_or_(pinched)
-        ids = first.any(1).nonzero().flatten()
+        ids = crossing.nonzero().flatten()
         if not ids.numel():
             return
         # Fixed across every reward/ablation. Select by path and approach only;
@@ -119,6 +185,8 @@ class GraspPoseMetrics:
         best, index = support.max(1)
         index = torch.where(best > 0, index, dist_sq[ids].argmin(1))
         angle = cos.gather(1, index[:, None]).acos().rad2deg()
+        if self.track_arm:
+            self.arm['jaw error 40cm (deg)'][ids] += angle[:, 0] * entered[ids]
         self._entry_angles[ids] = torch.where(first[ids], angle, self._entry_angles[ids])
 
     @torch.no_grad()
@@ -130,7 +198,7 @@ class GraspPoseMetrics:
                             self.ever_pinched[ids], successes[ids], self.steps_from_40[ids],
                             self.positive_before_20[ids], self.initial_yaw[ids],
                             self.seconds_20_to_5[ids], self.ever_aligned[ids],
-                            *self.totals[ids].unbind(1)), dim=1)
+                            *self.totals[ids].unbind(1), *(v[ids] for v in self.arm.values())), dim=1)
         end = self.cursor + len(ids)
         split = min(capacity, end) - self.cursor
         self.history[self.cursor:self.cursor + split] = rows[:split]
@@ -168,6 +236,19 @@ class GraspPoseMetrics:
             means['positive reward before 20cm'] = (early * counts['entries 20cm'], 'entries 20cm')
         for field, total in zip(self.episode_fields, totals):
             means[field] = (total, 'episodes')
+        if self.track_arm:
+            a = dict(zip(self.arm, totals[len(self.episode_fields):]))
+            counts['arm steps'] = a['arm steps']
+            counts['near closures'] = a['near closures']
+            for key in ('raw IK over budget', 'sent over budget', 'request to sent z (cm)',
+                        'request to sent rotation (deg)', 'sent to measured z (cm)',
+                        'sent to measured rotation (deg)'):
+                means[key] = (a[key], 'arm steps')
+            means['z tracking failure rate'] = (a['z tracking failures'], 'episodes')
+            means['IK flip rate before 20cm'] = (a['IK flip before 20cm'] * a20.isfinite(), 'entries 20cm')
+            means['jaw error 40cm (deg)'] = (a['jaw error 40cm (deg)'], 'entries 40cm')
+            means['width at closure (mm)'] = (a['width at closure (mm)'], 'near closures')
+            means['bilateral at closure'] = (a['bilateral at closure'], 'near closures')
 
         values = torch.stack((*counts.values(), *(v for v, _ in means.values())), dim=1)
         sums = rows.new_zeros((len(self.names), values.size(1)))

@@ -53,6 +53,14 @@ def _room(x, axis, low, high):
         axis.abs() < 1.e-7, torch.inf).amin(-1).clamp_min(0.)
 
 
+def _free_turn(old, spin, cap):
+    """Remove only saturated outward components, then measure the actual clipped increment."""
+    saturated = (old.abs() >= 1. - 1.e-6) & (old * spin > 0.)
+    free = F.normalize(spin.masked_fill(saturated, 0.), dim=-1)
+    delta = (old + cap[:, None] * free).clamp(-1., 1.) - old
+    return F.normalize(delta, dim=-1), delta.norm(dim=-1), saturated.any(1)
+
+
 def _rotate_columns(r, axis, radians):
     """Left-multiply by the exponential of an object-frame rotation vector."""
     k = axis[:, :, None].expand_as(r)
@@ -96,9 +104,13 @@ class PoseGuidance:
         self.cfg, self.mode = cfg, cfg['guidance']
         self.version = cfg.get('guidanceVersion', 'v1')
         self.jaw_guidance = self.version in ('v3', 'v3_static', 'v3_gated', 'v3_wrist')
+        self.free_axes = cfg.get('guidanceFreeAxes', False)
+        if self.free_axes and not self.jaw_guidance:
+            raise ValueError('guidanceFreeAxes requires Four V3')
         self.command_guidance = self.version == 'v2' or self.jaw_guidance
         self.label_width = LABEL_WIDTH_V2 if self.command_guidance else LABEL_WIDTH
         self.goal_bounds = None
+        self.budgets = {}
         self.radius = cfg['guidanceBackoff']
         self.turn = math.radians(cfg['guidanceTurnDeg'])
         self.threshold = math.radians(cfg['guidanceMinDeg'])
@@ -190,6 +202,18 @@ class PoseGuidance:
                     result[f'Guidance/{key}/{obj}'] = d[key]
                 if d['jaw eligible']:
                     result[f'Guidance/rotation label rate/{obj}'] = d['rotation labels'] / d['jaw eligible']
+                for key in ('jaw saturated', 'jaw freed', 'freed feasible', 'freed labels',
+                            'jaw tested', 'jaw improved', 'jaw improved 0.1deg', 'jaw duration conflict'):
+                    if key in d:
+                        result[f'Guidance/{key}/{obj}'] = d[key]
+                if 'jaw saturated' in d:
+                    result[f'Guidance/jaw label coverage/{obj}'] = d['rotation labels'] / max(d['jaw needed'], 1)
+                    if d['jaw saturated']:
+                        result[f'Guidance/saturated label coverage/{obj}'] = d['freed labels'] / d['jaw saturated']
+                if d.get('jaw tested'):
+                    result[f'Guidance/jaw improvement rate/{obj}'] = d['jaw improved'] / d['jaw tested']
+                if d.get('jaw improved'):
+                    result[f'Guidance/predicted jaw gain deg/{obj}'] = d['jaw gain'] / d['jaw improved']
                 if d['yaw forecasts']:
                     result[f'Guidance/base yaw MAE deg/{obj}'] = d['yaw absolute error'] / d['yaw forecasts']
             for radius in self.radii:
@@ -230,6 +254,9 @@ class PoseGuidance:
         q, qp, r, rp = q[ids], qp[ids], r[ids], rp[ids]
         poses = pose_vector(torch.cat((q, qp, q, qp)), torch.cat((r, r, rp, rp)))
         scores = prior.discriminator(prior.features, prior.obj_ids[ids].repeat(4), poses).view(4, -1).T
+        return self._weights(ids, scores, weight)
+
+    def _weights(self, ids, scores, weight):
         gap = four_support(scores)
         self.gaps.append(gap)
         ready = self.scale > 1.e-7
@@ -246,7 +273,7 @@ class PoseGuidance:
         for i, key in enumerate(('hold', 'shift', 'turn', 'both')):
             self._record(key, wins == i)
         for i, key in enumerate(('position gap', 'rotation gap')):
-            buf = q.new_zeros(len(weight))
+            buf = weight.new_zeros(len(weight))
             buf[ids] = gap[:, i]
             self._record(key, buf)
         return weight
@@ -275,15 +302,16 @@ class PoseGuidance:
         return _rotate_columns(base_obj, inv[:, :, 2], -self.expected_turn)
 
     def _command_probes(self, env, old, pos_step, rot_step, base_obj, up, actual,
-                        offset, target, error, wrist_frame=None):
+                        offset, target, error, wrist_frame=None, anchor=None):
         """Integrate four arm goals from the same pre-action state. No simulation writes."""
         if self.goal_bounds is None:
             low, high = env.cfg['env'].get('eeGoalZRange', (-.6, .6))
             self.goal_bounds = old.new_tensor([[0., -.7, low], [.7, .7, high]])
         low, high = self.goal_bounds.unbind()
         obj_base = base_obj.transpose(1, 2)
-        goal_rot = env.curr_ee_goal_orn_quat
-        raw_goal = env.curr_ee_goal_cart + pos_step * old[:, 0]
+        origin, goal_rot = ((env.curr_ee_goal_cart, env.curr_ee_goal_orn_quat)
+                            if anchor is None else anchor[1:])
+        raw_goal = origin + pos_step * old[:, 0]
         goal = raw_goal.clamp(low, high)
         # Baseline is the clipped mean applied to the accumulated controller
         # target, not an increment applied to the measured hand.
@@ -328,6 +356,19 @@ class PoseGuidance:
         room = _room(goal, side, low, high) / pos_step
         shift = torch.minimum(shift, room).masked_fill(clipped, 0.)
         margin = torch.minimum(torch.stack((shift, turn), 1), _room(old, axes, -1., 1.))
+        if self.free_axes:
+            axes[:, 1], margin[:, 1], self.saturated = _free_turn(old[:, 1], spin, turn)
+        elif anchor is not None:
+            self.saturated = ((old[:, 1].abs() >= 1. - 1.e-6) & (old[:, 1] * spin > 0.)).any(1)
+        vertical = math.sin(math.radians(1.))
+        horizontal = ((tangent.norm(dim=1) > vertical)
+                      & (torch.cross(up, outward, dim=-1).norm(dim=1) > vertical))
+        if anchor is not None:
+            # The ideal direction is only a proposal. Test both errors on the
+            # actual coupled FK results, including the unchanged actor action.
+            valid = margin > 1.e-6
+            valid[:, 0] &= horizontal
+            return axes, margin, valid
         delta = margin[:, :, None] * axes
         corrected = (raw_goal + pos_step * delta[:, 0]).clamp(low, high)
         v = F.normalize(rel + _apply(obj_base, corrected - goal), dim=-1)
@@ -337,10 +378,7 @@ class PoseGuidance:
         # No lateral label for an undefined azimuth, or for a correction
         # that fails to improve its own error relative to the old command.
         valid = (baseline >= self.threshold) & (baseline < math.pi - 1.e-5) & (margin > 1.e-6)
-        vertical = math.sin(math.radians(1.))
-        valid[:, 0] &= ((tangent.norm(dim=1) > vertical)
-                        & (torch.cross(up, outward, dim=-1).norm(dim=1) > vertical)
-                        & (_angle(v, z) < baseline[:, 0] - 1.e-6))
+        valid[:, 0] &= horizontal & (_angle(v, z) < baseline[:, 0] - 1.e-6)
         if self.jaw_guidance:
             valid[:, 1] &= _jaw_angle(rp, target) < angle - 1.e-6
         else:
@@ -349,10 +387,110 @@ class PoseGuidance:
                             >= _dot(r[:, :, 1], target[:, :, 1]).abs() - 1.e-5)
         return u, v, r, rp, axes, margin, valid
 
+    def _executed_probes(self, env, ctrl, anchor, old, delta, window, options,
+                         actual, offset, g, target, base_obj, frame, pos_step, rot_step):
+        """Pack distinct actions, solve IK once, then run all possible step lengths together.
+
+        Rows of the outputs are hold, shift, turn, both. The second dimension
+        indexes environments, the third indexes possible control durations.
+        """
+        freq = env.control_freq_low_init
+        periods = (freq - 1, freq) if env.rand_control else (freq,)
+        n = len(periods)
+        shape = (4, len(old), n)
+        poses = old.new_zeros((*shape, 9))
+        errors = old.new_zeros((*shape, 2))
+        distances = old.new_zeros(shape)
+        shift, turn = options.unbind(1)
+        packed = torch.stack((window, window & shift, window & turn, window & shift & turn))
+        kind, ids = packed.nonzero(as_tuple=True)
+        if not len(ids):
+            return poses, errors, distances
+        previous, origin, quat = (x[ids] for x in anchor)
+        add = torch.stack((kind & 1, kind >> 1), 1)
+        command = (old[ids] + add[:, :, None] * delta[ids]).clamp(-1., 1.)
+        low, high = self.goal_bounds.unbind()
+        position = (origin + pos_step * command[:, 0]).clamp(low, high)
+        rotation = integrate_rotation_vector(quat, rot_step * command[:, 1])
+        ik = env._piper_ik
+        raw = ik.solve(position, rotation, previous)
+        speed = env.cfg['env'].get('armMaxJointTargetVelocity', 1.)
+        key = (periods, env.dt, speed)
+        if key not in self.budgets:
+            self.budgets[key] = old.new_tensor([steps * env.dt * speed for steps in periods])
+        budget = self.budgets[key].expand(len(ids), n).reshape(-1)
+        expand = lambda x: x[:, None, :].expand(-1, n, -1).reshape(-1, x.shape[1])
+        joints = ik.step_from_ik(expand(position), expand(rotation), expand(previous),
+                                 budget, ctrl, expand(raw))
+        pos, rot = ik.forward(joints)
+        # Preserve the original horizontal reference frame and forecasted
+        # chassis yaw, but now each option affects both the TCP and the wrist.
+        rel = offset[ids, None, :] + (pos.reshape(-1, n, 3) - actual[ids, None, :]) @ base_obj[ids]
+        ray = F.normalize(rel, dim=-1)
+        point = g[ids, None, :] + self.radius * ray
+        wrist = frame[ids].transpose(-1, -2)[:, None] @ rot.reshape(-1, n, 3, 3)
+        poses[kind, ids] = pose_vector(point, wrist)
+        axis = target[ids]
+        approach = _angle(ray, -axis[:, None, :, 2])
+        jaw = _dot(wrist[..., 1], axis[:, None, :, 1]).abs().clamp_max(1.).acos()
+        errors[kind, ids] = torch.stack((approach, jaw), -1)
+        d = (self.bank[ids, None, :, :3, 3] - point[:, :, None, :]).square().sum(-1).amin(-1).sqrt()
+        distances[kind, ids] = (d * 1.e6).round() / 1.e6
+        return poses, errors, distances
+
+    def _execution_labels(self, prior, poses, errors, distances, window, options, requested):
+        """Check improvements under *both* budgets before averaging D scores."""
+        baseline = errors[0].mean(1)
+        need = baseline > self.threshold + 1.e-6
+        need[:, 0] &= requested[:, 0] & (baseline[:, 0] < math.pi - 1.e-5)
+        tested = options & need & window[:, None]
+        gain = errors[0] - torch.stack((errors[1, ..., 0], errors[2, ..., 1]), -1)
+        better = gain > 1.e-6
+        passed = tested & better.all(1)
+        self._record('jaw tested', tested[:, 1])
+        self._record('jaw improved', passed[:, 1])
+        self._record('jaw duration conflict', tested[:, 1] & better[..., 1].any(1) & ~passed[:, 1])
+        deg = gain[..., 1].mean(1).rad2deg().masked_fill(~passed[:, 1], 0.)
+        self._record('jaw improved 0.1deg', deg >= .1)
+        self._record('jaw gain', deg)
+
+        # Compare like-for-like distance bins, including coupled changes in
+        # position when only the rotation command was changed.
+        bins = distance_bin(distances)
+        matched = (bins == bins[0, :, :1]).all(-1)
+        use = passed & matched[1:3].T & matched[0, :, None]
+        # Never let a high joint score endorse an unexecutable pair. Both
+        # corrections must still help relative to their respective alternatives.
+        pair = (use.all(1) & matched[3] & (errors[3] < errors[0] - 1.e-6).all(-1).all(-1)
+                & (errors[3, ..., 0] < errors[2, ..., 0] - 1.e-6).all(1)
+                & (errors[3, ..., 1] < errors[1, ..., 1] - 1.e-6).all(1))
+        eligible = use.any(1) & prior.pool.allowed(prior.obj_ids, distances[0, :, 0])
+        w = poses.new_zeros(use.shape)
+        if self.mode == 'geometry':
+            w = (eligible[:, None] & use & (~use.all(1) | pair)[:, None]).float()
+        else:
+            ids = eligible.nonzero().flatten()
+            if len(ids):
+                # Keep the D input unchanged. Average the two raw scores per
+                # option *before* computing marginal support, never afterwards.
+                active = torch.stack((eligible, use[:, 0], use[:, 1], pair))[:, ids]
+                kind, row = active.nonzero(as_tuple=True)
+                batch = poses[kind, ids[row]]
+                obj = prior.obj_ids[ids[row], None].expand(batch.shape[:-1])
+                values = prior.discriminator(prior.features, obj.reshape(-1), batch.reshape(-1, 9))
+                scores = poses.new_full(active.shape, -torch.inf)
+                scores[kind, row] = values.reshape(batch.shape[:-1]).mean(-1).to(scores.dtype)
+                w = self._weights(ids, scores.T, w)
+        return w, use, eligible, baseline[:, 1]
+
     @torch.no_grad()
     def collect(self, env, prior, mean):
         """Pre-action world measurements -> detached PPO labels in the arm-base frame."""
         cfg = self.cfg
+        ctrl = env.cfg['env'].get('armStepControl', 'legacy')
+        execution = ctrl != 'legacy'
+        if execution and not self.jaw_guidance:
+            raise ValueError('armStepControl supervision requires Four V3')
         pos_step, rot_step = ee_delta_limits(env.cfg['env'])
         obj = env._cube_root_states
         p, r = object_tcp_pose(obj, env.ee_pos, env.ee_orn)
@@ -405,19 +543,21 @@ class PoseGuidance:
             args = (env, old, pos_step, rot_step, base_obj, up, actual, p - g, target, error)
             if self.jaw_guidance:
                 frame = self._predicted_frame(env, inv, base_obj, window)
-                u0, u1, r0, rp, axes, margins, valid = self._command_probes(*args, wrist_frame=frame)
-                # A measured wrist can be aligned now and turn away on the next
-                # command, or vice versa. Gate only on the predicted baseline.
-                predicted_jaw = _jaw_angle(r0, target)
-                use[:, 1] = predicted_jaw > self.threshold + 1.e-6
-                self._record('jaw needed', window & use[:, 1])
-                # Count labels that would be lost to the gated jaw ablation.
-                progress_gate = settled[:, 1] | (jaw - predicted_jaw >= cfg['guidanceMargin'] * rot_step)
+                if execution:
+                    anchor = env.arm_step_anchor()
+                    axes, margins, valid = self._command_probes(*args, wrist_frame=frame, anchor=anchor)
+                    use[:, 1] = True  # The executed baseline determines whether a turn is needed.
+                else:
+                    u0, u1, r0, rp, axes, margins, valid = self._command_probes(*args, wrist_frame=frame)
+                    predicted_jaw = _jaw_angle(r0, target)
+                    use[:, 1] = predicted_jaw > self.threshold + 1.e-6
+                angular_progress = settled[:, 1].clone()
                 if self.version != 'v3_gated':
                     settled[:, 1] = False
             else:
                 u0, u1, r0, rp, axes, margins, valid = self._command_probes(*args)
-            q, qp = g + self.radius * u0, g + self.radius * u1
+            if not execution:
+                q, qp = g + self.radius * u0, g + self.radius * u1
             delta = margins[:, :, None] * axes
             blocked = ~valid | ~same[:, None]
         else:
@@ -444,33 +584,54 @@ class PoseGuidance:
 
         # The commands integrate in piper_base_link. Prevent repeated pushes
         # along an axis where the accumulated goal already leads the real hand.
-        ahead = env.curr_ee_goal_cart - actual
-        lead = rotation_vector(quat_to_matrix(env.curr_ee_goal_orn_quat) @ (base_obj @ r).transpose(1, 2))
+        origin, quat = anchor[1:] if execution else (env.curr_ee_goal_cart, env.curr_ee_goal_orn_quat)
+        ahead = origin - actual
+        lead = rotation_vector(quat_to_matrix(quat) @ (base_obj @ r).transpose(1, 2))
         blocked |= torch.stack((_dot(ahead, axes[:, 0]) > pos_step, _dot(lead, axes[:, 1]) > rot_step), 1)
         joints = env._dof_pos[:, env.arm_ids]
         slack = torch.minimum(joints - env.dof_limits_lower[env.arm_ids],
                               env.dof_limits_upper[env.arm_ids] - joints)
         near = slack.amin(1) < math.radians(env.cfg['reward'].get('armLimitStartDeg', 10.))
         blocked |= settled | near[:, None]
-        self._record('blocked', window & (blocked & use).any(1))
-        # Score only feasible combinations. If a turn is blocked, a high
-        # joint score must never overrule a shift that scores below hold.
-        use &= ~blocked
-        qp = torch.where(use[:, :1], qp, q)
-        rp = torch.where(use[:, 1:, None], rp, r0)
-        # Round off float32 noise at the exact 10 cm bin boundary, just as V4 does.
-        d0, d1 = ((distance(v) * 1.e6).round() / 1.e6 for v in (q, qp))
-        matched = distance_bin(d0) == distance_bin(d1)
-        if self.command_guidance:
-            # An inadmissible shift cannot veto a turn at the original point.
-            use[:, 0] &= matched
-            qp = torch.where(matched[:, None], qp, q)
-        eligible = window & use.any(1) & prior.pool.allowed(prior.obj_ids, d0)
-        if not self.command_guidance:
-            eligible &= matched
-        w = self._score(prior, q, qp, r0, rp, eligible, use)
+        if execution:
+            poses, errors, distances = self._executed_probes(
+                env, ctrl, anchor, old, delta, window, use & ~blocked, actual, p - g, g,
+                target, base_obj, frame, pos_step, rot_step)
+            w, feasible, eligible, predicted_jaw = self._execution_labels(
+                prior, poses, errors, distances, window, use & ~blocked, use)
+            use[:, 1] &= predicted_jaw > self.threshold + 1.e-6
+            self._record('blocked', window & (use & ~feasible).any(1))
+            use = feasible
+        else:
+            self._record('blocked', window & (blocked & use).any(1))
+            # Score only feasible combinations. If a turn is blocked, a high
+            # joint score must never overrule a shift that scores below hold.
+            use &= ~blocked
+            qp = torch.where(use[:, :1], qp, q)
+            rp = torch.where(use[:, 1:, None], rp, r0)
+            # Round off float32 noise at the exact 10 cm bin boundary, just as V4 does.
+            d0, d1 = ((distance(v) * 1.e6).round() / 1.e6 for v in (q, qp))
+            matched = distance_bin(d0) == distance_bin(d1)
+            if self.command_guidance:
+                # An inadmissible shift cannot veto a turn at the original point.
+                use[:, 0] &= matched
+                qp = torch.where(matched[:, None], qp, q)
+            eligible = window & use.any(1) & prior.pool.allowed(prior.obj_ids, d0)
+            if not self.command_guidance:
+                eligible &= matched
+            w = self._score(prior, q, qp, r0, rp, eligible, use)
         w.masked_fill_(~use, 0.)
         if self.jaw_guidance:
+            needed = window & (predicted_jaw > self.threshold + 1.e-6)
+            self._record('jaw needed', needed)
+            progress_gate = angular_progress | (jaw - predicted_jaw >= cfg['guidanceMargin'] * rot_step)
+            if execution or self.free_axes:
+                saturated = needed & self.saturated
+                self._record('jaw saturated', saturated)
+                freed = saturated & (margins[:, 1] > 1.e-6) & self.free_axes
+                self._record('jaw freed', freed)
+                self._record('freed feasible', freed & use[:, 1])
+                self._record('freed labels', freed & (w[:, 1] > 0.))
             self._record('jaw feasible', window & use[:, 1])
             self._record('jaw eligible', eligible & use[:, 1])
             self._record('rotation labels', w[:, 1] > 0.)

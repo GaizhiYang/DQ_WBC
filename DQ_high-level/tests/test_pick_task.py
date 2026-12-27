@@ -94,6 +94,40 @@ def enable_sgs(task, config_ids, family_ids=(0, 1, 2),
 
 
 class PickTaskTests(unittest.TestCase):
+    def test_d1_rebase_precedes_both_goal_increments_without_hiding_height_failure(self):
+        from utils.d1_piper_orientation import integrate_rotation_vector
+        for mode in ('legacy', 'rebase', 'bounded'):
+            env = make_task(task_type=D1PiperPickMulti)
+            env.arm_orientation_representation = 'rotation6d'
+            env.arm_step_control = mode
+            env.cfg['env'].update(useTanh=False, actionScaling='normalized', baseCommandVelocityLimit=.8)
+            env.stu_distill = env.arm_delay = env.pitch_control = env.floating_base = False
+            env.commands_curriculum = env.stop_pick = env.rand_depth_clip = False
+            env.commands = torch.zeros(1, 3)
+            env.action_history_buf = env.command_history_buf = torch.zeros(1, 2, 9)
+            env.total_timesteps = 120000
+            env.clipped_actions = torch.zeros_like(env.actions)
+            env.robot_spec = SimpleNamespace(gripper_open=(.05, -.05))
+            env.gripper_dof_pos = torch.zeros(1, 2)
+            env.curr_ee_goal_orn_rpy = torch.zeros(1, 3)
+            env.curr_ee_goal_orn_quat = torch.tensor([[0., 0., 0., 1.]])
+            origin = torch.tensor([[.69, .1, .40]])
+            quat = torch.tensor([[0., .5**.5, 0., .5**.5]])
+            env.arm_step_anchor = lambda: (None, origin, quat)
+            stale, stale_rot = env.curr_ee_goal_cart.clone(), env.curr_ee_goal_orn_quat.clone()
+            cmd = torch.tensor([[1.5, -.5, 1., .5, 1., -.5, 0., 1., -1.]])
+            env.pre_physics_step(cmd)
+            expected = (stale if mode == 'legacy' else origin) + torch.tensor([[.02, -.01, .02]])
+            expected[:, 0].clamp_max_(.7)
+            torch.testing.assert_close(env.curr_ee_goal_cart, expected)
+            torch.testing.assert_close(env.curr_ee_goal_orn_quat, integrate_rotation_vector(
+                stale_rot if mode == 'legacy' else quat, .06 * cmd[:, 3:6]))
+            torch.testing.assert_close(env.gripper_dof_pos, torch.tensor([[.025, -.025]]))
+            torch.testing.assert_close(env.commands, torch.tensor([[.8, 0., -.6]]))
+            # Measured z is .205. Rebased request is .42, over 20 cm away.
+            env.check_termination()
+            self.assertEqual(bool(env._terminate_buf[0]), mode != 'legacy')
+
     def test_ray_v2_actual_payout_and_logging(self):
         task = make_task(reward_scales={'approaching': .5}, task_type=D1PiperPickMulti)
         task._grip = SimpleNamespace(pinched=torch.zeros(1, dtype=torch.bool))

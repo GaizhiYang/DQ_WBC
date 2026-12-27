@@ -30,6 +30,118 @@ def resolve(group="esra_step_v2_four", *options):
 
 
 class GuidanceConfigTests(unittest.TestCase):
+    def test_arm_modes_and_free_axes_have_independent_run_directories(self):
+        group = "esra_step_v2_four3_ray2"
+        original, baseline = resolve(group)
+        self.assertEqual(baseline["env"]["armStepControl"], "legacy")
+        self.assertFalse(baseline["env"]["posePrior"]["guidanceFreeAxes"])
+        names = set()
+        for mode in ("legacy", "rebase", "bounded"):
+            for free in (True, False):
+                flag = "--pose_guidance_free_axes" if free else "--no_pose_guidance_free_axes"
+                with self.subTest(mode=mode, free=free):
+                    args, cfg = resolve(group, "--arm_step_control", mode, flag)
+                    self.assertEqual((args, cfg), resolve(group, "--arm_step_control=" + mode, flag))
+                    self.assertEqual(cfg["env"]["armStepControl"], mode)
+                    self.assertEqual(cfg["env"]["posePrior"]["guidanceFreeAxes"], free)
+                    cfg["env"]["armStepControl"] = "legacy"
+                    cfg["env"]["posePrior"]["guidanceFreeAxes"] = False
+                    self.assertEqual(cfg, baseline)
+                    if mode == "legacy" and not free:
+                        self.assertEqual(args.wandb_name, original.wandb_name)
+                    self.assertNotIn(args.wandb_name, names)
+                    names.add(args.wandb_name)
+        self.assertEqual(resolve(group, "--arm_step_control", "rebase", "--arm_step_control=bounded",
+                                 "--pose_guidance_free_axes", "--no_pose_guidance_free_axes"),
+                         resolve(group, "--arm_step_control=bounded", "--no_pose_guidance_free_axes"))
+
+    def test_arm_control_eval_looks_up_training_directory(self):
+        group = "esra_step_v2_four3_ray2"
+        flags = ["--arm_step_control=bounded", "--pose_guidance_free_axes"]
+        args, cfg = resolve(group, *flags)
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("", "explicit_test_run"):
+                run = Path(tmp) / (name or args.wandb_name)
+                (run / "checkpoints").mkdir(parents=True)
+                checkpoint = run / "checkpoints/agent_30000.pt"
+                checkpoint.touch()
+                (run / "run.yaml").write_text(yaml.safe_dump(cfg))
+                (run / "teacher_run.json").write_text(json.dumps(
+                    {"arguments": vars(args), "config_file": "run.yaml"}))
+                output = subprocess.check_output(
+                    ["bash", str(ROOT / "level02.sh"), "v4", "eval", group, *flags, "--dry-run"],
+                    text=True, env=dict(os.environ, OBJECTS="shapes28", SEED="44", EXPERIMENT_DIR=tmp,
+                                        RUN_NAME=name))
+                self.assertIn(str(checkpoint), output)
+
+    def test_arm_control_and_guidance_compatibility(self):
+        for group in ("esra", "esra_base", "esra_step_v2_ray2", "esra_step_v2_geom3_ray2",
+                      "esra_step_v2_pos3_ray2", "esra_step_v2_rot3_ray2", "esra_step_v2_four3_static_ray2"):
+            with self.subTest(group=group):
+                _, cfg = resolve(group, "--arm_step_control=bounded")
+                self.assertEqual(cfg["env"]["armStepControl"], "bounded")
+        for group in ("esra", "esra_step_v2_ray2", "esra_step_v2_pos3_ray2", "esra_step_v2_four2_ray2"):
+            with self.subTest(group=group), self.assertRaisesRegex(ValueError, "pose_guidance_free_axes"):
+                resolve(group, "--pose_guidance_free_axes")
+        for group in ("wide", "esra_step_v2_four", "esra_step_v2_four2_ray2"):
+            with self.subTest(group=group), self.assertRaisesRegex(ValueError, "arm_step_control"):
+                resolve(group, "--arm_step_control", "rebase")
+        with self.assertRaisesRegex(ValueError, "action_scaling"):
+            resolve("esra", "--arm_step_control=bounded", "--action_scaling", "legacy")
+        _, cfg = resolve("esra_step_v2_four3_ray2", "--pose_guidance_free_axes")
+        self.assertFalse(config.pose_prior_config(cfg["env"], {"guidance": "off"})["guidanceFreeAxes"])
+        with self.assertRaisesRegex(ValueError, "guidanceFreeAxes"):
+            config.pose_prior_config(cfg["env"], {"guidanceFreeAxes": 1})
+        for key, value in (("armStepControl", "wrong"), ("armOrientationRepresentation", "rpy"),
+                           ("robotProfile", "b1z1")):
+            env = dict(cfg["env"], armStepControl="rebase")
+            env[key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "armStepControl|arm_step_control"):
+                config.apply_arm_step_control(env, config.get_params([]))
+
+    def test_arm_control_resume_and_evaluation_without_discriminator(self):
+        group = "esra_step_v2_four3_ray2"
+        args, cfg = resolve(group, "--arm_step_control=bounded", "--pose_guidance_free_axes")
+        for key, flag in config.POSE_PRIOR_ARGS.items():
+            setattr(args, flag, cfg["env"]["posePrior"][key])
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            checkpoint = ["--checkpoint", str(run / "checkpoints/agent_24.pt")]
+            yaml_path = run / "run.yaml"
+            metadata = run / "teacher_run.json"
+            metadata.write_text(json.dumps({"config_file": yaml_path.name, "arguments": vars(args)}))
+            yaml_path.write_text(yaml.safe_dump(cfg))
+            for source in ("yaml", "metadata"):
+                if source == "metadata":
+                    yaml_path.unlink()
+                with self.subTest(source=source):
+                    resumed = resolve(group, "--resume", *checkpoint)[1]
+                    self.assertEqual(resumed["env"]["armStepControl"], "bounded")
+                    self.assertEqual(resumed["env"]["posePrior"], cfg["env"]["posePrior"])
+                    for option in ("--arm_step_control=legacy", "--no_pose_guidance_free_axes"):
+                        with self.assertRaisesRegex(ValueError, "conflicts"):
+                            resolve(group, "--resume", *checkpoint, option)
+                    playback = config.load_cfg(yaml_path) if yaml_path.exists() else resolve(group)[1]
+                    playback["env"]["armStepControl"] = "legacy"
+                    evaluation = config.get_params(checkpoint)
+                    config.configure_teacher_experiment(playback, evaluation, is_eval=True)
+                    config.apply_hybrid_grasp_config(playback, evaluation)
+                    self.assertEqual(playback["env"]["posePrior"], config.POSE_PRIOR_DEFAULTS)
+                    self.assertEqual(playback["env"]["armStepControl"], "bounded")
+                    with self.assertRaisesRegex(ValueError, "arm_step_control.*conflicts"):
+                        config.configure_teacher_experiment(
+                            playback, config.get_params(checkpoint + ["--arm_step_control=rebase"]), is_eval=True)
+            # Checkpoints predating both options force the old execution and labels.
+            del args.arm_step_control, args.pose_guidance_free_axes
+            del cfg["env"]["armStepControl"], cfg["env"]["posePrior"]["guidanceFreeAxes"]
+            metadata.write_text(json.dumps({"config_file": yaml_path.name, "arguments": vars(args)}))
+            yaml_path.write_text(yaml.safe_dump(cfg))
+            resumed = resolve(group, "--resume", *checkpoint)[1]["env"]
+            self.assertEqual(resumed["armStepControl"], "legacy")
+            self.assertFalse(resumed["posePrior"]["guidanceFreeAxes"])
+            with self.assertRaisesRegex(ValueError, "arm_step_control.*conflicts"):
+                resolve(group, "--resume", *checkpoint, "--arm_step_control=bounded")
+
     def test_ray_presets_reuse_original_recipes_and_separate_runs(self):
         for group in ("esra_joint", "esra_step_v2", "esra_step_v2_four", "esra_step_v2_geom",
                       "esra_step_v2_pos", "esra_step_v2_rot"):

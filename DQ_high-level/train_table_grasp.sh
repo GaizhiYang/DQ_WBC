@@ -192,6 +192,32 @@ case "$method" in
         if [[ $level == Level02 ]]; then echo "Level02 also supports no_prediction esra_no_prediction no_contact" >&2; fi
         exit 2 ;;
 esac
+if [[ $hybrid == off ]]; then
+    # These flags identify the run on both paths. Evaluation restores control
+    # from that run, and never constructs the training-only guidance module.
+    arm_step=
+    free_axes=
+    forward=()
+    while (( $# )); do
+        case "$1" in
+            --arm_step_control) arm_step=${2:?Expected an arm step control mode}; shift ;;
+            --arm_step_control=) echo 'Expected an arm step control mode.' >&2; exit 2 ;;
+            --arm_step_control=*) arm_step=${1#*=} ;;
+            --pose_guidance_free_axes|--no_pose_guidance_free_axes) free_axes=$1 ;;
+            *) forward+=("$1") ;;
+        esac
+        shift
+    done
+    set -- "${forward[@]}"
+    case "$arm_step" in
+        ""|legacy) ;;
+        rebase|bounded) prefix=${prefix}_arm_${arm_step} ;;
+        *) echo 'Expected --arm_step_control legacy, rebase or bounded.' >&2; exit 2 ;;
+    esac
+    if [[ $free_axes == --pose_guidance_free_axes ]]; then prefix=${prefix}_free_axes; fi
+    if [[ -n $arm_step ]]; then variant+=(--arm_step_control "$arm_step"); fi
+    if [[ -n $free_axes ]]; then variant+=("$free_axes"); fi
+fi
 if [[ $level == Level02 ]]; then
     # New belt and command limit. Do not reuse legacy Level02 checkpoints.
     prefix=${prefix}_belt20_vx08
@@ -209,7 +235,7 @@ if [[ $action == eval ]]; then
         --seed 2026 --envs_per_object 20 --episodes_per_object 100 "$@"
 fi
 if [[ " $* " != *" --dry-run "* ]]; then
-    if [[ -n $prior && " $* " == *" --resume "* ]]; then
+    if [[ $hybrid == off && " $* " == *" --resume "* ]]; then
         if [[ ! -f $run/teacher_run.json ]] || ! compgen -G "$run/checkpoints/agent_[0-9]*.pt" >/dev/null; then
             echo "未找到可续训的实验和检查点 $run" >&2
             exit 1

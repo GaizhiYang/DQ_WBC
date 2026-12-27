@@ -18,6 +18,7 @@ env:
   armOrientationRepresentation: rotation6d
   armIkDamping: 0.02
   armMaxJointTargetVelocity: 1.0
+  armStepControl: legacy  # legacy, rebase or bounded. Saved for evaluation and resume.
   # Single equivalent aperture motor: N/m, N*s/m, N. The tendon is a
   # passive transmission inside the physics solver, not another motor.
   gripperControl:
@@ -245,6 +246,7 @@ env:
     # v3_gated restores the progress gates on the jaw axis.
     # v3_wrist changes only the proposed turn direction to full wrist alignment.
     guidanceVersion: v1
+    guidanceFreeAxes: false  # v3 wrist only. Drop components saturated in the requested direction.
     guidanceWeight: 0.3    # actor auxiliary loss coefficient
     guidanceMargin: 0.1    # normalized increment relative to rollout mean, fixed in v1 and a cap in v2/v3
     guidanceStart: 1.0     # m, enable on approach

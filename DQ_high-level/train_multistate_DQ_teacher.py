@@ -639,6 +639,9 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     cfg['env']["useTanh"] = args.use_tanh
     action_scaling = apply_action_scaling_config(cfg, args)
     cprint(f"Teacher action scaling: {action_scaling}", "yellow")
+    args.arm_step_control = cfg["env"].get("armStepControl", "legacy")
+    if args.arm_step_control != "legacy":
+        cprint(f"Teacher arm step control: {args.arm_step_control}", "yellow")
     # A saved run's own limits when evaluating its checkpoint (0.02 m / 0.06 rad if it predates them).
     ee_limits = apply_ee_delta_limits(cfg, args.checkpoint if is_eval else None)
     cprint(f"Teacher EE-goal increment limits per step: {ee_limits}", "yellow")
@@ -672,6 +675,8 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
         if metadata_path.is_file():
             metadata = json.loads(metadata_path.read_text())
             previous = metadata.get("arguments", {})
+            if (previous.get("arm_step_control") or "legacy") != args.arm_step_control:
+                raise ValueError("RUN_NAME already uses a different arm controller. Use a new run name.")
             if previous.get("grasp_ablation") != args.grasp_ablation:
                 raise ValueError("RUN_NAME already uses a different grasp ablation. Use a new run name.")
             if bool(previous.get("hybrid_grasp")) != args.hybrid_grasp:

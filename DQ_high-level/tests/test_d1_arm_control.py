@@ -54,6 +54,7 @@ def production_methods():
     cls = next(node for node in tree.body
                if isinstance(node, ast.ClassDef) and node.name == 'D1PiperPickMulti')
     names = {'control_ik', '_arm_gravity_compensation', 'get_all_pos_targets', '_reward_arm_limit',
+             '_previous_arm_target', 'arm_step_anchor',
              '_configure_robot_dof_properties', 'grasp_feedback_state'}
     methods = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in names]
     if {node.name for node in methods} != names:
@@ -220,6 +221,8 @@ class D1ArmTargetTests(unittest.TestCase):
         env.control_ik = lambda error: torch.zeros(count, 6)
         env._piper_ik = SimpleNamespace(solve=lambda position, quaternion, reference: torch.zeros(count, 6))
         env._arm_ik_cache_step = None
+        env.arm_step_control = 'legacy'
+        env._previous_arm_target = lambda: METHODS['_previous_arm_target'](env)
         return env
 
     def call_target(self, env):
@@ -303,6 +306,46 @@ class D1ArmTargetTests(unittest.TestCase):
         env._arm_ik_cache_step = None  # Explicit reset / new diagnostic goal.
         self.call_target(env)
         self.assertEqual(len(captured), 3)
+
+    def test_reset_anchor_and_each_substep_match_supervision_budget(self):
+        from utils.d1_piper_ik import PiperIK
+        from utils.d1_piper_orientation import integrate_rotation_vector
+        for mode in ('rebase', 'bounded'):
+            env = self.environment(2)
+            env.arm_step_control = mode
+            env.global_step_counter, env.dt = 1, .02
+            env.cfg['env']['armMaxJointTargetVelocity'] = .75
+            ik = env._piper_ik = PiperIK()
+            env.dof_limits_lower[env.arm_ids], env.dof_limits_upper[env.arm_ids] = ik.lower, ik.upper
+            mid = (ik.lower + ik.upper) / 2.
+            env._arm_position_target[:] = mid
+            env._dof_pos[:, env.arm_ids] = mid + .1
+            env.episode_counter[0] += 1
+            expect = torch.stack((mid + .1, mid))
+            for period in (7, 8):
+                env.control_freq_low = period
+                start, pos, quat = METHODS['arm_step_anchor'](env)
+                torch.testing.assert_close(start, expect)
+                env.curr_ee_goal_cart = pos + torch.tensor([-.02, .02, .02])
+                env.curr_ee_goal_orn_quat = integrate_rotation_vector(quat, torch.full_like(pos, .06))
+                request = env.curr_ee_goal_cart.clone()
+                goal, raw = ik.step_target(request, env.curr_ee_goal_orn_quat, start,
+                                           period * .02 * .75, mode)
+                last = start
+                for i in range(4 * period):
+                    self.call_target(env)
+                    if i == 0:
+                        cached = env._arm_step_solution
+                    self.assertIs(cached, env._arm_step_solution)
+                    current = env._arm_position_target.clone()
+                    self.assertLessEqual(float((current - last).abs().max()), .005 * .75 + 1.e-6)
+                    last = current
+                torch.testing.assert_close(last, goal, atol=5.e-6, rtol=0.)
+                torch.testing.assert_close(env._arm_step_start, start)
+                torch.testing.assert_close(env._arm_ik_solution, raw)
+                torch.testing.assert_close(env.curr_ee_goal_cart, request)
+                expect = goal
+                env.global_step_counter += 1
 
     def test_target_slews_from_previous_command_and_reset_only_reseeds_its_row(self):
         env = self.environment(2)

@@ -97,6 +97,11 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self.arm_orientation_representation = settings.get('armOrientationRepresentation', 'rpy')
         if self.arm_orientation_representation not in ('rpy', 'rotation6d'):
             raise ValueError('armOrientationRepresentation must be rpy or rotation6d')
+        self.arm_step_control = settings.get('armStepControl', 'legacy')
+        if self.arm_step_control not in ('legacy', 'rebase', 'bounded'):
+            raise ValueError('armStepControl must be legacy, rebase or bounded')
+        if self.arm_step_control != 'legacy' and self.arm_orientation_representation != 'rotation6d':
+            raise ValueError('Arm step control needs rotation6d')
         self.gripper_control = gripper_control_settings(settings.get('gripperControl', {}), self.robot_spec)
         if (settings.get('sgs', {}).get('mode', 'disabled') != 'disabled'
                 or settings.get('tsil', {}).get('enabled', False)
@@ -120,6 +125,7 @@ class D1PiperPickMulti(B1Z1PickMulti):
                 self.T_grasp_in_obj, self.obj_list, self.success_window.window_size,
                 track_delta=use_prior and prior['rewardMode'] == 'rotation_delta',
                 track_stepwise=use_prior and prior['rewardMode'] == 'stepwise',
+                track_arm=self.arm_orientation_representation == 'rotation6d',
                 init_quat=self.init_quat)
         if use_prior:
             from utils.pose_prior import PosePrior
@@ -276,6 +282,8 @@ class D1PiperPickMulti(B1Z1PickMulti):
         success = self._grip.update(force_y, height, self.control_freq_low,
                                     self._terminate_buf.bool(), self.pick_success_recorded)
         if getattr(self, 'pose_metrics', None) is not None:
+            if self.pose_metrics.track_arm:
+                self.pose_metrics.record_arm(self)
             self.pose_metrics.observe(self._cube_root_states, self.ee_pos, self.ee_orn,
                                       self._grip.pinched, step_seconds=self.control_freq_low * self.dt)
         diagnostics = self.extras.setdefault('diagnostics', {})
@@ -451,6 +459,18 @@ class D1PiperPickMulti(B1Z1PickMulti):
         force = -self._arm_body_masses[:, None] * self._arm_gravity_acceleration
         return (linear_jacobian * force[None, :, None, :]).sum(dim=(1, 3))
 
+    def _previous_arm_target(self):
+        """New episodes start from reset joints, never the previous episode's command."""
+        lower, upper = self.dof_limits_lower[self.arm_ids], self.dof_limits_upper[self.arm_ids]
+        q = self._dof_pos[:, self.arm_ids].clamp(min=lower, max=upper)
+        fresh = self._arm_target_episode != self.episode_counter
+        return torch.where(fresh[:, None], q, self._arm_position_target)
+
+    def arm_step_anchor(self):
+        """The supervisor and controller start at the same sent joint target."""
+        previous = self._previous_arm_target()
+        return previous, *self._piper_ik.step_anchor(previous)
+
     def get_all_pos_targets(self, ee_goal_cart, ee_goal_orn_quat):
         # Goals live in piper_base_link. Reconstruct their world pose every
         # physics tick; the arm must follow the moving chassis, not a stale
@@ -463,23 +483,32 @@ class D1PiperPickMulti(B1Z1PickMulti):
             local_quat = quat_from_euler_xyz(rpy[:, 0], rpy[:, 1], rpy[:, 2])
         self.ee_goal_global_cart = quat_apply(root_q, self.curr_ee_goal_cart) + self.arm_base
         self.ee_goal_global_orn_quat = quat_mul(root_q, local_quat)
-        q = self._dof_pos[:, self.arm_ids]
         lower, upper = self.dof_limits_lower[self.arm_ids], self.dof_limits_upper[self.arm_ids]
-        fresh = self._arm_target_episode != self.episode_counter
-        previous = torch.where(fresh[:, None], torch.maximum(torch.minimum(q, upper), lower),
-                               self._arm_position_target)
+        velocity = self.cfg['env'].get('armMaxJointTargetVelocity', 1.0)
         # Full branch selection is needed only once per teacher action. FK/IK
         # coordinates are attached to the base, so chassis motion does not
         # invalidate this joint solution between physics substeps.
         step = getattr(self, 'global_step_counter', None)
         if step is None or self._arm_ik_cache_step != step:
-            self._arm_ik_solution = self._piper_ik.solve(
-                self.curr_ee_goal_cart, local_quat, previous)
+            previous = self._previous_arm_target()
+            self._arm_step_start = previous
+            if self.arm_step_control == 'legacy':
+                self._arm_ik_solution = self._piper_ik.solve(
+                    self.curr_ee_goal_cart, local_quat, previous)
+                self._arm_step_solution = self._arm_ik_solution
+            else:
+                # Keep the unprojected IK for branch diagnostics. The full
+                # teacher-step budget is spent only once, never per substep.
+                budget = velocity * self.dt * self.control_freq_low
+                self._arm_step_solution, self._arm_ik_solution = self._piper_ik.step_target(
+                    self.curr_ee_goal_cart, local_quat, previous, budget, self.arm_step_control)
             self._arm_ik_cache_step = step
+        else:
+            previous = self._arm_position_target
         # The branch-aware solver never bypasses actuator limits or jumps the
         # simulated arm to a solution: retain the source's 1 rad/s target slew.
-        max_step = self.cfg['env'].get('armMaxJointTargetVelocity', 1.0) * self.sim_params.dt
-        target = previous + (self._arm_ik_solution - previous).clamp(-max_step, max_step)
+        max_step = velocity * self.sim_params.dt
+        target = previous + (self._arm_step_solution - previous).clamp(-max_step, max_step)
         self._arm_position_target.copy_(torch.maximum(torch.minimum(target, upper), lower))
         self._arm_target_episode.copy_(self.episode_counter)
         result = torch.zeros_like(self._dof_pos)
@@ -510,6 +539,12 @@ class D1PiperPickMulti(B1Z1PickMulti):
         if hasattr(self, '_physics_frame'):
             for previous, current in zip(self._before_action, self._physics_frame):
                 previous.copy_(current)
+        if self.arm_step_control != 'legacy':
+            # Re-anchor once, immediately BEFORE applying this action. Leave
+            # the requested goal intact afterward for the height safety check.
+            _, position, orientation = self.arm_step_anchor()
+            self.curr_ee_goal_cart.copy_(position)
+            self.curr_ee_goal_orn_quat.copy_(orientation)
         # Keep the shared translation, aperture, velocity and action-history
         # contract. Replace only Euler-angle accumulation for the new D1 actor.
         position, orientation = super().pre_physics_step(action_tensor)

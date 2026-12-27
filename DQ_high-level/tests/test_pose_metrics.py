@@ -1,6 +1,7 @@
 """First-entry geometry, terminal episode counts and TensorBoard snapshots."""
 import math
 import unittest
+from types import SimpleNamespace
 
 import torch
 
@@ -26,6 +27,60 @@ def observe(t, distance, degrees, grip):
 
 
 class GraspPoseTests(unittest.TestCase):
+    def test_arm_diagnostics_distinguish_request_sent_measured_and_first_events(self):
+        t = tracker(2, 2, track_arm=True)
+        z = torch.zeros(2, 3)
+        identity = torch.tensor([[0., 0., 0., 1.]]).repeat(2, 1)
+        yaw = torch.tensor([[0., 0., .5**.5, .5**.5]]).repeat(2, 1)
+        env = SimpleNamespace(
+            _arm_ik_solution=torch.zeros(2, 6), _arm_position_target=torch.zeros(2, 6),
+            _arm_step_start=torch.zeros(2, 6), cfg={'env': {}}, dt=.02, control_freq_low=7,
+            _piper_ik=SimpleNamespace(forward=lambda q: (z, torch.eye(3).repeat(2, 1, 1))),
+            curr_ee_goal_orn_quat=yaw, curr_ee_goal_cart=z.clone(), last_ee_pos=z.clone(),
+            ee_orn=yaw, _robot_root_states=torch.cat((z, yaw), 1),
+            curr_dist=torch.full((2,), .15), actions=torch.zeros(2, 9), last_actions=torch.zeros(2, 9),
+            finger_ids=[1, 0], _dof_pos=torch.tensor([[-.02, .02], [-.01, .01]]),
+            _grip=SimpleNamespace(pinched=torch.zeros(2, dtype=torch.bool)))
+        env.curr_ee_goal_cart[:, 2] = .03
+        env.last_ee_pos[:, 2] = -.01
+        env._arm_ik_solution[:, 3:] = torch.tensor([-1.4, .3, 1.4])
+        for frame, distances in enumerate(([.35, .35], [.25, .19], [.18, .10])):
+            if frame == 1:
+                # A flip before entry in slot 0, on entry in slot 1.
+                env._arm_ik_solution.neg_()
+                env.actions[0, 6] = -1.
+            if frame == 2:
+                env._dof_pos.zero_()
+                env.last_ee_pos[1, 2] = -.20
+            t.record_arm(env)
+            observe(t, distances, [30, 60] if not frame else [0, 0], [0, 0])
+        ids = torch.arange(2)
+        t.finish(ids, torch.zeros(2, dtype=torch.bool))
+        data = t.metrics()
+        prefix = 'Grasp pose / total / '
+        for key, value in [('arm steps', 6), ('jaw error 40cm (deg)', 45.),
+                           ('raw IK over budget', 1.), ('sent over budget', 0.),
+                           ('request to sent rotation (deg)', 90.), ('sent to measured rotation (deg)', 0.),
+                           ('request to sent z (cm)', 3.), ('z tracking failure rate', .5),
+                           ('IK flip rate before 20cm', .5), ('near closures', 1),
+                           ('width at closure (mm)', 40.)]:
+            self.assertAlmostEqual(data[prefix + key], value, delta=.001, msg=key)
+        self.assertNotIn('Grasp pose / can / width at closure (mm)', data)
+        t.reset(ids)
+        env._arm_ik_solution.neg_()
+        env.actions.zero_()
+        env.curr_ee_goal_orn_quat = identity
+        env.last_ee_pos.zero_()
+        for dist in (.30, .14):
+            t.record_arm(env)
+            observe(t, [dist, dist], [0, 0], [0, 0])
+        t.finish(ids, torch.ones(2, dtype=torch.bool))
+        data = t.metrics()
+        self.assertNotIn(prefix + 'width at closure (mm)', data)
+        self.assertEqual(data[prefix + 'IK flip rate before 20cm'], 0.)
+        self.assertEqual(data[prefix + 'z tracking failure rate'], 0.)
+        self.assertEqual(data[prefix + 'arm steps'], 4)
+
     def test_rotation_is_shortest_world_turn_even_after_pinch_and_on_first_action(self):
         t = tracker(2)
         prefix = 'Grasp pose / total / '

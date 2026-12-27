@@ -1,4 +1,5 @@
 """Independent geometric and limit regressions for the Piper branch solver."""
+import copy
 import math
 from pathlib import Path
 import sys
@@ -9,7 +10,7 @@ from scipy.spatial.transform import Rotation
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from utils.d1_piper_ik import PiperIK, quat_to_matrix, rotation_vector
+from utils.d1_piper_ik import PiperIK, matrix_to_quat, quat_to_matrix, rotation_vector
 from utils.d1_piper_robot import arm_forward_kinematics, load_d1_piper_spec
 
 
@@ -121,6 +122,90 @@ class PiperIKTests(unittest.TestCase):
         result = rotation_vector(matrix).numpy()
         reconstructed = Rotation.from_rotvec(result).as_matrix()
         np.testing.assert_allclose(reconstructed, matrix.numpy(), atol=1e-9)
+
+    def test_step_anchor_is_the_pose_of_the_previous_target(self):
+        joints = torch.stack([self.home, self.ik.lower, self.ik.upper])
+        position, quaternion = self.ik.step_anchor(joints)
+        self.assert_pose(joints, position, quaternion)
+        axes = np.array([[1., 0, 0], [0, 1., 0], [0, 0, 1.], [1., -2., 3.]])
+        axes /= np.linalg.norm(axes, axis=1, keepdims=True)
+        angles = np.array([math.pi, -math.pi, math.pi-1e-7, -math.pi+1e-7])
+        for dtype in (torch.float32, torch.float64):
+            rotation = torch.tensor(Rotation.from_rotvec(axes*angles[:, None]).as_matrix(), dtype=dtype)
+            quaternion = matrix_to_quat(rotation)
+            torch.testing.assert_close(quaternion.norm(dim=-1), torch.ones_like(quaternion[:, 0]))
+            torch.testing.assert_close(quat_to_matrix(quaternion), rotation)
+
+    def test_bounded_step_uses_local_solution_when_wrist_branch_would_flip(self):
+        # Continuing the current wrist by three degrees would put J4 two
+        # degrees outside its limit. The other exact branch is ~180 deg away.
+        prev = self.home.repeat(2, 1)
+        prev[:, 3:] = prev.new_tensor([[126., 74., -132.], [-126., 74., 132.]]).deg2rad()
+        desired = prev.clone()
+        desired[:, 3] *= 129 / 126
+        position, quat = self.ik.step_anchor(desired)
+        rot = quat_to_matrix(quat)
+        budget = prev.new_tensor([.14, .16])
+        limited, raw = self.ik.step_target(position, quat, prev, budget, 'rebase')
+        projected, same_raw = self.ik.step_target(position, quat, prev, budget, 'bounded')
+        torch.testing.assert_close(raw, self.ik.solve(position, quat, prev))
+        torch.testing.assert_close(same_raw, raw)
+        torch.testing.assert_close(limited, prev+(raw-prev).clamp(-budget[:, None], budget[:, None]))
+        self.assertTrue(((raw-prev).abs().amax(-1) > math.radians(170)).all())
+        self.assertTrue((projected[:, 4] > 0).all())
+        self.assertTrue((self.ik._error(projected, position, rot).norm(dim=1)
+                         < self.ik._error(limited, position, rot).norm(dim=1)).all())
+        # Compare batched active sets with two single-row legacy bounded solves.
+        for i in range(len(prev)):
+            local = copy.copy(self.ik)
+            local.lower = torch.maximum(self.ik.lower, prev[i]-budget[i])
+            local.upper = torch.minimum(self.ik.upper, prev[i]+budget[i])
+            local.fallback_iterations = 2
+            ref = local._bounded_refine(prev[i:i+1], position[i:i+1], rot[i:i+1])
+            torch.testing.assert_close(projected[i], ref[0])
+
+    def test_step_budget_and_repeated_probe_ik_are_row_local(self):
+        ik = PiperIK()
+        generator = torch.Generator().manual_seed(44)
+        prev = ik.lower + (ik.upper-ik.lower)*torch.rand((96, 6), generator=generator)
+        prev[:2] = torch.stack([ik.lower, ik.upper])
+        base = prev.clone()
+        desired = (prev + torch.randn(prev.shape, generator=generator)*.18).clamp(ik.lower, ik.upper)
+        desired[::4] = prev[::4]
+        p, quat = ik.step_anchor(desired)
+        raw = ik.solve(p, quat, prev)
+        saved = raw.clone()
+        targets = []
+        for budget in (.14, torch.tensor(.16)):
+            out, ordinary = ik.step_target(p, quat, prev, budget, 'bounded')
+            torch.testing.assert_close(ordinary, raw)
+            fits = (raw-prev).abs().amax(-1) <= budget
+            self.assertTrue(fits.any() and (~fits).any())
+            self.assertTrue(torch.equal(out[fits], raw[fits]))
+            self.assertTrue(((out >= ik.lower) & (out <= ik.upper)).all())
+            self.assertTrue(((out-prev).abs() <= budget+1.e-6).all())
+            old = ik._error(prev, p, quat_to_matrix(quat)).norm(dim=-1)
+            new = ik._error(out, p, quat_to_matrix(quat)).norm(dim=-1)
+            self.assertTrue((new[~fits] <= old[~fits]+1.e-6).all())
+            targets.append(out)
+        budgets = prev.new_tensor([.14, .16]).repeat_interleave(len(prev))
+        together = ik.step_from_ik(p.repeat(2, 1), quat.repeat(2, 1), prev.repeat(2, 1),
+                                   budgets, 'bounded', raw.repeat(2, 1))
+        torch.testing.assert_close(together, torch.cat(targets))
+        torch.testing.assert_close(ik.step_from_ik(p, quat, prev, 0., 'bounded', raw), prev)
+        self.assertTrue(torch.equal(prev, base) and torch.equal(raw, saved))
+
+    def test_step_handles_empty_probes_and_rejects_invalid_mode_or_budget(self):
+        prev = self.home[None]
+        p, quat = self.ik.step_anchor(prev)
+        out, raw = self.ik.step_target(p[:0], quat[:0], prev[:0], prev.new_empty(0), 'bounded')
+        self.assertEqual(out.shape, (0, 6))
+        self.assertEqual(raw.shape, (0, 6))
+        with self.assertRaises(ValueError):
+            self.ik.step_from_ik(p, quat, prev, .14, 'invalid', prev)
+        for budget in (-.1, float('nan'), torch.ones(2), torch.ones((1, 1))):
+            with self.assertRaises(ValueError):
+                self.ik.step_from_ik(p, quat, prev, budget, 'bounded', prev)
 
 
 if __name__ == '__main__':

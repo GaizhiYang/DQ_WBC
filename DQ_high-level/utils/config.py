@@ -544,13 +544,15 @@ POSE_PRIOR_MAPPINGS = ("amp", "sigmoid")
 POSE_PRIOR_REWARD_MODES = ("absolute", "rotation_delta", "stepwise")
 POSE_GUIDANCE_MODES = ("off", "four", "geometry", "position", "rotation")
 POSE_GUIDANCE_VERSIONS = ("v1", "v2", "v3", "v3_static", "v3_gated", "v3_wrist")
+ARM_STEP_CONTROLS = ("legacy", "rebase", "bounded")
 RAY_VERSIONS = ("v1", "v2")
 POSE_PRIOR_DEFAULTS = {
     "mode": "off", "mapping": "amp", "weight": 0.5, "startDistance": 0.20, "fullDistance": 0.10,
     "rewardMode": "absolute", "stepRewardClip": 0.3, "jointApproach": False, "useBackoff": True,
     "rayApproach": False, "rayVersion": "v1", "rayBeta": 1.0,
     "guardedStep": False, "coldStartV4": True,
-    "guidance": "off", "guidanceVersion": "v1", "guidanceWeight": 0.3, "guidanceMargin": 0.1,
+    "guidance": "off", "guidanceVersion": "v1", "guidanceFreeAxes": False,
+    "guidanceWeight": 0.3, "guidanceMargin": 0.1,
     "guidanceStart": 1.0, "guidanceEnd": 0.20, "guidanceBackoff": 0.10,
     "guidanceTurnDeg": 10.0, "guidanceMinDeg": 15.0,
     "episodeCap": 5.0, "batchSize": 1024, "updates": 4, "learningRate": 1.e-4,
@@ -563,6 +565,7 @@ POSE_PRIOR_ARGS = {
     "rayApproach": "ray_approach", "rayVersion": "ray_version", "rayBeta": "ray_beta",
     "guardedStep": "guarded_step", "coldStartV4": "cold_start_v4",
     "guidance": "pose_guidance", "guidanceVersion": "pose_guidance_version",
+    "guidanceFreeAxes": "pose_guidance_free_axes",
     "guidanceWeight": "pose_guidance_weight",
     "guidanceMargin": "pose_guidance_margin", "guidanceStart": "pose_guidance_start",
     "guidanceEnd": "pose_guidance_end", "guidanceBackoff": "pose_guidance_backoff",
@@ -586,7 +589,7 @@ def pose_prior_config(env_cfg, overrides=None):
         # Returning to the old method drops saved guarded-step options.
         overrides = {"coldStartV4": True, "guidance": "off", **overrides}
     if overrides and overrides.get("guidance") == "off":
-        overrides = {"guidanceVersion": "v1", **overrides}
+        overrides = {"guidanceVersion": "v1", "guidanceFreeAxes": False, **overrides}
     if overrides and overrides.get("jointApproach") is False:
         overrides = {"rayApproach": False, **overrides}
     explicit = {**supplied, **(overrides or {})}
@@ -612,7 +615,8 @@ def pose_prior_config(env_cfg, overrides=None):
         raise ValueError(f"env.posePrior.rewardMode must be one of {POSE_PRIOR_REWARD_MODES}")
     if settings["rewardMode"] == "rotation_delta" and settings["mode"] not in ("full", "unconditional"):
         raise ValueError("env.posePrior.rewardMode rotation_delta requires --pose_prior full or unconditional")
-    for name in ("jointApproach", "rayApproach", "useBackoff", "guardedStep", "coldStartV4"):
+    for name in ("jointApproach", "rayApproach", "useBackoff", "guardedStep", "coldStartV4",
+                 "guidanceFreeAxes"):
         if type(settings[name]) is not bool:
             raise ValueError(f"env.posePrior.{name} must be a boolean")
     if settings["rayApproach"] and not settings["jointApproach"]:
@@ -620,6 +624,9 @@ def pose_prior_config(env_cfg, overrides=None):
     if settings["rayVersion"] not in RAY_VERSIONS:
         raise ValueError(f"env.posePrior.rayVersion must be one of {RAY_VERSIONS}")
     guidance_version = settings["guidanceVersion"]
+    if settings["guidanceFreeAxes"] and not (
+            guidance_version.startswith("v3") and settings["guidance"] in ("four", "geometry", "rotation")):
+        raise ValueError("--pose_guidance_free_axes requires v3 wrist guidance (four, geometry or rotation)")
     if guidance_version != "v1":
         requires = f"--pose_guidance_version {guidance_version} requires"
         if settings["guidance"] == "off":
@@ -698,6 +705,28 @@ def apply_pose_prior_config(cfg, args, saved=None, *, is_eval=False):
     if settings["guidance"] != "off" and env.get("graspAblation") != "aligned_t":
         raise ValueError("--pose_guidance requires --grasp_ablation aligned_t")
     env["posePrior"] = settings
+
+
+def apply_arm_step_control(env, args, saved=None, *, is_eval=False):
+    """Restore the execution interface independently of training-only pose guidance."""
+    requested = getattr(args, "arm_step_control", None)
+    if saved is not None and (is_eval or args.resume):
+        metadata, saved_env, _ = saved
+        mode = saved_env.get("armStepControl", metadata.get("arm_step_control") or "legacy")
+        if requested is not None and requested != mode:
+            raise ValueError("--arm_step_control conflicts with the saved arm controller")
+    else:
+        mode = env.get("armStepControl", "legacy") if requested is None else requested
+    if mode not in ARM_STEP_CONTROLS:
+        raise ValueError(f"env.armStepControl must be one of {ARM_STEP_CONTROLS}")
+    if mode != "legacy":
+        if env.get("robotProfile") != "d1_piper_l" or env.get("armOrientationRepresentation") != "rotation6d":
+            raise ValueError("--arm_step_control requires D1/Piper with rotation6d")
+        prior = env["posePrior"]
+        if prior["guidance"] != "off" and not prior["guidanceVersion"].startswith("v3"):
+            raise ValueError("--arm_step_control rebase/bounded requires v3 guidance or --pose_guidance off")
+    if env.get("robotProfile") == "d1_piper_l":
+        env["armStepControl"] = mode
 
 
 def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
@@ -795,6 +824,7 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     apply_wheel_table_config(cfg, args, saved, is_eval=is_eval)
     apply_stable_grip_config(cfg, args, saved, is_eval=is_eval)
     apply_pose_prior_config(cfg, args, saved, is_eval=is_eval)
+    apply_arm_step_control(env_cfg, args, saved, is_eval=is_eval)
     if getattr(args, "level03_preset", None) is not None:
         apply_level03_preset(env_cfg, args.level03_preset)
     env_cfg["level03Motion"] = level03_motion_config(env_cfg)
@@ -1651,6 +1681,11 @@ def apply_hybrid_grasp_config(cfg, args):
     env_cfg = cfg["env"]
     enabled = getattr(args, "hybrid_grasp", None)
     settings = validate_hybrid_grasp_config(env_cfg, enabled, args=args)
+    if env_cfg.get("armStepControl", "legacy") != "legacy":
+        if settings["enabled"] or not env_cfg.get("esra", {}).get("enabled"):
+            raise ValueError("--arm_step_control rebase/bounded requires direct-action ESRA without Hybrid")
+        if validate_action_scaling(env_cfg) != "normalized":
+            raise ValueError("--arm_step_control rebase/bounded requires --action_scaling normalized")
     variant = env_cfg.get("graspAblation")
     if variant == "aligned_t":
         if settings["enabled"] or not env_cfg.get("esra", {}).get("enabled"):
@@ -1835,6 +1870,9 @@ def get_parser():
                              "(<= 0.9 s), an embodied query and a nonlinear readout replace the GFM.")
     parser.add_argument("--no_esra", dest="esra", action="store_false")
     parser.set_defaults(esra=None)
+    parser.add_argument("--arm_step_control", choices=ARM_STEP_CONTROLS, default=None,
+                        help="D1/Piper arm goal update. Old checkpoints use legacy. "
+                             "Rebase and bounded support direct ESRA with optional v3 guidance.")
     parser.add_argument("--pose_prior", choices=POSE_PRIOR_MODES, default=None,
                         help="Direct ESRA with stable grip. Train with an object-conditioned pose discriminator "
                              "(full), ignore orientation (position), omit object features (unconditional), "
@@ -1854,6 +1892,10 @@ def get_parser():
                              "progress. v3 guides the closing axis and predicts base yaw. v3_static "
                              "omits yaw prediction. v3_gated restores progress gates on the closing axis. "
                              "v3_wrist proposes the full wrist rotation but keeps the V3 jaw checks.")
+    parser.add_argument("--pose_guidance_free_axes", action="store_true",
+                        help="Allow v3 wrist guidance on remaining unsaturated rotation components.")
+    parser.add_argument("--no_pose_guidance_free_axes", dest="pose_guidance_free_axes", action="store_false")
+    parser.set_defaults(pose_guidance_free_axes=None)
     parser.add_argument("--joint_approach", dest="joint_approach", action="store_true",
                         help="Replace center approach and pointing with joint V4 position and rotation progress.")
     parser.add_argument("--no_joint_approach", dest="joint_approach", action="store_false")

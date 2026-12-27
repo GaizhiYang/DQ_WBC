@@ -35,8 +35,8 @@ def _wrap(angle):
     return torch.remainder(angle + math.pi, 2*math.pi) - math.pi
 
 
-def rotation_vector(rotation):
-    """Stable matrix logarithm, including rotations near pi (no Euler angles)."""
+def matrix_to_quat(rotation):
+    """Unit xyzw quaternion, using the largest component even at a half-turn."""
     # The largest quaternion component is numerically well conditioned at pi.
     m = rotation
     values = torch.stack((1+m[..., 0, 0]-m[..., 1, 1]-m[..., 2, 2],
@@ -51,7 +51,12 @@ def rotation_vector(rotation):
     index = values.argmax(-1)
     q = candidates.gather(-2, index[..., None, None].expand(*index.shape, 1, 4)).squeeze(-2)
     q = q / q.norm(dim=-1, keepdim=True).clamp_min(1e-12)
-    q = torch.where(q[..., 3:] < 0, -q, q)
+    return torch.where(q[..., 3:] < 0, -q, q)
+
+
+def rotation_vector(rotation):
+    """Stable matrix logarithm, including rotations near pi (no Euler angles)."""
+    q = matrix_to_quat(rotation)
     sine = q[..., :3].norm(dim=-1, keepdim=True)
     scale = 2*torch.atan2(sine, q[..., 3:].clamp_min(0))/sine.clamp_min(1e-12)
     return q[..., :3] * torch.where(sine > 1e-7, scale, torch.full_like(scale, 2.))
@@ -108,6 +113,8 @@ class PiperIK:
         self.ideal_r4 = torch.tensor(_rpy_matrix(expected_rpy[3]), device=device, dtype=dtype)
         self.eye = torch.eye(6, device=device, dtype=dtype)
         self.weight = torch.tensor([1., 1., 1., .15, .15, .15], device=device, dtype=dtype)
+        self._trial_scales = self.weight.new_tensor([1., .5, .25])[None, :, None]
+        self._wrist_sign = self.weight.new_tensor([1., -1.])
 
     def forward(self, joints, jacobian=False):
         shape = joints.shape[:-1]
@@ -148,7 +155,7 @@ class PiperIK:
         before_wrist = _rotz(q1) @ self.ideal_r2 @ _rotz(q2-1.7938494) @ _rotz(q3) @ self.ideal_r4
         residual = before_wrist.transpose(-1, -2) @ rotation[:, None, None]
         beta = torch.acos(residual[..., 2, 2].clamp(-1., 1.))
-        sign = reference.new_tensor([1., -1.])
+        sign = self._wrist_sign
         q5 = beta[..., None]*sign
         q4 = torch.atan2(residual[..., 1, 2, None]*sign, residual[..., 0, 2, None]*sign)
         q6 = torch.atan2(residual[..., 2, 1, None]*sign, -residual[..., 2, 0, None]*sign)
@@ -175,21 +182,32 @@ class PiperIK:
         error = torch.cat((position-state[0], rotation_vector(rotation @ state[1].transpose(-1, -2))), -1)
         return (error*self.weight, state[2]*self.weight[:, None]) if jacobian else error*self.weight
 
-    def _bounded_refine(self, joints, position, rotation):
+    def _bounded_refine(self, joints, position, rotation, *, limits=None, iterations=None):
         # Projected LM with an active set: joints at a limit cannot keep asking
         # to move farther out; the remaining columns must do that work.
+        low, high = (self.lower, self.upper) if limits is None else limits
+
+        def increment(jac, error):
+            jt = jac.transpose(-1, -2)
+            system = jac @ jt + self.damping**2*self.eye
+            # Avoid four CUDA error-check synchronizations per two-step projection.
+            # The ordinary IK fallback retains its original checked solve.
+            if limits is None:
+                update = torch.linalg.solve(system, error[..., None])
+            else:
+                update, info = torch.linalg.solve_ex(system, error[..., None])
+                update = update.masked_fill((info != 0)[:, None, None], 0.)
+            return (jt @ update).squeeze(-1)
+
         q = joints.clone()
-        for _ in range(self.fallback_iterations):
+        for _ in range(self.fallback_iterations if iterations is None else iterations):
             error, jac = self._error(q, position, rotation, True)
-            jt = jac.transpose(-1, -2)
-            step = (jt @ torch.linalg.solve(jac @ jt + self.damping**2*self.eye, error[..., None])).squeeze(-1)
-            outward = ((q <= self.lower+1e-5) & (step < 0)) | ((q >= self.upper-1e-5) & (step > 0))
+            step = increment(jac, error)
+            outward = ((q <= low+1e-5) & (step < 0)) | ((q >= high-1e-5) & (step > 0))
             jac = jac * (~outward).unsqueeze(-2)
-            jt = jac.transpose(-1, -2)
-            step = (jt @ torch.linalg.solve(jac @ jt + self.damping**2*self.eye, error[..., None])).squeeze(-1)
-            step = step.clamp(-.25, .25)
-            candidates = q[:, None]+step[:, None]*q.new_tensor([1., .5, .25])[None, :, None]
-            candidates = torch.maximum(torch.minimum(candidates, self.upper), self.lower)
+            step = increment(jac, error).clamp(-.25, .25)
+            candidates = q[:, None]+step[:, None]*self._trial_scales
+            candidates = torch.maximum(torch.minimum(candidates, high.unsqueeze(-2)), low.unsqueeze(-2))
             candidate_error = self._error(candidates, position[:, None], rotation[:, None]).square().sum(-1)
             index = candidate_error.argmin(-1)
             best = candidates[torch.arange(len(q), device=q.device), index]
@@ -218,3 +236,46 @@ class PiperIK:
             result[unresolved] = self._bounded_refine(seed, position[unresolved], rotation[unresolved])
         result = torch.maximum(torch.minimum(result, self.upper), self.lower)
         return result
+
+    @torch.no_grad()
+    def step_anchor(self, previous):
+        """Pose of the last rate-limited joint target in piper_base_link."""
+        position, rotation = self.forward(previous)
+        return position, matrix_to_quat(rotation)
+
+    @torch.no_grad()
+    def step_target(self, position, quaternion, previous, budget, mode):
+        """Return the next joint target and the original IK solution before rate limiting.
+
+        previous is a legal [N, 6] joint target. budget is the allowed joint
+        displacement in radians per high-level step, scalar or [N].
+        """
+        raw_ik = self.solve(position, quaternion, previous)
+        target = self.step_from_ik(position, quaternion, previous, budget, mode, raw_ik)
+        return target, raw_ik
+
+    @torch.no_grad()
+    def step_from_ik(self, position, quaternion, previous, budget, mode, raw_ik):
+        """Reuse a single IK result when scoring probes under several time budgets."""
+        if mode not in ('rebase', 'bounded'):
+            raise ValueError("Piper step mode must be 'rebase' or 'bounded'")
+        if torch.is_tensor(budget):
+            if budget.ndim > 1 or (budget.ndim and len(budget) != len(previous)):
+                raise ValueError('Piper joint budget must be scalar or [N]')
+            budget = budget.to(previous).reshape(-1, 1)
+            torch._assert_async((torch.isfinite(budget) & (budget >= 0)).all(),
+                                'Piper joint budget must be finite and nonnegative')
+        elif not math.isfinite(budget) or budget < 0:
+            raise ValueError('Piper joint budget must be finite and nonnegative')
+        low = torch.maximum(previous - budget, self.lower)
+        high = torch.minimum(previous + budget, self.upper)
+        target = torch.clamp(raw_ik, min=low, max=high)
+        if mode == 'bounded':
+            # Keep the clipped result for sub-tolerance overshoots, but re-solve
+            # larger ones starting at the last target, inside this step's box.
+            ids = ((raw_ik-target).abs().amax(-1) > 1e-5).nonzero().flatten()
+            if len(ids):
+                target[ids] = self._bounded_refine(
+                    previous[ids], position[ids], quat_to_matrix(quaternion[ids]),
+                    limits=(low[ids], high[ids]), iterations=2)
+        return target
