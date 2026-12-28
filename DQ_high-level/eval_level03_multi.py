@@ -521,6 +521,11 @@ def describe_task(task):
             "side tops {tableDrop:g} m below the belt, power_drill on its side, "
             "surface height {minHeight:g}-{maxHeight:g} m, object yaw +/-{objectYawLimitDeg:g} deg"
         ).format(where, **task["level02Conveyor"])
+        yaw_range = task["level02Conveyor"].get("robotYawTowardMotionDeg")
+        if yaw_range is not None:
+            description += ", base yaw {:g}-{:g} deg toward belt motion".format(*yaw_range)
+        else:
+            description += ", base yaw +/-15 deg independent of belt motion"
         surface = "belt"
     elif "level03Motion" in task:
         motion, reset = task["level03Motion"], task["level03Reset"]

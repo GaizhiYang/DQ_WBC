@@ -14,6 +14,7 @@ from utils.conveyor import BELT_FILTER, TABLE_FILTER, conveyor_objects, conveyor
 from utils.grasp_candidates import load_shape_inputs
 from utils.margin_task import InterceptionMarginMixin
 from utils.pick_success import lifted_grasp_mask
+from utils.yaw_curriculum import YawCurriculum, NEIGHBOR
 
 
 start = source_method("b1z1_pickmulti.py", "B1Z1PickMulti", "_start_conveyor")
@@ -77,6 +78,52 @@ class ConveyorTests(unittest.TestCase):
         wider = level02_conveyor_config({"level02Conveyor": {"width": .50, "tableGap": .08}})
         self.assertEqual(wider["width"], .50)
         self.assertAlmostEqual(conveyor_table_boxes(wider)[1][0][0], .345)
+
+    def test_robot_yaw_limits(self):
+        for invalid in (None, 30, [20], [-10, 20], [40, 20], [0, 91], [True, 40], [20, float('nan')]):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "robotYawTowardMotionDeg"):
+                level02_conveyor_config({"level02Conveyor": {"robotYawTowardMotionDeg": invalid}})
+
+    def test_base_yaw_follows_new_belt_direction_on_partial_resets_and_rehearsals(self):
+        root = Path(__file__).resolve().parents[1]
+        env = conveyor(512)
+        env.conveyor_cfg = level02_conveyor_config(load_cfg(
+            root / "data/cfg/DQ_teacher_d1_piper_shapes28.yaml")["env"])
+        ids = torch.arange(env.num_envs)
+        torch.manual_seed(44)
+        env._reset_actors(ids)
+        old_pose = env._robot_root_states[:, :7].clone()
+        old_speed = env.vel_line_forward_y_level02.clone()
+        course = YawCurriculum(env.num_envs, ["sugar_box"], {}, "cpu")
+        course.apply(env, ids)
+        course.origin.copy_(course.fresh)
+        start(env, ids)
+
+        def check_yaw():
+            yaw = euler_from_quat(env._robot_root_states[:, 3:7])[2].rad2deg()
+            for sign in (1, -1):
+                angle = sign * yaw[env.vel_line_forward_y_level02.sign() == sign]
+                self.assertTrue(((angle >= 15.) & (angle <= 30.)).all())
+                self.assertLess(float(angle.min()), 16.)
+                self.assertGreater(float(angle.max()), 29.)
+
+        check_yaw()
+        pose = env._robot_root_states.clone()
+        env._reset_actors(ids[::2])
+        start(env, ids[::2])
+        self.assertTrue((old_speed * env.vel_line_forward_y_level02 < 0).any())
+        torch.testing.assert_close(env._robot_root_states[1::2], pose[1::2])
+        check_yaw()
+
+        # The same lesson must restore its original heading together with its speed.
+        env._reset_actors(ids)
+        course.role[:] = NEIGHBOR
+        course.offset[:] = 20.
+        course.apply(env, ids)
+        torch.testing.assert_close(env._robot_root_states[:, :7], old_pose)
+        torch.testing.assert_close(env.vel_line_forward_y_level02, old_speed)
+        start(env, ids)
+        check_yaw()
 
     def test_only_two_lowered_sides_leave_ends_open_and_follow_partial_resets(self):
         env = conveyor(4)

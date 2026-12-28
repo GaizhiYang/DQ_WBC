@@ -50,6 +50,7 @@ env:
   level02Conveyor:
     minSpeed: 0.30  # m/s
     maxSpeed: 0.50
+    robotYawTowardMotionDeg: [15.0, 30.0]  # from +X toward the belt's travel direction
     minHeight: 0.30  # top surface above ground (m)
     maxHeight: 0.60
     # On this belt power_drill rests on its side (local X -90 deg, origin 0.027043 m above the belt).
@@ -253,6 +254,7 @@ env:
     # v3_gated restores the progress gates on the jaw axis.
     # v3_wrist changes only the proposed turn direction to full wrist alignment.
     guidanceVersion: v1
+    guidanceTiming: "off"  # Four V2 + Ray V2 wrist progress gates: off, adaptive, selected, always
     guidanceFreeAxes: false  # v3 wrist only. Drop components saturated in the requested direction.
     guidanceWeight: 0.3    # actor auxiliary loss coefficient
     guidanceMargin: 0.1    # normalized increment relative to rollout mean, fixed in v1 and a cap in v2/v3

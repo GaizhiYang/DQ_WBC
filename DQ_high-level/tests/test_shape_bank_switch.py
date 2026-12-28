@@ -110,6 +110,9 @@ class ShapeBankSwitchTests(unittest.TestCase):
                 for suffix, bank in (("_v3", V3_45), ("_v3_tcp", V3_TCP), ("_v3_xdown", V3_XDOWN), ("_v4", V4)):
                     with self.subTest(objects=objects, key=key, suffix=suffix):
                         args = level02_flags(key + suffix, objects)
+                        # Compare raw launcher flags before resolving yaw curriculum defaults.
+                        self.assertEqual(vars(args), dict(v2, shape_bank=bank,
+                                                          wandb_name=v2["wandb_name"].replace("_v2", suffix)))
                         cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
                         asset = cfg["env"]["asset"]
                         self.assertEqual(len(asset["asset_multi"]), count)
@@ -117,8 +120,6 @@ class ShapeBankSwitchTests(unittest.TestCase):
                         self.assertEqual(args.stop_after, 30000)
                         self.assertIn(f"shapes{count}_s44", args.wandb_name)
                         self.assertIn(suffix, args.wandb_name)
-                        self.assertEqual(vars(args), dict(v2, shape_bank=bank,
-                                                          wandb_name=v2["wandb_name"].replace("_v2", suffix)))
 
     def test_level02_v2_ablation_commands(self):
         names = set()
@@ -160,12 +161,12 @@ class ShapeBankSwitchTests(unittest.TestCase):
             with self.subTest(key=key):
                 small = vars(level02_flags(key))
                 args = level02_flags(key, "shapes")
+                full = vars(args).copy()
                 cfg = config.configure_teacher_experiment(config.load_cfg(ROOT / args.cfg_file), args)
                 asset = cfg["env"]["asset"]
                 self.assertEqual(len(asset["asset_multi"]), 45)
                 self.assertEqual(asset["shapeBank"], V2_45 if key.endswith("_v2") else V1)
                 self.assertEqual(args.object_name, "all")
-                full = vars(args)
                 for field in ("experiment_dir", "wandb_name"):
                     self.assertIn("shapes26", small[field])
                     self.assertEqual(full.pop(field), small.pop(field).replace("shapes26", "shapes45"))

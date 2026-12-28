@@ -22,7 +22,12 @@ export SEED=${SEED:-44} TIMESTEPS=120000
 export EXPERIMENT_DIR=${EXPERIMENT_DIR:-DQ_teacher/d1-piper-pick-shapes$count-ekf}
 # Use the original Four2 schedule from step zero, with separate output directories.
 eval_seed=2026
+short_group=
+guidance_timing=
 case "$group" in
+    esra_step_v2_four2_timed_ray2)
+        group=esra_step_v2_four2_ray2
+        guidance_timing=adaptive ;;
     four2_30k_adaptive|four2_30k_repeat|four2_30k_control)
         if [[ $level != Level02 || $OBJECTS != shapes28 || $SEED != 44 ]]; then
             echo "$group requires Level02, OBJECTS=shapes28 and SEED=44." >&2
@@ -30,7 +35,7 @@ case "$group" in
         fi
         mode=${group#four2_30k_}
         if [[ $mode == control ]]; then mode=off; fi
-        export RUN_NAME=${RUN_NAME:-${group}_level02_shapes28_s44}
+        short_group=$group
         group=esra_step_v2_four2_ray2
         eval_seed=$SEED
         if [[ $action == train ]]; then
@@ -81,6 +86,11 @@ if [[ $run_group != "$group" ]]; then
             --pose_guidance_version) guidance_version=${2:?Expected an actor guidance version}; shift ;;
             --pose_guidance_version=) echo 'Expected an actor guidance version.' >&2; exit 2 ;;
             --pose_guidance_version=*) guidance_version=${1#*=} ;;
+            --pose_guidance_timing)
+                if [[ -z ${2:-} || $2 == -* ]]; then echo 'Expected a --pose_guidance_timing value.' >&2; exit 2; fi
+                guidance_timing=$2; shift ;;
+            --pose_guidance_timing=) echo 'Expected a --pose_guidance_timing value.' >&2; exit 2 ;;
+            --pose_guidance_timing=*) guidance_timing=${1#*=} ;;
             --pose_guidance) guidance_mode=${2:?Expected an actor guidance mode}; shift ;;
             --pose_guidance=) echo 'Expected an actor guidance mode.' >&2; exit 2 ;;
             --pose_guidance=*) guidance_mode=${1#*=} ;;
@@ -104,6 +114,16 @@ if [[ $run_group != "$group" ]]; then
         v2|v3|v3_static|v3_gated|v3_wrist) run_group=${group}${guidance_version#v} ;;
         *) echo 'Expected --pose_guidance_version v1, v2, v3, v3_static, v3_gated or v3_wrist.' >&2; exit 2 ;;
     esac
+    case "$guidance_timing" in
+        ""|off) timing_tag= ;;
+        adaptive) timing_tag=_timed ;;
+        selected|always) timing_tag=_timed_${guidance_timing} ;;
+        *) echo 'Expected --pose_guidance_timing off, adaptive, selected or always.' >&2; exit 2 ;;
+    esac
+    run_group+=${timing_tag}
+    if [[ -n $short_group ]]; then
+        export RUN_NAME=${RUN_NAME:-${short_group}${timing_tag}_level02_shapes28_s44}
+    fi
     case "$ray_version" in
         ""|v1) run_group=${run_group}_ray ;;
         v2) run_group=${run_group}_ray2 ;;
@@ -162,6 +182,7 @@ case "$method" in
             if [[ $run_group != "$group" ]]; then variant+=(--ray_approach); fi
             if [[ -n $ray_version ]]; then variant+=(--ray_version "$ray_version"); fi
             if [[ -n $guidance_version ]]; then variant+=(--pose_guidance_version "$guidance_version"); fi
+            if [[ -n $guidance_timing ]]; then variant+=(--pose_guidance_timing "$guidance_timing"); fi
             if [[ $group == esra_joint ]]; then
                 variant+=(--joint_approach)
             elif [[ $group == esra_step* ]]; then
@@ -210,6 +231,7 @@ case "$method" in
         echo "Ray approach: esra_joint_ray esra_step_v2_ray esra_step_v2_four_ray esra_step_v2_geom_ray esra_step_v2_pos_ray esra_step_v2_rot_ray" >&2
         echo "Ray v2: esra_step_v2_four_ray2 esra_step_v2_ray2 esra_joint_ray2 or append --ray_version v2 to a Ray group" >&2
         echo "Actor guidance v2: esra_step_v2_four2_ray2 esra_step_v2_geom2_ray2 esra_step_v2_pos2_ray2 esra_step_v2_rot2_ray2" >&2
+        echo "Wrist timing: esra_step_v2_four2_timed_ray2 or --pose_guidance_timing off|adaptive|selected|always" >&2
         echo "Level02 Four2 from scratch: four2_30k_adaptive four2_30k_repeat four2_30k_control" >&2
         echo "Actor guidance v3: esra_step_v2_four3_ray2 esra_step_v2_geom3_ray2 esra_step_v2_pos3_ray2 esra_step_v2_rot3_ray2" >&2
         echo "Jaw ablations: esra_step_v2_four3_static_ray2 esra_step_v2_four3_gated_ray2 esra_step_v2_four3_wrist_ray2" >&2

@@ -385,6 +385,7 @@ class CommandLineTests(unittest.TestCase):
             self.assertIn("table gap 0.02 m, side tables 0.03 m wide, open ends", text)
             self.assertIn("side tops 0.05 m below the belt, power_drill on its side", text)
             self.assertIn("surface height 0.3-0.6 m, object yaw +/-180 deg", text)
+            self.assertIn("base yaw +/-15 deg independent of belt motion", text)
             self.assertIn(str(run / "eval" / "level02_agent_25000_seed2026_"), text)
             self.assertNotIn("Level03", text)
             self.assertFalse((run / "eval").exists())
@@ -396,11 +397,13 @@ class CommandLineTests(unittest.TestCase):
     def test_conveyor_uses_custom_settings_and_ignores_saved_level03_preset(self):
         env = {"D1_bench_task_level": "Level03", "level03Preset": "hard", "robotProfile": "d1_piper_l",
                "level02Conveyor": {"minSpeed": .4, "maxSpeed": .4, "entryInset": .3,
-                                    "minHeight": .45, "maxHeight": .55, "objectYawLimitDeg": 90.}}
+                                    "minHeight": .45, "maxHeight": .55, "objectYawLimitDeg": 90.,
+                                    "robotYawTowardMotionDeg": [15., 30.]}}
         task = E.evaluation_task(env, motion_level="Level02")
         self.assertIsNone(task["preset"])
         self.assertIn("0.4-0.4 m/s", E.describe_task(task))
         self.assertIn("surface height 0.45-0.55 m, object yaw +/-90 deg", E.describe_task(task))
+        self.assertIn("base yaw 15-30 deg toward belt motion", E.describe_task(task))
         self.assertEqual(task["level02Conveyor"]["entryInset"], .3)
         self.assertEqual(env["D1_bench_task_level"], "Level03")
         self.assertNotIn("level02Conveyor", E.evaluation_task({"D1_bench_task_level": "Level02"}))

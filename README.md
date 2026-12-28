@@ -94,6 +94,8 @@ OBJECTS=shapes SEED=44 bash DQ_high-level/level03.sh eval esra --seed 44
 
 ### Level02 主实验与对比
 
+新训练重置时，底盘从正对传送带的 +X 方向朝物体运动方向随机偏转 15°～30°。物体沿 +Y 运动时左转，沿 −Y 运动时右转。角度范围由 `level02Conveyor.robotYawTowardMotionDeg` 设置。旧 Level02 检查点未保存此项时，评估和续训沿用原来的 ±15° 随机朝向。
+
 默认使用 [shapes28 物体名单](DQ_high-level/data/cfg/DQ_teacher_d1_piper_shapes28.yaml)，按列出的顺序从 45 种物体的 V4 库中加载这 28 种。日志保存在 `DQ_high-level/DQ_teacher/d1-piper-pick-shapes28-ekf/`。复现、续训或评估旧的 45 物体实验时显式传 `OBJECTS=shapes`。
 
 所有 `level02.sh v4` 组默认使用 V4、28 件物体、seed 44、1.5 秒夹稳判据，关闭调速。训练到 30,000 步，各组目录独立。ESRA 使用 `aligned_t` 直接输出动作。Wide 使用单头和五维执行反馈。

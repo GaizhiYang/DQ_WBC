@@ -101,7 +101,8 @@ class BaselineLauncherTests(unittest.TestCase):
                     env = resolved_config(args)["env"]
                     self.assertEqual(env["D1_bench_task_level"], "Level02")
                     self.assertEqual(len(env["asset"]["asset_multi"]), 45)
-                    self.assertEqual(env["level02Conveyor"], config.level02_conveyor_config({}))
+                    self.assertEqual(env["level02Conveyor"], dict(
+                        config.level02_conveyor_config({}), robotYawTowardMotionDeg=[15., 30.]))
                     self.assertEqual(config.ee_delta_limits(env), (.02, .06))
                     self.assertEqual(env["baseCommandVelocityLimit"], .8)
                     self.assertEqual(env["actionScaling"], "normalized")

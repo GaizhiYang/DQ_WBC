@@ -281,6 +281,8 @@ class WideLimitConfigTests(unittest.TestCase):
             (run / "teacher_run.json").write_text(json.dumps({"config_file": "saved.yaml"}))
             on["env"]["baseCommandVelocityLimit"] = .6
             on["env"]["level02Conveyor"]["width"] = .30
+            # Simulate a run saved before the belt-relative base yaw was introduced.
+            on["env"]["level02Conveyor"].pop("robotYawTowardMotionDeg")
             (run / "saved.yaml").write_text(yaml.safe_dump(on))
             for evaluation in (True, False):
                 args = ckpt if evaluation else ckpt + ["--resume"]
@@ -288,6 +290,7 @@ class WideLimitConfigTests(unittest.TestCase):
                 self.assertEqual(loaded["reward"]["scales"]["wheel_prediction"], -.1)
                 self.assertEqual(loaded["env"]["baseCommandVelocityLimit"], .6)
                 self.assertEqual(loaded["env"]["level02Conveyor"]["width"], .30)
+                self.assertNotIn("robotYawTowardMotionDeg", loaded["env"]["level02Conveyor"])
                 with self.assertRaisesRegex(ValueError, "wheel_prediction_penalty conflicts"):
                     resolve(args + ["--no_wheel_prediction"], evaluation)
             self.assertNotIn("wheel_prediction", resolve(ckpt + ["--motion_level", "Level03"], True)["reward"]["scales"])
@@ -384,6 +387,8 @@ class WideLimitConfigTests(unittest.TestCase):
             runs = []
             for variant, values in VARIANTS.items():
                 args = flags(variant)
+                # Compare launcher flags before configuration fills yaw curriculum defaults.
+                launched = vars(args).copy()
                 self.assertEqual((args.arm_limit_penalty, args.arm_limit_start_deg, args.swing_limit_deg), values)
                 bank = "inputs_v4_45.npz" if variant.endswith("_v4") else "inputs_v3_45_xdown.npz"
                 self.assertEqual(args.shape_bank, "data/asset/d1_shapes/" + bank)
@@ -396,7 +401,7 @@ class WideLimitConfigTests(unittest.TestCase):
                 if variant.startswith("wide_limit_"):
                     expected = vars(flags(variant.replace("_limit_", "_")))
                     expected.update(wandb_name=args.wandb_name, arm_limit_penalty=.1, arm_limit_start_deg=10.)
-                    self.assertEqual(vars(args), expected)
+                    self.assertEqual(launched, expected)
                 run = Path(args.experiment_dir) / args.wandb_name
                 (high / run / "checkpoints").mkdir(parents=True)
                 (high / run / "checkpoints/agent_30000.pt").touch()

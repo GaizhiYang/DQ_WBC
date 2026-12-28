@@ -1108,8 +1108,16 @@ class B1Z1Base(RewardVecTask):
         # self._robot_root_states[env_ids, 1] += torch.rand(len(env_ids),device=self.device) *(0.2 - (-0.2)) + (-0.2)
         # self._robot_root_states[env_ids, 0] += torch.rand(len(env_ids),device=self.device) *(0.0 - (-4.0)) + (-4.0)
 
-        yaw_limit = np.pi / 12.0  # Ordinary reset: uniform yaw in [-15, 15] degrees.
-        rand_yaw_robot = torch_rand_float(-yaw_limit, yaw_limit, (len(env_ids), 1), device=self.device).squeeze(1)
+        # D1 Level02 faces from +X toward the travel direction of this episode.
+        # Sample before the curriculum snapshots the robot pose and the belt speed together.
+        yaw_range = (self.conveyor_cfg or {}).get("robotYawTowardMotionDeg")
+        yaw_min, yaw_max = yaw_range if yaw_range is not None else (-15., 15.)
+        rand_yaw_robot = torch_rand_float(yaw_min * np.pi / 180., yaw_max * np.pi / 180.,
+                                          (len(env_ids), 1), device=self.device).squeeze(1)
+        rand_sign = None
+        if yaw_range is not None:
+            rand_sign = torch.randint(0, 2, (len(env_ids),), device=self.device) * 2 - 1
+            rand_yaw_robot = rand_yaw_robot * rand_sign
         zero = torch.zeros_like(rand_yaw_robot)
         self._robot_root_states[env_ids, 3:7] = quat_from_euler_xyz(zero, zero, rand_yaw_robot)
 
@@ -1139,7 +1147,8 @@ class B1Z1Base(RewardVecTask):
         self.update_roboinfo()
         self.last_ee_pos = quat_rotate_inverse(self._robot_root_states[:, 3:7], self.ee_pos - self.arm_base)
 
-        rand_sign = torch.randint(0, 2, (len(env_ids),), device=self.device) * 2 - 1  
+        if rand_sign is None:  # Preserve the reset RNG order on other levels and legacy runs.
+            rand_sign = torch.randint(0, 2, (len(env_ids),), device=self.device) * 2 - 1
         low, high = self.level01_speed_range
         rand_magnitude = torch.rand(len(env_ids), device=self.device) * (high - low) + low
         low, high = self.level02_speed_range

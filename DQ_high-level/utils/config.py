@@ -85,8 +85,10 @@ def level02_conveyor_config(env_cfg):
                 "tableGap": 0.02, "tableSideWidth": 0.03, "tableDrop": 0.05,
                 "maxDepenetrationVelocity": 10.0}
     supplied = env_cfg.get("level02Conveyor", {})
-    if not isinstance(supplied, dict) or set(supplied) - set(settings):
-        raise ValueError(f"env.level02Conveyor expects a mapping with keys from {sorted(settings)}")
+    yaw_key = "robotYawTowardMotionDeg"
+    allowed = set(settings) | {yaw_key}
+    if not isinstance(supplied, dict) or set(supplied) - allowed:
+        raise ValueError(f"env.level02Conveyor expects a mapping with keys from {sorted(allowed)}")
     # Saved runs explicitly include the old bare belt or the first side-table
     # layout. Use the current dimensions for these defaults on resume and eval.
     bare = supplied.get("width") == 0.50 and not {"tableGap", "tableSideWidth"}.intersection(supplied)
@@ -96,6 +98,14 @@ def level02_conveyor_config(env_cfg):
         supplied = {k: v for k, v in supplied.items() if k not in ("width", "tableGap", "tableSideWidth")}
     settings.update(supplied)
     for name, value in settings.items():
+        # Missing from older checkpoints, which sampled yaw independently of the belt.
+        if name == yaw_key:
+            if (not isinstance(value, (list, tuple)) or len(value) != 2
+                    or any(type(x) not in (float, int) or not math.isfinite(x) for x in value)
+                    or not 0 <= value[0] <= value[1] <= 90):
+                raise ValueError(f"env.level02Conveyor.{yaw_key} requires 0 <= min <= max <= 90 degrees")
+            settings[name] = list(value)
+            continue
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError(f"env.level02Conveyor.{name} must be a finite number")
         if name != "tableDrop" and value <= 0:
@@ -544,6 +554,7 @@ POSE_PRIOR_MAPPINGS = ("amp", "sigmoid")
 POSE_PRIOR_REWARD_MODES = ("absolute", "rotation_delta", "stepwise")
 POSE_GUIDANCE_MODES = ("off", "four", "geometry", "position", "rotation")
 POSE_GUIDANCE_VERSIONS = ("v1", "v2", "v3", "v3_static", "v3_gated", "v3_wrist")
+POSE_GUIDANCE_TIMINGS = ("off", "adaptive", "selected", "always")
 ARM_STEP_CONTROLS = ("legacy", "rebase", "bounded")
 RAY_VERSIONS = ("v1", "v2")
 POSE_PRIOR_DEFAULTS = {
@@ -551,7 +562,7 @@ POSE_PRIOR_DEFAULTS = {
     "rewardMode": "absolute", "stepRewardClip": 0.3, "jointApproach": False, "useBackoff": True,
     "rayApproach": False, "rayVersion": "v1", "rayBeta": 1.0,
     "guardedStep": False, "coldStartV4": True,
-    "guidance": "off", "guidanceVersion": "v1", "guidanceFreeAxes": False,
+    "guidance": "off", "guidanceVersion": "v1", "guidanceTiming": "off", "guidanceFreeAxes": False,
     "guidanceWeight": 0.3, "guidanceMargin": 0.1,
     "guidanceStart": 1.0, "guidanceEnd": 0.20, "guidanceBackoff": 0.10,
     "guidanceTurnDeg": 10.0, "guidanceMinDeg": 15.0,
@@ -565,6 +576,7 @@ POSE_PRIOR_ARGS = {
     "rayApproach": "ray_approach", "rayVersion": "ray_version", "rayBeta": "ray_beta",
     "guardedStep": "guarded_step", "coldStartV4": "cold_start_v4",
     "guidance": "pose_guidance", "guidanceVersion": "pose_guidance_version",
+    "guidanceTiming": "pose_guidance_timing",
     "guidanceFreeAxes": "pose_guidance_free_axes",
     "guidanceWeight": "pose_guidance_weight",
     "guidanceMargin": "pose_guidance_margin", "guidanceStart": "pose_guidance_start",
@@ -589,7 +601,7 @@ def pose_prior_config(env_cfg, overrides=None):
         # Returning to the old method drops saved guarded-step options.
         overrides = {"coldStartV4": True, "guidance": "off", **overrides}
     if overrides and overrides.get("guidance") == "off":
-        overrides = {"guidanceVersion": "v1", "guidanceFreeAxes": False, **overrides}
+        overrides = {"guidanceVersion": "v1", "guidanceTiming": "off", "guidanceFreeAxes": False, **overrides}
     if overrides and overrides.get("jointApproach") is False:
         overrides = {"rayApproach": False, **overrides}
     explicit = {**supplied, **(overrides or {})}
@@ -603,10 +615,14 @@ def pose_prior_config(env_cfg, overrides=None):
         settings["mode"] = "off"
     if settings["guidance"] is False:
         settings["guidance"] = "off"
+    if settings["guidanceTiming"] is False:
+        settings["guidanceTiming"] = "off"
     if settings["guidance"] not in POSE_GUIDANCE_MODES:
         raise ValueError(f"env.posePrior.guidance must be one of {POSE_GUIDANCE_MODES}")
     if settings["guidanceVersion"] not in POSE_GUIDANCE_VERSIONS:
         raise ValueError(f"env.posePrior.guidanceVersion must be one of {POSE_GUIDANCE_VERSIONS}")
+    if settings["guidanceTiming"] not in POSE_GUIDANCE_TIMINGS:
+        raise ValueError(f"env.posePrior.guidanceTiming must be one of {POSE_GUIDANCE_TIMINGS}")
     if settings["mode"] not in POSE_PRIOR_MODES:
         raise ValueError(f"env.posePrior.mode must be one of {POSE_PRIOR_MODES}")
     if settings["mapping"] not in POSE_PRIOR_MAPPINGS:
@@ -624,6 +640,11 @@ def pose_prior_config(env_cfg, overrides=None):
     if settings["rayVersion"] not in RAY_VERSIONS:
         raise ValueError(f"env.posePrior.rayVersion must be one of {RAY_VERSIONS}")
     guidance_version = settings["guidanceVersion"]
+    if settings["guidanceTiming"] != "off" and not (
+            guidance_version == "v2" and settings["guidance"] in ("four", "geometry", "rotation")
+            and settings["rayApproach"] and settings["rayVersion"] == "v2"):
+        raise ValueError("--pose_guidance_timing requires --pose_guidance_version v2 with "
+                         "--pose_guidance four, geometry or rotation and --ray_approach --ray_version v2")
     if settings["guidanceFreeAxes"] and not (
             guidance_version.startswith("v3") and settings["guidance"] in ("four", "geometry", "rotation")):
         raise ValueError("--pose_guidance_free_axes requires v3 wrist guidance (four, geometry or rotation)")
@@ -878,8 +899,8 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
         if saved_level == "Level02":
             if args.motion_level is None:
                 env_cfg["D1_bench_task_level"] = saved_level
-            if env_cfg["D1_bench_task_level"] == "Level02" and "level02Conveyor" in saved[1]:
-                env_cfg["level02Conveyor"] = dict(saved[1]["level02Conveyor"])
+            if env_cfg["D1_bench_task_level"] == "Level02":
+                env_cfg["level02Conveyor"] = dict(saved[1].get("level02Conveyor", {}))
         if saved_level == "Level01":
             if args.motion_level is None:
                 env_cfg["D1_bench_task_level"] = saved_level
@@ -1964,6 +1985,10 @@ def get_parser():
                              "progress. v3 guides the closing axis and predicts base yaw. v3_static "
                              "omits yaw prediction. v3_gated restores progress gates on the closing axis. "
                              "v3_wrist proposes the full wrist rotation but keeps the V3 jaw checks.")
+    parser.add_argument("--pose_guidance_timing", choices=POSE_GUIDANCE_TIMINGS, default=None,
+                        help="Four V2 wrist supervision with Ray V2. off keeps the original progress gates. "
+                             "adaptive checks all valid candidates, selected checks the Ray candidate, "
+                             "and always bypasses both wrist progress gates.")
     parser.add_argument("--pose_guidance_free_axes", action="store_true",
                         help="Allow v3 wrist guidance on remaining unsaturated rotation components.")
     parser.add_argument("--no_pose_guidance_free_axes", dest="pose_guidance_free_axes", action="store_false")

@@ -7,7 +7,7 @@ from torch.nn import functional as F
 from utils.config import ee_delta_limits
 from utils.d1_piper_ik import quat_to_matrix, rotation_vector
 from utils.d1_piper_orientation import integrate_rotation_vector
-from utils.pose_backoff import select_entry
+from utils.pose_backoff import select_entry, valid_entries
 from utils.pose_prior import object_tcp_pose, pose_vector
 from utils.pose_samples import distance_bin
 
@@ -30,7 +30,7 @@ def _angle(x, y):
 
 def _jaw_angle(r, target):
     # Only the closing axis is unsigned. D still sees the full TCP rotation.
-    return _dot(r[:, :, 1], target[:, :, 1]).abs().clamp_max(1.).acos()
+    return _dot(r[..., 1], target[..., 1]).abs().clamp_max(1.).acos()
 
 
 def _jaw_spin(r, target, base_obj):
@@ -76,6 +76,35 @@ def four_support(scores):
     return torch.stack((dp, dr), -1).clamp_min(0.)
 
 
+class TurnTiming:
+    """Three executed steps of distance and unsigned jaw error for every V4 slot."""
+
+    def __init__(self, bank):
+        self.history = bank.new_zeros((3, 2, *bank.shape[:2]))
+        self.filled = torch.zeros(len(bank), dtype=torch.long, device=bank.device)
+        self.index = 0
+
+    def reset(self, ids):
+        # Other environments may be in the middle of their approach.
+        self.filled[ids] = 0
+
+    def measure(self, distance, jaw, tolerance):
+        """Per-candidate missing radians per decision, measured in the object frame."""
+        span = len(self.history)
+        slot = self.history[self.index]
+        prev_d, prev_jaw = slot.unbind()
+        # (theta - tolerance) / (d / v), without an infinite ETA at zero speed.
+        closing = (prev_d - distance).clamp_min(0.) / span
+        turning = (prev_jaw - jaw).clamp_min(0.) / span
+        required = (jaw - tolerance).clamp_min(0.) * closing / distance.clamp_min(.001)
+        ready = self.filled >= span
+        prev_d.copy_(distance)
+        prev_jaw.copy_(jaw)
+        self.filled.add_(1).clamp_max_(span)
+        self.index = (self.index + 1) % span
+        return required - turning, ready
+
+
 def direction_loss(mean, labels, margin):
     """One-sided PPO auxiliary. The old mean and the labels never receive gradients."""
     if labels.shape[-1] == LABEL_WIDTH_V2:
@@ -104,6 +133,13 @@ class PoseGuidance:
         self.cfg, self.mode = cfg, cfg['guidance']
         self.version = cfg.get('guidanceVersion', 'v1')
         self.jaw_guidance = self.version in ('v3', 'v3_static', 'v3_gated', 'v3_wrist')
+        self.timing = cfg.get('guidanceTiming', 'off')
+        if self.timing != 'off' and not (
+                self.timing in ('adaptive', 'selected', 'always') and self.version == 'v2'
+                and self.mode in ('four', 'rotation', 'geometry')
+                and cfg.get('rayApproach') and cfg.get('rayVersion') == 'v2'):
+            raise ValueError('guidanceTiming requires Four V2 wrist guidance with Ray V2')
+        self.turn_history = TurnTiming(candidates) if self.timing in ('adaptive', 'selected') else None
         self.free_axes = cfg.get('guidanceFreeAxes', False)
         if self.free_axes and not self.jaw_guidance:
             raise ValueError('guidanceFreeAxes requires Four V3')
@@ -125,6 +161,10 @@ class PoseGuidance:
         self.previous = candidates.new_zeros((len(candidates), 2))
         self.improving = torch.zeros_like(self.previous, dtype=torch.bool)
         self.radii = ('40', '20', '10') if self.jaw_guidance else ('40', '20')
+        if self.version == 'v2':
+            # Identical crossing metrics for the original and timed V2 controls.
+            self.radii = ('60', '40', '20')
+            self.had_turn = torch.zeros_like(self.stopped)
         self.crossed = torch.zeros((len(candidates), len(self.radii)), dtype=torch.bool, device=candidates.device)
         if self.jaw_guidance:
             self.last_yaw = candidates.new_zeros(len(candidates))
@@ -142,11 +182,17 @@ class PoseGuidance:
         self.improving[ids] = False
         self.previous[ids] = 0.
         self.crossed[ids] = False
+        if self.version == 'v2':
+            self.had_turn[ids] = False
+        if self.turn_history is not None:
+            self.turn_history.reset(ids)
         if self.jaw_guidance:
             self.yaw_ready[ids] = False
             self.check_turn[ids] = False
 
     def restore(self, scale):
+        if self.timing != 'off':
+            self.reset(slice(None))
         self.scale.zero_()
         if scale is not None:
             self.scale.copy_(scale)
@@ -196,6 +242,18 @@ class PoseGuidance:
                 result[f'Guidance/downward conflict rate/{obj}'] = d['conflict'] / d['position']
             if d['downward']:
                 result[f'Guidance/conflict given downward/{obj}'] = d['conflict'] / d['downward']
+            if self.version == 'v2':
+                result[f'Guidance/rotation labels/{obj}'] = d['rotation']
+            if self.timing != 'off':
+                for key in ('reopened', 'tested', 'positive', 'full weight'):
+                    result[f'GuidanceTiming/{key}/{obj}'] = d[key]
+                if d['tested']:
+                    result[f'GuidanceTiming/acceptance/{obj}'] = d['positive'] / d['tested']
+                if self.turn_history is not None:
+                    result[f'GuidanceTiming/ready/{obj}'] = d['ready']
+                    result[f'GuidanceTiming/late/{obj}'] = d['late']
+                    if d['late']:
+                        result[f'GuidanceTiming/shortfall deg per step/{obj}'] = d['shortfall'] / d['late']
             if self.jaw_guidance:
                 for key in ('jaw needed', 'jaw feasible', 'jaw eligible', 'rotation labels',
                             'continued turns', 'yaw forecasts'):
@@ -223,6 +281,8 @@ class PoseGuidance:
                     for key in ('approach', 'wrist', 'jaw'):
                         result[f'Guidance/{key} error {radius}cm deg/{obj}'] = d[radius + key] / count
                     result[f'Guidance/both below 15deg {radius}cm/{obj}'] = d[radius + 'ok'] / count
+                    if self.version == 'v2':
+                        result[f'Guidance/turn before {radius}cm/{obj}'] = d[radius + 'turn'] / count
                     if self.jaw_guidance:
                         result[f'Guidance/jaw aligned {radius}cm/{obj}'] = d[radius + 'aligned'] / count
         for key, scale in zip(('position', 'rotation'), self.scale.tolist()):
@@ -301,8 +361,31 @@ class PoseGuidance:
         # Inverse of a world yaw, expressed about world up in the current base.
         return _rotate_columns(base_obj, inv[:, :, 2], -self.expected_turn)
 
+    def _late_turn(self, env, p, r, world_obj, window, rot_step):
+        """Determine urgency only. Ray's selected full pose still defines the turn."""
+        if self.timing == 'always':
+            return window
+        # Update even outside the window and during discriminator warm-up.
+        distance = (self.bank[..., :3, 3] - p[:, None]).norm(dim=-1)
+        jaw = _jaw_angle(r[:, None], self.bank[..., :3, :3])
+        missing, ready = self.turn_history.measure(distance, jaw, self.threshold)
+        height = env._cube_root_states[:, 2] - env.table_heights.reshape(-1)
+        valid = valid_entries(self.entries, self.valid, world_obj, height)
+        shortfall = missing.masked_fill(~valid, torch.inf)
+        if self.timing == 'selected':
+            shortfall = shortfall[self.rows, self.choice.clamp_min(0)]
+        else:
+            # A single timely alternative is enough to leave Four2 unchanged.
+            shortfall = shortfall.amin(1)
+        ready &= window & shortfall.isfinite()
+        late = ready & (shortfall > self.cfg['guidanceMargin'] * rot_step)
+        self._record('ready', ready)
+        self._record('late', late)
+        self._record('shortfall', shortfall.masked_fill(~late, 0.).rad2deg())
+        return late
+
     def _command_probes(self, env, old, pos_step, rot_step, base_obj, up, actual,
-                        offset, target, error, wrist_frame=None, anchor=None):
+                        offset, target, error, wrist_frame=None, anchor=None, timing=None):
         """Integrate four arm goals from the same pre-action state. No simulation writes."""
         if self.goal_bounds is None:
             low, high = env.cfg['env'].get('eeGoalZRange', (-.6, .6))
@@ -350,6 +433,13 @@ class PoseGuidance:
             turn = torch.full_like(angle, cap)
         else:
             turn = (cap - progress[:, 1] / rot_step).clamp_min(0.)
+        reopened = None
+        if timing is not None:
+            late, settled_turn = timing
+            # Never enlarge an already available partial correction. Reopen
+            # only the options removed by the two V2 progress checks.
+            reopened = late & (settled_turn | (progress[:, 1] >= cap * rot_step))
+            turn = torch.where(reopened, torch.full_like(turn, cap), turn)
         # If a component of the uncorrected goal was already clipped, a
         # command increment on it could silently tilt a horizontal correction.
         clipped = ((raw_goal != goal) & (side.abs() > 1.e-7)).any(1)
@@ -385,7 +475,7 @@ class PoseGuidance:
             valid[:, 1] &= (rotation_vector(target @ rp.transpose(1, 2)).norm(dim=-1) < baseline[:, 1] - 1.e-6)
             valid[:, 1] &= (_dot(rp[:, :, 1], target[:, :, 1]).abs()
                             >= _dot(r[:, :, 1], target[:, :, 1]).abs() - 1.e-5)
-        return u, v, r, rp, axes, margin, valid
+        return u, v, r, rp, axes, margin, valid, reopened
 
     def _executed_probes(self, env, ctrl, anchor, old, delta, window, options,
                          actual, offset, g, target, base_obj, frame, pos_step, rot_step):
@@ -522,6 +612,8 @@ class PoseGuidance:
             for key, ang in (('approach', theta), ('wrist', phi), ('jaw', jaw)):
                 self._record(cm + key, ang.rad2deg().masked_fill(~hit, 0.))
             self._record(cm + 'ok', hit & (torch.maximum(theta, phi) < math.radians(15.)))
+            if self.version == 'v2':
+                self._record(cm + 'turn', hit & self.had_turn)
             if self.jaw_guidance:
                 self._record(cm + 'aligned', hit & (jaw <= self.threshold))
         self.stopped.logical_or_(dist <= cfg['guidanceEnd'])
@@ -548,14 +640,20 @@ class PoseGuidance:
                     axes, margins, valid = self._command_probes(*args, wrist_frame=frame, anchor=anchor)
                     use[:, 1] = True  # The executed baseline determines whether a turn is needed.
                 else:
-                    u0, u1, r0, rp, axes, margins, valid = self._command_probes(*args, wrist_frame=frame)
+                    u0, u1, r0, rp, axes, margins, valid, _ = self._command_probes(*args, wrist_frame=frame)
                     predicted_jaw = _jaw_angle(r0, target)
                     use[:, 1] = predicted_jaw > self.threshold + 1.e-6
                 angular_progress = settled[:, 1].clone()
                 if self.version != 'v3_gated':
                     settled[:, 1] = False
             else:
-                u0, u1, r0, rp, axes, margins, valid = self._command_probes(*args)
+                timing = None
+                if self.timing != 'off':
+                    late = self._late_turn(env, p, r, world_obj, window, rot_step)
+                    timing = (late & same & use[:, 1], settled[:, 1])
+                u0, u1, r0, rp, axes, margins, valid, reopened = self._command_probes(*args, timing=timing)
+                if reopened is not None:
+                    settled[:, 1] &= ~reopened
             if not execution:
                 q, qp = g + self.radius * u0, g + self.radius * u1
             delta = margins[:, :, None] * axes
@@ -621,6 +719,14 @@ class PoseGuidance:
                 eligible &= matched
             w = self._score(prior, q, qp, r0, rp, eligible, use)
         w.masked_fill_(~use, 0.)
+        if self.version == 'v2':
+            self.had_turn.logical_or_(w[:, 1] > 0.)
+            if self.timing != 'off':
+                tested = reopened & eligible & use[:, 1]
+                self._record('reopened', reopened)
+                self._record('tested', tested)
+                self._record('positive', tested & (w[:, 1] > 0.))
+                self._record('full weight', tested & (w[:, 1] >= 1.))
         if self.jaw_guidance:
             needed = window & (predicted_jaw > self.threshold + 1.e-6)
             self._record('jaw needed', needed)
