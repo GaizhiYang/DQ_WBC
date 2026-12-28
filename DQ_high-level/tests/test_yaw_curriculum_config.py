@@ -1,4 +1,4 @@
-"""CPU checks of the Level02 Four2 continuation presets and saved reset options."""
+"""CPU checks of the Level02 Four2 from-scratch presets and saved reset options."""
 import json
 import os
 from pathlib import Path
@@ -35,20 +35,22 @@ def resolve(*options, **overrides):
 
 
 class YawCurriculumConfigTests(unittest.TestCase):
-    def test_forks_use_same_frozen_recipe_and_separate_outputs(self):
+    def test_fresh_runs_use_same_recipe_and_separate_outputs(self):
         original, cfg = resolve(FOUR2)
         self.assertEqual(cfg["env"]["yawCurriculum"], config.YAW_CURRICULUM_DEFAULTS)
         self.assertEqual(original.stop_after, 30000)
         self.assertFalse(original.checkpoint)
-        source = Path(original.experiment_dir) / original.wandb_name / "checkpoints/agent_30000.pt"
         baseline = None
         for variant, mode in (("control", "off"), ("adaptive", "adaptive"), ("repeat", "repeat")):
-            args, run = resolve("four2_35k_" + variant)
-            self.assertEqual(args.wandb_name, f"four2_35k_{variant}_level02_shapes28_s44")
+            args, run = resolve("four2_30k_" + variant)
+            self.assertEqual(args.wandb_name, f"four2_30k_{variant}_level02_shapes28_s44")
             self.assertFalse(args.resume)
-            self.assertEqual(Path(args.checkpoint), source)
-            self.assertEqual((args.seed, args.timesteps, args.stop_after), (44, 120000, 5000))
-            self.assertEqual(config.teacher_run_end(args.timesteps, 30000, args.stop_after), 35000)
+            self.assertFalse(args.checkpoint)
+            self.assertNotEqual(args.wandb_name, original.wandb_name)
+            self.assertEqual(run["env"].get("globalStepCounter", 0), 0)
+            self.assertEqual(args.reach_model, "new:mlp")
+            self.assertEqual((args.seed, args.timesteps, args.stop_after), (44, 120000, 30000))
+            self.assertEqual(config.teacher_run_end(args.timesteps, 0, args.stop_after), 30000)
             self.assertEqual(run["env"].pop("yawCurriculum"),
                              dict(config.YAW_CURRICULUM_DEFAULTS, mode=mode, metrics=True))
             if baseline is None:
@@ -75,7 +77,7 @@ class YawCurriculumConfigTests(unittest.TestCase):
         config.apply_yaw_curriculum_config(cfg["env"], blank)
         self.assertTrue(cfg["env"]["yawCurriculum"]["metrics"])
 
-    def test_unsupported_recipes_and_accidental_fork_reuse(self):
+    def test_unsupported_recipes_and_accidental_checkpoint_reuse(self):
         for options in (("esra_step_v2_four3_ray2",), (FOUR2, "--shape_bank", "inputs_v3_45.npz")):
             with self.subTest(args=options), self.assertRaisesRegex(ValueError, "yaw_curriculum"):
                 resolve(*options, "--yaw_curriculum", "adaptive")
@@ -87,30 +89,27 @@ class YawCurriculumConfigTests(unittest.TestCase):
             config.apply_yaw_curriculum_config(cfg["env"], args)
         for opts in (("--resume",), ("--stop_after=12",), ("--checkpoint", "agent_30000.pt")):
             with self.subTest(args=opts), self.assertRaises(subprocess.CalledProcessError):
-                resolve("four2_35k_repeat", *opts)
+                resolve("four2_30k_repeat", *opts)
         with tempfile.TemporaryDirectory() as tmp:
             old, _ = resolve(FOUR2, EXPERIMENT_DIR=tmp)
-            checkpoint = Path(tmp) / old.wandb_name / "checkpoints/agent_30000.pt"
+            # In an empty experiment root the launcher can start without any old files.
+            launch("four2_30k_repeat", "--no-wandb", EXPERIMENT_DIR=tmp, PYTHON_BIN="true")
+            (Path(tmp) / old.wandb_name).mkdir()
             with self.assertRaises(subprocess.CalledProcessError) as err:
-                launch("four2_35k_repeat", EXPERIMENT_DIR=tmp, PYTHON_BIN="false")
-            self.assertIn("Missing Four2 checkpoint", err.exception.stderr)
-            checkpoint.parent.mkdir(parents=True)
-            checkpoint.touch()
-            with self.assertRaises(subprocess.CalledProcessError) as err:
-                launch("four2_35k_repeat", RUN_NAME=old.wandb_name, EXPERIMENT_DIR=tmp, PYTHON_BIN="false")
+                launch("four2_30k_repeat", RUN_NAME=old.wandb_name, EXPERIMENT_DIR=tmp, PYTHON_BIN="false")
             self.assertIn("RUN_NAME", err.exception.stderr)
-            run = Path(tmp) / "four2_35k_repeat_level02_shapes28_s44"
+            run = Path(tmp) / "four2_30k_repeat_level02_shapes28_s44"
             (run / "checkpoints").mkdir(parents=True)
-            target = run / "checkpoints/agent_35000.pt"
+            target = run / "checkpoints/agent_30000.pt"
             target.touch()
-            args, cfg = resolve("four2_35k_repeat", EXPERIMENT_DIR=tmp)
+            args, cfg = resolve("four2_30k_repeat", EXPERIMENT_DIR=tmp)
             (run / "teacher.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
             (run / "teacher_run.json").write_text(json.dumps(dict(arguments=vars(args), config_file="teacher.yaml")))
-            output = launch("eval", "four2_35k_repeat", "--dry-run", EXPERIMENT_DIR=tmp)
+            output = launch("eval", "four2_30k_repeat", "--dry-run", EXPERIMENT_DIR=tmp)
             self.assertIn(str(target), output)
             self.assertIn("seed: 44", output)
             for direction in ("toward", "away"):
-                output = launch("eval", "four2_35k_repeat", "--long_box_yaw", direction, "--dry-run",
+                output = launch("eval", "four2_30k_repeat", "--long_box_yaw", direction, "--dry-run",
                                 EXPERIMENT_DIR=tmp)
                 self.assertIn("leading end " + direction, output)
 
@@ -119,7 +118,7 @@ class YawCurriculumConfigTests(unittest.TestCase):
         expected = cfg["env"]["yawCurriculum"]
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp)
-            checkpoint = ("--checkpoint", str(run / "checkpoints/agent_35000.pt"))
+            checkpoint = ("--checkpoint", str(run / "checkpoints/agent_30000.pt"))
             metadata = run / "teacher_run.json"
             metadata.write_text(json.dumps(dict(arguments=vars(args), config_file="teacher.yaml")))
             file = run / "teacher.yaml"
