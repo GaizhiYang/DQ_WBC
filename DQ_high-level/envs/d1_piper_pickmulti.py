@@ -72,6 +72,9 @@ class D1PiperPickMulti(B1Z1PickMulti):
         settings = cfg['env']
         self.pose_prior = None
         self.pose_metrics = None
+        self.yaw_curriculum = None
+        self.yaw_metrics = None
+        self.eval_box_direction = None
         self.joint_approach = None
         prior = pose_prior_config(settings)
         if prior['jointApproach']:
@@ -127,6 +130,13 @@ class D1PiperPickMulti(B1Z1PickMulti):
                 track_stepwise=use_prior and prior['rewardMode'] == 'stepwise',
                 track_arm=self.arm_orientation_representation == 'rotation6d',
                 init_quat=self.init_quat)
+        yaw = settings.get('yawCurriculum', {})
+        if yaw.get('metrics') and not kwargs.get('eval', False):
+            self.enable_yaw_metrics()
+            if yaw['mode'] != 'off':
+                from utils.yaw_curriculum import YawCurriculum
+                self.yaw_curriculum = YawCurriculum(self.num_envs, self.obj_list, yaw, self.device,
+                                                    seed=cfg.get('seed', 44))
         if use_prior:
             from utils.pose_prior import PosePrior
             if not self.stable_grip_enabled or not self.grasps_in_tcp_frame or self.no_feature:
@@ -286,6 +296,8 @@ class D1PiperPickMulti(B1Z1PickMulti):
                 self.pose_metrics.record_arm(self)
             self.pose_metrics.observe(self._cube_root_states, self.ee_pos, self.ee_orn,
                                       self._grip.pinched, step_seconds=self.control_freq_low * self.dt)
+            if getattr(self, 'yaw_metrics', None) is not None:
+                self.yaw_metrics.observe(self)
         diagnostics = self.extras.setdefault('diagnostics', {})
         diagnostics['Grip / bilateral fraction'] = self._grip.pinched.float().mean()
         diagnostics['Grip / held clear fraction'] = self._grip.valid.float().mean()
@@ -592,6 +604,25 @@ class D1PiperPickMulti(B1Z1PickMulti):
         self.gripper_dof_pos[env_ids] = self._dof_pos[env_ids[:, None], self.finger_ids]
         self.d1_history.reset(env_ids)
 
+    def enable_yaw_metrics(self, eval_direction=None):
+        from utils.yaw_metrics import YawMetrics
+        if self.pose_metrics is None or self.table_level != 'Level02':
+            raise ValueError("Long-box metrics need Level02 stable grip and a TCP-frame grasp bank")
+        if eval_direction is not None and (not self.eval or eval_direction not in ('toward', 'away')):
+            raise ValueError("Fixed long-box directions are only supported at evaluation")
+        self.eval_box_direction = eval_direction
+        self.yaw_metrics = YawMetrics(self.pose_metrics)
+        self.yaw_valid = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+
+    def _start_conveyor(self, env_ids):
+        if self.yaw_curriculum is not None:
+            # Restore the scene BEFORE deriving belt velocity, entry and wall positions.
+            self.yaw_curriculum.apply(self, env_ids)
+        elif self.eval_box_direction is not None:
+            self.yaw_metrics.set_eval_orientation(env_ids, self._cube_root_states,
+                                                   self.vel_line_forward_y_level02, self.eval_box_direction)
+        super()._start_conveyor(env_ids)
+
     def _reset_env_tensors(self, env_ids):
         super()._reset_env_tensors(env_ids)
         if not hasattr(self, '_failed_ids') or not self._failed_ids.numel():
@@ -607,6 +638,9 @@ class D1PiperPickMulti(B1Z1PickMulti):
                 raise FloatingPointError(f"Level02 PhysX failed again on reset env={bad[:8].tolist()}")
 
     def _reset_envs(self, env_ids):
+        if getattr(self, 'yaw_curriculum', None) is not None:
+            # A physics retry must replay the same plan, not consume a second trial.
+            self.yaw_curriculum.begin_reset(env_ids)
         super()._reset_envs(env_ids)
         if len(env_ids):
             # After tensor refresh and any reset retry, capture the actual
@@ -616,6 +650,12 @@ class D1PiperPickMulti(B1Z1PickMulti):
                                           table_heights=self.table_heights)
             if getattr(self, 'pose_metrics', None) is not None:
                 self.pose_metrics.set_initial_pose(env_ids, self._cube_root_states)
+            if getattr(self, 'yaw_metrics', None) is not None:
+                # Bad first-frame vertical impulses must not seed a difficult scene.
+                self.yaw_valid[env_ids] = self._cube_root_states[env_ids, 9].abs() <= 1.
+                roles = self.yaw_curriculum.role if self.yaw_curriculum is not None else None
+                self.yaw_metrics.reset(env_ids, self._cube_root_states,
+                                       self.vel_line_forward_y_level02, roles)
             self._arm_ik_cache_step = None
             self.curr_ee_goal_cart[env_ids] = self.curr_ee_goal_cart.new_tensor(self.robot_spec.initial_ee_position)
             self.curr_ee_goal_orn_rpy[env_ids] = self.curr_ee_goal_orn_rpy.new_tensor(self.robot_spec.initial_ee_rpy)

@@ -163,6 +163,11 @@ class ESRAPPO(PPO):
         if tracker is not None:
             for tag, value in tracker.metrics().items():
                 self.track_data_latest(tag, value)
+        for name in ("yaw_metrics", "yaw_curriculum"):
+            tracker = getattr(self.esra_env, name, None)
+            if tracker is not None:
+                for tag, value in tracker.metrics().items():
+                    self.track_data_latest(tag, value)
         if self.guidance is not None:
             for tag, value in self.guidance.metrics().items():
                 self.track_data_latest(tag, value)

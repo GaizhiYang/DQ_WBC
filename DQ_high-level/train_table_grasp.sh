@@ -20,6 +20,41 @@ case "${OBJECTS:-$default_objects}" in
 esac
 export SEED=${SEED:-44} TIMESTEPS=120000
 export EXPERIMENT_DIR=${EXPERIMENT_DIR:-DQ_teacher/d1-piper-pick-shapes$count-ekf}
+# Fork the numbered 30k checkpoint into independent 5k runs. Keep the 120k schedule.
+stop_after=30000
+eval_step=30000
+eval_seed=2026
+fork=()
+case "$group" in
+    four2_35k_adaptive|four2_35k_repeat|four2_35k_control)
+        if [[ $level != Level02 || $OBJECTS != shapes28 || $SEED != 44 ]]; then
+            echo "$group requires Level02, OBJECTS=shapes28 and SEED=44." >&2
+            exit 2
+        fi
+        mode=${group#four2_35k_}
+        if [[ $mode == control ]]; then mode=off; fi
+        export RUN_NAME=${RUN_NAME:-${group}_level02_shapes28_s44}
+        group=esra_step_v2_four2_ray2
+        eval_step=35000
+        eval_seed=$SEED
+        stop_after=5000
+        if [[ $action == train ]]; then
+            for arg in "$@"; do
+                case "${arg%%=*}" in
+                    --resume|--checkpoint|--timesteps|--stop_after|--yaw_curriculum|--wandb_name|--experiment_dir)
+                        echo "The 35k presets set the checkpoint, output, mode and duration. Remove $arg." >&2
+                        exit 2 ;;
+                esac
+            done
+            source_run=${group}_aligned_limit_belt20_vx08_pred_v4_current_time_stable_grip_level02_shapes28_s44
+            checkpoint=$EXPERIMENT_DIR/$source_run/checkpoints/agent_30000.pt
+            if [[ " $* " != *" --dry-run "* && ! -f $checkpoint ]]; then
+                echo "Missing Four2 checkpoint: $checkpoint" >&2
+                exit 1
+            fi
+            fork=(--checkpoint "$checkpoint" --yaw_curriculum "$mode" --yaw_curriculum_metrics)
+        fi ;;
+esac
 # Start each ablation from the same single-head Wide recipe. No learned speed scales.
 prefix=hybrid_wide_${group}
 hybrid=wide
@@ -186,6 +221,7 @@ case "$method" in
         echo "Ray approach: esra_joint_ray esra_step_v2_ray esra_step_v2_four_ray esra_step_v2_geom_ray esra_step_v2_pos_ray esra_step_v2_rot_ray" >&2
         echo "Ray v2: esra_step_v2_four_ray2 esra_step_v2_ray2 esra_joint_ray2 or append --ray_version v2 to a Ray group" >&2
         echo "Actor guidance v2: esra_step_v2_four2_ray2 esra_step_v2_geom2_ray2 esra_step_v2_pos2_ray2 esra_step_v2_rot2_ray2" >&2
+        echo "Level02 Four2 30k to 35k: four2_35k_adaptive four2_35k_repeat four2_35k_control" >&2
         echo "Actor guidance v3: esra_step_v2_four3_ray2 esra_step_v2_geom3_ray2 esra_step_v2_pos3_ray2 esra_step_v2_rot3_ray2" >&2
         echo "Jaw ablations: esra_step_v2_four3_static_ray2 esra_step_v2_four3_gated_ray2 esra_step_v2_four3_wrist_ray2" >&2
         echo "Approach scoring: esra_axis esra_axis_no_lateral esra_axis_no_approach esra_axis_no_closing esra_axis_endpoint" >&2
@@ -197,6 +233,7 @@ if [[ $hybrid == off ]]; then
     # from that run, and never constructs the training-only guidance module.
     arm_step=
     free_axes=
+    yaw_mode=
     forward=()
     while (( $# )); do
         case "$1" in
@@ -204,6 +241,9 @@ if [[ $hybrid == off ]]; then
             --arm_step_control=) echo 'Expected an arm step control mode.' >&2; exit 2 ;;
             --arm_step_control=*) arm_step=${1#*=} ;;
             --pose_guidance_free_axes|--no_pose_guidance_free_axes) free_axes=$1 ;;
+            --yaw_curriculum) yaw_mode=${2:?Expected a yaw curriculum mode}; shift ;;
+            --yaw_curriculum=) echo 'Expected a yaw curriculum mode.' >&2; exit 2 ;;
+            --yaw_curriculum=*) yaw_mode=${1#*=} ;;
             *) forward+=("$1") ;;
         esac
         shift
@@ -217,6 +257,10 @@ if [[ $hybrid == off ]]; then
     if [[ $free_axes == --pose_guidance_free_axes ]]; then prefix=${prefix}_free_axes; fi
     if [[ -n $arm_step ]]; then variant+=(--arm_step_control "$arm_step"); fi
     if [[ -n $free_axes ]]; then variant+=("$free_axes"); fi
+    if [[ -n $yaw_mode ]]; then
+        if [[ $yaw_mode != off ]]; then prefix=${prefix}_yaw_${yaw_mode}; fi
+        variant+=(--yaw_curriculum "$yaw_mode")
+    fi
 fi
 if [[ $level == Level02 ]]; then
     # New belt and command limit. Do not reuse legacy Level02 checkpoints.
@@ -231,8 +275,8 @@ fi
 export RUN_NAME=${RUN_NAME:-${prefix}_v4_current_time_stable_grip_${level,,}_shapes${count}_s$SEED}
 run=$EXPERIMENT_DIR/$RUN_NAME
 if [[ $action == eval ]]; then
-    exec bash eval_level03_multi.sh --run_dir "$run" --motion_level "$level" --checkpoint 30000 \
-        --seed 2026 --envs_per_object 20 --episodes_per_object 100 "$@"
+    exec bash eval_level03_multi.sh --run_dir "$run" --motion_level "$level" --checkpoint "$eval_step" \
+        --seed "$eval_seed" --envs_per_object 20 --episodes_per_object 100 "$@"
 fi
 if [[ " $* " != *" --dry-run "* ]]; then
     if [[ $hybrid == off && " $* " == *" --resume "* ]]; then
@@ -246,7 +290,7 @@ if [[ " $* " != *" --dry-run "* ]]; then
     fi
 fi
 exec bash train_teacher_d1_piper_ekf.sh \
-    --motion_level "$level" --stop_after 30000 --stable_grip \
+    --motion_level "$level" --stop_after "$stop_after" --stable_grip "${fork[@]}" \
     --shape_bank data/asset/d1_shapes/inputs_v4_45.npz \
     --esra --future_pose_horizons 0.30 0.60 0.90 --reach_model new:mlp --reach_online \
     --reach_goal position --esra_privileged_critic "$margin" --margin_potential current_time \

@@ -62,6 +62,13 @@ env:
     entryInset: 0.50  # object starts this far from the upstream edge
     # Limit separation impulses for penetrating contacts in the Level02 scene.
     maxDepenetrationVelocity: 10.0  # m/s
+  # Training only, Level02 shapes28 Four2 + Ray V2. Other objects keep normal resets.
+  yawCurriculum:
+    mode: "off"  # adaptive, repeat (original hard yaw only), or off
+    metrics: false  # collect the same diagnostics for the random-reset control
+    fraction: 0.25  # per long box: sugar_box, lipton_tea, toothpaste_1
+    offsetDeg: 20.0
+    maxEpisodes: 16  # budget for one practice scene including probes
   # Level03-H: --level03_preset hard (utils/config.py LEVEL03_PRESETS) overlays a rolling
   # start (level03Motion.rollingStart), a faster, sharper-turning carrier and 2-3 m starts
   # on the two blocks below, without stops or reversals. These values stay Level03's.

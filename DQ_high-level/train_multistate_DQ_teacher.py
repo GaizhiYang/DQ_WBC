@@ -28,7 +28,7 @@ from utils.config import (load_cfg, get_params, copy_cfg, configure_teacher_expe
                           teacher_robot_start_pose, validate_teacher_robot_config, apply_esra_config,
                           select_objects, apply_velocity_obs_config, apply_perception_config, validate_shape_bank,
                           apply_hybrid_grasp_config, validate_hybrid_grasp_config,
-                          stable_grip_config, pose_prior_config, POSE_PRIOR_ARGS)
+                          stable_grip_config, pose_prior_config, POSE_PRIOR_ARGS, YAW_CURRICULUM_DEFAULTS)
 import utils.wrapper as wrapper
 import time
 from legged_gym.envs.manip_loco.b1z1_config import B1Z1RoughCfg
@@ -684,6 +684,10 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
                                  "Use a new run name for the other policy.")
             if args.hybrid_grasp or asset.get("shapeBank") or args.stable_grip or previous.get("stable_grip"):
                 saved_cfg = load_cfg(metadata_path.parent / Path(metadata["config_file"]).name)
+                old_yaw = {**YAW_CURRICULUM_DEFAULTS, **saved_cfg["env"].get("yawCurriculum", {})}
+                new_yaw = cfg["env"].get("yawCurriculum", YAW_CURRICULUM_DEFAULTS)
+                if old_yaw != new_yaw and (old_yaw["metrics"] or new_yaw["metrics"]):
+                    raise ValueError("RUN_NAME already uses a different yaw curriculum. Use a new run name.")
                 saved_prior = pose_prior_config(saved_cfg["env"])
                 if (prior["jointApproach"] != saved_prior["jointApproach"] or
                         prior["rayApproach"] != saved_prior["rayApproach"] or
@@ -718,9 +722,10 @@ def get_trainer(is_eval=False, strict_eval=False, argv=None, enable_camera_senso
     if args.eval:
         cfg['env']['numEnvs'] = 800 # 34
         cfg["env"]["maxEpisodeLength"] = 100
-        if args.checkpoint:
-            checkpoint_steps = checkpoint_step(args.checkpoint)
-            cfg["env"]["globalStepCounter"] = checkpoint_steps
+    if args.checkpoint:
+        # Keep the environment's reward and online time-model clocks in sync
+        # with the trainer, including forks to a fresh experiment directory.
+        cfg["env"]["globalStepCounter"] = checkpoint_step(args.checkpoint, required=not is_eval)
 
     # Allow the command line to override both the YAML value and the
     # evaluation default above (800 environments).

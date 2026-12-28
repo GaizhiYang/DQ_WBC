@@ -863,6 +863,11 @@ class B1Z1PickMulti(B1Z1Base, PredictPoint, InterceptionMarginMixin):
         self.success_window.extend(outcomes.cpu().tolist())
         if getattr(self, 'pose_metrics', None) is not None:
             self.pose_metrics.finish(env_ids, self.pick_success_recorded)
+        if getattr(self, 'yaw_metrics', None) is not None:
+            valid = self.yaw_valid[env_ids] & ~self.physics_failed[env_ids]
+            self.yaw_metrics.finish(env_ids[valid], self.pick_success_recorded)
+            if self.yaw_curriculum is not None:
+                self.yaw_curriculum.finish(env_ids, self.pick_success_recorded, valid)
         pool = getattr(getattr(self, 'pose_prior', None), 'pool', None)
         if pool is not None:
             # Keep normal failures and timeouts as policy controls. A damaged

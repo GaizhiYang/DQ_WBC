@@ -729,6 +729,70 @@ def apply_arm_step_control(env, args, saved=None, *, is_eval=False):
         env["armStepControl"] = mode
 
 
+YAW_CURRICULUM_MODES = ("off", "adaptive", "repeat")
+YAW_CURRICULUM_DEFAULTS = {
+    "mode": "off", "metrics": False, "fraction": .25, "offsetDeg": 20., "maxEpisodes": 16,
+}
+YAW_CURRICULUM_ARGS = {
+    "mode": "yaw_curriculum", "metrics": "yaw_curriculum_metrics",
+    "fraction": "yaw_curriculum_fraction", "offsetDeg": "yaw_curriculum_offset_deg",
+    "maxEpisodes": "yaw_curriculum_max_episodes",
+}
+
+
+def apply_yaw_curriculum_config(env, args, saved=None, *, is_eval=False):
+    """Only a new training run can change the reset distribution of a checkpoint."""
+    overrides = {k: getattr(args, flag) for k, flag in YAW_CURRICULUM_ARGS.items()
+                 if getattr(args, flag, None) is not None}
+    if env.get("robotProfile") != "d1_piper_l" and "yawCurriculum" not in env and not overrides:
+        return
+    if is_eval:
+        env["yawCurriculum"] = dict(YAW_CURRICULUM_DEFAULTS)
+        return
+    restoring = args.resume and saved is not None
+    if restoring:
+        metadata, saved_env, _ = saved
+        saved_args = {k: metadata[flag] for k, flag in YAW_CURRICULUM_ARGS.items() if metadata.get(flag) is not None}
+        supplied = saved_env.get("yawCurriculum", saved_args)
+    else:
+        supplied = env.get("yawCurriculum", {})
+    if not isinstance(supplied, dict) or supplied.keys() - YAW_CURRICULUM_DEFAULTS.keys():
+        raise ValueError(f"env.yawCurriculum expects a mapping with keys from {sorted(YAW_CURRICULUM_DEFAULTS)}")
+    settings = {**YAW_CURRICULUM_DEFAULTS, **supplied}
+    if settings["mode"] is False:  # unquoted YAML off
+        settings["mode"] = "off"
+    if restoring:
+        for key, value in overrides.items():
+            if settings[key] != value:
+                raise ValueError(f"--{YAW_CURRICULUM_ARGS[key]} conflicts with the saved yaw curriculum")
+    settings.update(overrides)
+    if settings["mode"] not in YAW_CURRICULUM_MODES or type(settings["metrics"]) is not bool:
+        raise ValueError(f"env.yawCurriculum requires mode in {YAW_CURRICULUM_MODES} and boolean metrics")
+    for field, upper in (("fraction", 1.), ("offsetDeg", 180.)):
+        value = settings[field]
+        if type(value) not in (int, float) or not 0 < value <= upper:
+            raise ValueError(f"env.yawCurriculum.{field} must be in (0, {upper}]")
+    if type(settings["maxEpisodes"]) is not int or settings["maxEpisodes"] < 1:
+        raise ValueError("env.yawCurriculum.maxEpisodes must be a positive integer")
+    if settings["mode"] != "off":
+        settings["metrics"] = True
+    if settings["metrics"]:
+        prior = env["posePrior"]
+        if (env.get("D1_bench_task_level") != "Level02" or not env.get("stableGrip", {}).get("enabled")
+                or prior["guidance"] != "four" or prior["guidanceVersion"] != "v2"
+                or not prior["rayApproach"] or prior["rayVersion"] != "v2"):
+            raise ValueError("--yaw_curriculum requires Level02 stable-grip Four2 + Ray V2")
+        recipe = Path(__file__).resolve().parents[1] / "data/cfg/DQ_teacher_d1_piper_shapes28.yaml"
+        subset = yaml.safe_load(recipe.read_text())
+        asset = env["asset"]
+        if (list(select_objects(asset["asset_multi"], args.object_name)) != subset["objects"]
+                or Path(asset.get("shapeBank") or "").name != Path(subset["shapeBank"]).name):
+            raise ValueError("--yaw_curriculum requires the V4 bank and the ordered shapes28 object set")
+    env["yawCurriculum"] = settings
+    for key, flag in YAW_CURRICULUM_ARGS.items():
+        setattr(args, flag, settings[key])
+
+
 def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     """Apply entrypoint overrides without changing the planned reward horizon."""
     if args.timesteps <= 0:
@@ -825,6 +889,7 @@ def configure_teacher_experiment(cfg, args, is_eval=False, strict_eval=False):
     apply_stable_grip_config(cfg, args, saved, is_eval=is_eval)
     apply_pose_prior_config(cfg, args, saved, is_eval=is_eval)
     apply_arm_step_control(env_cfg, args, saved, is_eval=is_eval)
+    apply_yaw_curriculum_config(env_cfg, args, saved, is_eval=is_eval)
     if getattr(args, "level03_preset", None) is not None:
         apply_level03_preset(env_cfg, args.level03_preset)
     env_cfg["level03Motion"] = level03_motion_config(env_cfg)
@@ -1720,6 +1785,13 @@ def get_parser():
     parser.add_argument("--timesteps", type=int, default=24000)
     parser.add_argument("--stop_after", type=int, default=None,
                         help="Stop training after this many steps in this invocation without shortening the --timesteps reward schedule.")
+    parser.add_argument("--yaw_curriculum", choices=YAW_CURRICULUM_MODES, default=None,
+                        help="Level02 long-box resets for Four2 + Ray V2: adaptive, repeat the original yaw, or off.")
+    parser.add_argument("--yaw_curriculum_metrics", action="store_true", default=None,
+                        help="Collect long-box diagnostics even when using ordinary random resets.")
+    parser.add_argument("--yaw_curriculum_fraction", type=float, default=None)
+    parser.add_argument("--yaw_curriculum_offset_deg", type=float, default=None)
+    parser.add_argument("--yaw_curriculum_max_episodes", type=int, default=None)
     parser.add_argument("--cfg_file", type=str, default=None,
                         help="Teacher YAML path; defaults to data/cfg/DQ_teacher.yaml.")
     parser.add_argument("--shape_bank", type=str, default=None,

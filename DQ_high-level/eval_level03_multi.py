@@ -149,6 +149,9 @@ RECORD_FIELDS = (
     "visible_at_closure", "first_lost_s", "max_gap_s", "max_gap_before_closure_s",
     "max_gap_after_closure_s", "max_unmeasured_s", "lost_track")
 JAW_ANGLES = ("jaw_error_10cm_deg", "jaw_error_5cm_deg")
+BOX_ERRORS = ("box_jaw_40cm_deg", "box_jaw_20cm_deg", "box_jaw_10cm_deg",
+              "box_target_20cm_deg", "box_tracking_20cm_deg")
+BOX_FIELDS = ("box_initial_angle_deg", "box_valid", "box_clear", *BOX_ERRORS)
 # The assumed D435 mounts of env.perception (utils/camera_model.py): one on the
 # chassis front face, one beside the Piper gripper. A run trained with
 # --perception is evaluated with its own saved cameras instead (see evaluate()).
@@ -424,6 +427,22 @@ def format_visibility_table(summary, lost_thresholds=DEFAULT_LOST_THRESHOLDS):
     return "\n".join(lines)
 
 
+def summarize_long_boxes(records, direction):
+    """Keep bad initial impulses visible but out of the directional diagnostic."""
+    boxes = [r for r in records if r["box_valid"] is not None]
+    rows = [r for r in boxes if r["box_valid"]]
+    def rates(group):
+        return {"episodes": len(group), "successes": sum(r["success"] for r in group),
+                "success_rate": _mean(_column(group, "success"))}
+    return {"direction": direction, "invalid": len(boxes) - len(rows), **rates(rows),
+            "by_object_and_belt": {
+                name: {belt: rates([r for r in rows if r["object"] == name and sign * r["belt_vy_mps"] > 0])
+                       for belt, sign in (("-Y", -1), ("+Y", 1))}
+                for name in sorted({r["object"] for r in boxes})},
+            "pinch_rate": _mean(_column(rows, "ever_pinched")), "clear_rate": _mean(_column(rows, "box_clear")),
+            "median_deg": {key: _median(_column(rows, key)) for key in BOX_ERRORS}}
+
+
 def write_outputs(output_dir, summary_payload, records):
     output_dir = Path(output_dir)
     (output_dir / "summary.json").write_text(json.dumps(summary_payload, indent=2) + "\n")
@@ -435,6 +454,8 @@ def write_outputs(output_dir, summary_payload, records):
             fields += ("grip_hold_s", "grip_best_s")
         if records and "ever_pinched" in records[0]:
             fields += (*JAW_ANGLES, "ever_pinched")
+        if records and "box_valid" in records[0]:
+            fields += BOX_FIELDS
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         for record in records:
@@ -765,6 +786,12 @@ def evaluate(trainer, object_names, plan, args):
                         columns["ever_pinched"] = pose_metrics.ever_pinched[index]
                     if hasattr(raw, "physics_failed"):
                         columns["physics_failed"] = raw.physics_failed[index]
+                    if getattr(args, "long_box_yaw", None):
+                        yaw = raw.yaw_metrics
+                        columns["box_initial_angle_deg"] = yaw.start_yaw[index]
+                        columns["box_valid"] = raw.yaw_valid[index] & ~raw.physics_failed[index]
+                        columns["box_clear"] = yaw.clear[index]
+                        columns.update(zip(BOX_ERRORS, yaw.errors[index].unbind(1)))
                     if front_camera is not None:
                         steps_live = live_steps[index].clamp_min(1.)
                         columns.update({
@@ -786,9 +813,12 @@ def evaluate(trainer, object_names, plan, args):
                         record.update(wave=wave, env_id=env_id, slot=env_id // num_objects,
                                       object=object_names[env_id % num_objects], steps=int(record["steps"]))
                         for key in ("first_lift_s", "closure_s", "closure_rel_speed_mps", "closure_rel_speed_xy_mps",
-                                    "closure_object_speed_mps", "closure_distance_m", "first_lost_s", *JAW_ANGLES):
+                                    "closure_object_speed_mps", "closure_distance_m", "first_lost_s", *JAW_ANGLES,
+                                    *BOX_ERRORS, "box_initial_angle_deg"):
                             if record.get(key) is not None and math.isnan(record[key]):
                                 record[key] = None
+                        if "box_valid" in record and record["object"] not in raw.yaw_metrics.names:
+                            record.update(dict.fromkeys(BOX_FIELDS))
                         for key in RECORD_FIELDS:
                             record.setdefault(key, None)  # visibility fields without cameras
                         if front_camera is not None:
@@ -841,6 +871,8 @@ def build_parser():
     parser.add_argument("--objects", default=None,
                         help="all, one name or a comma-separated list (default: the run's own objects)")
     parser.add_argument("--episodes_per_object", type=int, default=100)
+    parser.add_argument("--long_box_yaw", choices=("toward", "away"),
+                        help="Level02 only. Set the three long boxes to matched 45-degree orientations")
     parser.add_argument("--envs_per_object", type=int, default=34,
                         help="Parallel environments per object (default 34: 1020 for 30 objects)")
     parser.add_argument("--seed", type=int, default=2026, help="Wave w resets with seed + w (default 2026)")
@@ -925,11 +957,17 @@ def main(argv=None):
         # The policy acted on these cameras' measurements: evaluate with them.
         args.front_camera, args.wrist_camera = cameras_from_perception(perception)
     names = run["objects"]
+    if args.long_box_yaw:
+        if run["task_level"] != "Level02" or "stableGrip" not in run["task"] or run["robot_profile"] != "d1_piper_l":
+            parser.error("--long_box_yaw requires D1/Piper Level02 with stable grip")
+        print("Long boxes at 45 degrees, leading end " + args.long_box_yaw, flush=True)
     plan = wave_plan(len(names), args.envs_per_object, args.episodes_per_object)
     num_envs = len(names) * args.envs_per_object
     if args.output_dir is None:
         stamp = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d_%H%M%S")
         prefix = "level03h" if run["task"]["preset"] == "hard" else (run["task_level"] or "Level03").lower()
+        if args.long_box_yaw:
+            prefix += "_" + args.long_box_yaw
         args.output_dir = run["run_dir"] / "eval" / "{}_{}_seed{}_{}".format(
             prefix, run["checkpoint"].stem, args.seed, stamp)
     args.output_dir = args.output_dir.expanduser().resolve()
@@ -965,12 +1003,20 @@ def main(argv=None):
             raise RuntimeError("Expected {}, environment loaded {}".format(run["task_level"], raw.table_level))
         if ("stableGrip" in run["task"]) != getattr(raw, "stable_grip_enabled", False):
             raise RuntimeError("Environment success criterion differs from the saved stableGrip setting")
+        if args.long_box_yaw:
+            raw.enable_yaw_metrics(args.long_box_yaw)
+            if not raw.yaw_metrics.slots.numel():
+                raise ValueError("--long_box_yaw needs at least one of the three long boxes")
         records, facts = evaluate(trainer, names, plan, args)
     finally:
         if getattr(raw, "viewer", None) is not None:
             raw.gym.destroy_viewer(raw.viewer)
         raw.gym.destroy_sim(raw.sim)
     summary = summarize(records, names, args.lost_thresholds)
+    if args.long_box_yaw:
+        summary["long_boxes"] = summarize_long_boxes(records, args.long_box_yaw)
+        print("Long boxes ({direction}) {successes}/{episodes}, invalid {invalid}".format(
+            **summary["long_boxes"]), flush=True)
     payload = {"run_dir": str(run["run_dir"]), "checkpoint": str(run["checkpoint"]),
                "checkpoint_step": run["checkpoint_step"], "objects": names,
                "settings": {"seed": args.seed, "episodes_per_object": args.episodes_per_object,
